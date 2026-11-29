@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS customers (
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'material',
   unit TEXT NOT NULL, unit_cost REAL NOT NULL DEFAULT 0, unit_price REAL NOT NULL DEFAULT 0, description TEXT,
-  min_stock REAL NOT NULL DEFAULT 0, pallet_qty REAL, active INTEGER NOT NULL DEFAULT 1, row_version INTEGER NOT NULL DEFAULT 1);
+  min_stock REAL NOT NULL DEFAULT 0, pallet_qty REAL, active INTEGER NOT NULL DEFAULT 1, row_version INTEGER NOT NULL DEFAULT 1,
+  supplier TEXT, origin_city TEXT, origin_country TEXT, origin_address TEXT);
 CREATE TABLE IF NOT EXISTS catalog_items (
   id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, brand TEXT, cat TEXT, specs TEXT,
   images TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'isport', active INTEGER NOT NULL DEFAULT 1,
@@ -57,7 +58,7 @@ CREATE TABLE IF NOT EXISTS offers (
 CREATE TABLE IF NOT EXISTS offer_versions (
   id INTEGER PRIMARY KEY, offer_id INTEGER NOT NULL REFERENCES offers(id), version INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft', valid_until TEXT, discount_pct REAL NOT NULL DEFAULT 0, notes TEXT,
-  execution_logic TEXT, prelim_days INTEGER, locked INTEGER NOT NULL DEFAULT 0,
+  execution_logic TEXT, prelim_days INTEGER, crew_size INTEGER, locked INTEGER NOT NULL DEFAULT 0,
   attention_to TEXT, offer_date TEXT, validity_months INTEGER NOT NULL DEFAULT 1, labour_calc TEXT,
   created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (offer_id, version));
 CREATE TABLE IF NOT EXISTS offer_lines (

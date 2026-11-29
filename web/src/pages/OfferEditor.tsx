@@ -309,7 +309,7 @@ export function OfferEditor({ id }: { id: number }) {
   useEffect(() => {
     if (!o || !version) return;
     setHead({ title: o.title, site_address: o.site_address || '', attention_to: version.attention_to || '', offer_date: version.offer_date || '', validity_months: version.validity_months ?? 1,
-      discount_pct: version.discount_pct ?? 0, notes: version.notes || '', execution_logic: version.execution_logic || '' });
+      discount_pct: version.discount_pct ?? 0, notes: version.notes || '', execution_logic: version.execution_logic || '', crew_size: version.crew_size ?? '' });
     setSections(version.sections.map((s: any) => ({ key: String(s.id), title: s.title, description: s.description || '', footer: s.footer || '', alternative: !!s.alternative, image_document_id: s.image_document_id ?? null, image_url: s.image_url ?? null })));
     setLines(version.lines.map((l: any) => ({ ...l, section: l.section_id ? String(l.section_id) : '' })));
     setLabour(version.labour_calc || JSON.parse(JSON.stringify(DEFAULT_LABOUR)));
@@ -416,6 +416,8 @@ export function OfferEditor({ id }: { id: number }) {
       : <Card title="Труд">{version.labour_calc ? <LabourTab labour={version.labour_calc} setLabour={() => {}} onApply={() => {}} /> : <div className="empty">Няма калкулация за труд.</div>}</Card>)}
 
     {tab === 'head' && <Card title="Бележки и логика"><div className="form c2">
+      <Field label="Брой работници в бригадата"><input type="number" min="1" step="1" disabled={!editable} value={head.crew_size ?? ''} onChange={e => setH('crew_size', e.target.value)} placeholder="напр. 4" /></Field>
+      <div className="small muted" style={{ alignSelf: 'end' }}>Офертата брои надници; броят хора в бригадата се въвежда тук ръчно.</div>
       <Field label="Логика на изпълнение (СМР)" full><textarea disabled={!editable} value={head.execution_logic || ''} onChange={e => setH('execution_logic', e.target.value)} /></Field>
       <Field label="Бележки / причина за ревизията" full><textarea disabled={!editable} value={head.notes || ''} onChange={e => setH('notes', e.target.value)} /></Field>
     </div></Card>}

@@ -113,10 +113,11 @@ export default function mountProjects(app, db) {
         db.prepare("UPDATE contracts SET status = 'review', row_version = row_version + 1 WHERE id = ?").run(c.id);
         setStage(db, pid, 'contract_generation', 'done', req.user); setStage(db, pid, 'contract_approval', 'active');
         emit(db, req.user, { type: 'contract.submitted', origin: 'contracts', project_id: pid, entity_type: 'contract', entity_id: c.id, dedupe_key: `contract.submitted:${c.id}:${c.row_version}`,
-          prev: { status: 'draft' }, next: { status: 'review', special }, approval_status: special ? 'pending' : null, affected: special ? ['management'] : ['contracts'] });
+          // every contract is approved by the Manager (operator decision, т.39 / Тъмния 3 т.1): it lands in the Manager's queue and notices
+          prev: { status: 'draft' }, next: { status: 'review', special }, approval_status: 'pending', affected: ['management'] });
       } else if (action === 'approve') {
         if (c.status !== 'review') throw bad('Договорът не е изпратен за одобрение');
-        if (special) need(req.user, 'approvals', 'approve'); else need(req.user, 'contracts', 'write');
+        need(req.user, 'approvals', 'approve');
         db.prepare("UPDATE contracts SET status = 'approved', row_version = row_version + 1 WHERE id = ?").run(c.id);
         resolveApproval(db, 'contract', c.id, 'approved');
         newContractVersion(db, pid, 'Първоначален договор (одобрена оферта)', { approved_by: req.user.id });

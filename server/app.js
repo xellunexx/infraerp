@@ -150,7 +150,7 @@ export function createApp(db, routeModules = []) {
   })));
 
   // ---- generic catalogue CRUD (customers, products, СМР types)
-  function crud(route, table, resource, kind, cols, required, codePrefix) {
+  function crud(route, table, resource, kind, cols, required, codePrefix, { codeEditable = false } = {}) {
     const text = r => [r.contact_person, r.address, r.description, r.email, r.phone, r.vat_no].filter(Boolean).join(' ');
     app.get(`/api/${route}`, h(req => { need(req.user, resource); return db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all(); }));
     app.post(`/api/${route}`, h(req => tx(db, () => {
@@ -170,7 +170,13 @@ export function createApp(db, routeModules = []) {
       need(req.user, resource, 'write');
       const id = Number(req.params.id), before = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       if (!before) throw new HttpError(404, 'Записът не е намерен');
-      updateRow(db, table, id, pick(req.body || {}, cols.filter(c => c !== 'code')), req.body?.row_version);
+      const f = pick(req.body || {}, cols.filter(c => c !== 'code'));
+      // Тъмния 3 т.12: the code is a label — every link is by id, so a new code shows everywhere; documents keep their own copy
+      if (codeEditable && req.body?.code !== undefined && String(req.body.code).trim() !== before.code) {
+        f.code = reqStr(String(req.body.code), 'Код');
+        if (db.prepare(`SELECT 1 FROM ${table} WHERE code = ? AND id != ?`).get(f.code, id)) throw bad(`Код ${f.code} вече съществува`);
+      }
+      updateRow(db, table, id, f, req.body?.row_version);
       const after = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       reindex(db, kind, id, after.code, after.name, text(after));
       record(db, req.user, { type: `${kind}.updated`, entity_type: kind, entity_id: id, action: 'update', before, after, module: resource });
@@ -178,7 +184,8 @@ export function createApp(db, routeModules = []) {
     })));
   }
   crud('customers', 'customers', 'customers', 'customer', ['name', 'kind', 'vat_no', 'contact_person', 'phone', 'email', 'address', 'notes'], [['name', 'Име']], 'CUS');
-  crud('products', 'products', 'catalog', 'product', ['code', 'name', 'kind', 'unit', 'unit_cost', 'unit_price', 'description', 'min_stock', 'pallet_qty', 'active'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']]);
+  crud('products', 'products', 'catalog', 'product', ['code', 'name', 'kind', 'unit', 'unit_cost', 'unit_price', 'description', 'min_stock', 'pallet_qty', 'active',
+    'supplier', 'origin_city', 'origin_country', 'origin_address'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined, { codeEditable: true });
   crud('smr-types', 'smr_types', 'catalog', 'smr', ['code', 'name', 'unit', 'labour_norm_h', 'description', 'active'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']]);
   app.get('/api/smr-types/:id/recipe', h(req => { need(req.user, 'catalog');
     return db.prepare('SELECT r.*, p.code, p.name, p.unit, p.unit_cost FROM recipe_items r JOIN products p ON p.id = r.product_id WHERE r.smr_type_id = ?').all(req.params.id); }));

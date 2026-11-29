@@ -4,21 +4,42 @@ import { Card, Empty, Field, Loader, Modal, Table, Tabs, useAction, useCan, useF
 
 const KINDS: Record<string, string> = { material: 'Материал', product: 'Продукт', consumable: 'Консуматив' };
 
-function ProductForm({ initial, onClose, onSaved }: { initial?: any; onClose: () => void; onSaved: () => void }) {
-  const f = useForm({ code: '', name: '', kind: 'material', unit: '', unit_cost: 0, unit_price: 0, min_stock: 0, pallet_qty: '', description: '', ...(initial || {}) });
+// Тъмния 3 т.10: the unit comes from a list (the common ones + those already in use); „друга…“ lets a new one be typed
+const UNITS = ['бр.', 'м', 'м²', 'м³', 'кг', 'т', 'л', 'к-т', 'ч'];
+function UnitSelect({ value, onChange, used = [] }: { value: string; onChange: (v: string) => void; used?: string[] }) {
+  const opts = [...new Set([...UNITS, ...used.filter(Boolean)])];
+  const [other, setOther] = useState(!!value && !opts.includes(value));
+  if (other) return <div className="row"><input value={value} onChange={e => onChange(e.target.value)} placeholder="нова мярка" autoFocus />
+    <button type="button" className="ghost sm" onClick={() => { setOther(false); onChange(''); }}>списък</button></div>;
+  return <select value={value} onChange={e => { if (e.target.value === '__other') { setOther(true); onChange(''); } else onChange(e.target.value); }}>
+    <option value="">— изберете —</option>
+    {opts.map(u => <option key={u} value={u}>{u}</option>)}
+    <option value="__other">друга…</option>
+  </select>;
+}
+
+function ProductForm({ initial, units, onClose, onSaved }: { initial?: any; units: string[]; onClose: () => void; onSaved: () => void }) {
+  const f = useForm({ code: '', name: '', kind: 'material', unit: '', unit_cost: 0, unit_price: 0, min_stock: 0, pallet_qty: '', description: '',
+    supplier: '', origin_city: '', origin_country: '', origin_address: '', ...(initial || {}) });
+  const codeChanged = !!initial?.id && String(f.v.code).trim() !== initial.code;
   const { run, busy } = useAction();
   const save = () => run(async () => { initial?.id ? await api.patch(`/products/${initial.id}`, f.v) : await api.post('/products', f.v); onSaved(); onClose(); }, 'Записано');
   return <Modal title={initial?.id ? `Продукт ${initial.code}` : 'Нов продукт / материал'} onClose={onClose}
     footer={<><button onClick={onClose}>Отказ</button><button className="primary" disabled={busy} onClick={save}>Запис</button></>}>
     <div className="form c3">
-      <Field label="Код"><input {...f.bind('code')} disabled={!!initial?.id} autoFocus /></Field>
+      <Field label="Код"><input {...f.bind('code')} autoFocus /></Field>
       <Field label="Вид"><select {...f.bind('kind')}>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
-      <Field label="Мярка"><input {...f.bind('unit')} placeholder="м2, кг, бр." /></Field>
+      <Field label="Мярка"><UnitSelect value={f.v.unit || ''} onChange={v => f.set('unit', v)} used={units} /></Field>
+      {codeChanged && <div className="alert warn" style={{ gridColumn: '1 / -1' }}>Кодът {initial.code} става {String(f.v.code).trim() || '—'} навсякъде — склад, заявки, рецепти. Редовете във вече направени оферти и КС пазят кода, с който са записани. Промяната се записва в историята.</div>}
       <Field label="Име" full><input {...f.bind('name')} /></Field>
       <Field label="Себестойност / ед."><input type="number" step="0.01" min="0" {...f.bind('unit_cost')} /></Field>
       <Field label="Продажна цена / ед."><input type="number" step="0.01" min="0" {...f.bind('unit_price')} /></Field>
       <Field label="Мин. наличност"><input type="number" step="0.01" min="0" {...f.bind('min_stock')} /></Field>
       <Field label="Количество на палет"><input type="number" step="0.01" min="0" {...f.bind('pallet_qty')} /></Field>
+      <Field label="Производител / доставчик" full><input {...f.bind('supplier')} placeholder="име на производителя или доставчика" /></Field>
+      <Field label="Доставя се от — град"><input {...f.bind('origin_city')} /></Field>
+      <Field label="Държава"><input {...f.bind('origin_country')} /></Field>
+      <Field label="Адрес"><input {...f.bind('origin_address')} /></Field>
       <Field label="Техническо описание" full><textarea {...f.bind('description')} /></Field>
     </div>
   </Modal>;
@@ -77,6 +98,7 @@ export function Catalog() {
       {tab === 'products' ? <Loader state={products}><Table rows={pRows} onRow={write ? r => setEdit({ ...r, _new: 'products' }) : undefined}
         empty={<Empty title="Няма продукти">Добавете материали и продукти с код, мярка и цени. Те се използват в оферти, рецепти и склад.</Empty>} cols={[
           { key: 'code', title: 'Код', width: 110 }, { key: 'name', title: 'Име' }, { key: 'kind', title: 'Вид', render: r => KINDS[r.kind] || r.kind }, { key: 'unit', title: 'Мярка' },
+          { key: 'supplier', title: 'Доставчик', render: r => r.supplier ? <>{r.supplier}{r.origin_city || r.origin_country ? <div className="small muted">{[r.origin_city, r.origin_country].filter(Boolean).join(', ')}</div> : null}</> : '—' },
           { key: 'unit_cost', title: 'Себестойност', num: true, render: r => fmtMoney(r.unit_cost) }, { key: 'unit_price', title: 'Цена', num: true, render: r => fmtMoney(r.unit_price) },
           { key: 'min_stock', title: 'Мин. наличност', num: true, render: r => fmtNum(r.min_stock) }]} /></Loader>
         : <Loader state={smr}><Table rows={sRows} onRow={write ? r => setEdit({ ...r, _new: 'smr' }) : undefined}
@@ -84,7 +106,7 @@ export function Catalog() {
             { key: 'code', title: 'Код', width: 110 }, { key: 'name', title: 'Наименование' }, { key: 'unit', title: 'Мярка' },
             { key: 'labour_norm_h', title: 'Труд ч./ед.', num: true, render: r => fmtNum(r.labour_norm_h) }, { key: 'description', title: 'Описание' }]} /></Loader>}
     </Card>
-    {edit?._new === 'products' && <ProductForm initial={edit.id ? edit : undefined} onClose={() => setEdit(null)} onSaved={products.reload} />}
+    {edit?._new === 'products' && <ProductForm initial={edit.id ? edit : undefined} units={[...new Set<string>((products.data || []).map((p: any) => p.unit))]} onClose={() => setEdit(null)} onSaved={products.reload} />}
     {edit?._new === 'smr' && <SmrForm initial={edit.id ? edit : undefined} products={products.data || []} onClose={() => setEdit(null)} onSaved={smr.reload} />}
   </>;
 }

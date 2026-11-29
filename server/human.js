@@ -53,6 +53,7 @@ const ENTITY = {
   change_request: 'заявка за промяна', amendment: 'анекс', message: 'съобщение', recipe: 'рецепта', product: 'продукт', user: 'потребител', settings: 'настройките',
 };
 const FIELD = {
+  origin_city: 'Доставя се от (град)', origin_country: 'Доставя се от (държава)', origin_address: 'Доставя се от (адрес)', crew_size: 'Брой работници в бригадата',
   status: 'Статус', title: 'Заглавие', name: 'Име', amount: 'Сума', qty: 'Количество', unit: 'Мярка', note: 'Бележка', reason: 'Причина',
   description: 'Описание', category: 'Категория', filename: 'Файл', version: 'Версия', code: 'Номер', technical_id: 'Техник', brigadier_id: 'Бригадир',
   site_address: 'Адрес', planned_date: 'Планирана дата', planned_start: 'Начало', planned_end: 'Край', start_date: 'Начало', end_date: 'Край',

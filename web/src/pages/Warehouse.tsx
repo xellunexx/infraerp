@@ -5,6 +5,8 @@ import { Card, Empty, Field, Link, Loader, Modal, Status, Table, Tabs, navigate,
 
 const KIND_LABEL: Record<string, string> = { receipt: 'Приемане', issue: 'Изписване към обект', return: 'Връщане', adjust: 'Корекция', transfer_out: 'Пренос към друг обект', transfer_in: 'Пренос от друг обект' };
 const FORM_KINDS = ['receipt', 'issue', 'return', 'adjust', 'transfer_out'];
+// Тъмния 3 т.13: a site reads as „code — name“ in every warehouse list, not as a bare code
+const siteName = (r: any) => r.project_code ? (r.project_name ? `${r.project_code} — ${r.project_name}` : r.project_code) : '—';
 const MR_STATUS: Record<string, string> = { submitted: 'submitted', approved: 'approved', fulfilled: 'fulfilled', cancelled: 'cancelled' };
 
 function MovementModal({ products, projects, onClose, onDone }: { products: any[]; projects: any[]; onClose: () => void; onDone: () => void }) {
@@ -74,7 +76,7 @@ function RequestDetail({ id, onClose, onDone }: { id: number; onClose: () => voi
   const m = (list.data || []).find(x => x.id === id);
   if (!m) return null;
   const act = (a: string, msg: string) => run(async () => { await api.post(`/material-requests/${id}/${a}`, {}); await list.reload(); onDone(); }, msg);
-  return <Modal wide title={`Заявка ${m.code} · ${m.project_code}`} onClose={onClose} footer={<button onClick={onClose}>Затвори</button>}>
+  return <Modal wide title={`Заявка ${m.code} · ${siteName(m)}`} onClose={onClose} footer={<button onClick={onClose}>Затвори</button>}>
     <dl className="dl"><dt>Статус</dt><dd><Status value={MR_STATUS[m.status]} /></dd><dt>Нужни до</dt><dd>{fmtDate(m.needed_by)}</dd>
       <dt>Подадена от</dt><dd>{m.origin === 'technical' ? 'Технически отдел' : m.origin === 'contracts' ? 'Договори' : 'Склад'}</dd>
       <dt>Бележка</dt><dd>{m.note || '—'}</dd><dt>Заявил</dt><dd>{m.requester_name || '—'}</dd><dt>Създадена</dt><dd>{fmtDateTime(m.created_at)}</dd></dl>
@@ -148,21 +150,21 @@ export function Warehouse() {
     </Loader></Card>}
     {tab === 'requests' && <Card pad={false}><Loader state={requests}>
       <Table focus={tab === 'requests' ? focus : null} rows={requests.data || []} onRow={r => setDetail(r.id)} empty={<Empty title="Няма заявки" />} cols={[
-        { key: 'code', title: '№' }, { key: 'project_code', title: 'Обект' }, { key: 'origin', title: 'От', render: r => r.origin === 'technical' ? 'Технически' : r.origin === 'contracts' ? 'Договори' : 'Склад' },
+        { key: 'code', title: '№' }, { key: 'project_code', title: 'Обект', render: siteName }, { key: 'origin', title: 'От', render: r => r.origin === 'technical' ? 'Технически' : r.origin === 'contracts' ? 'Договори' : 'Склад' },
         { key: 'status', title: 'Статус', render: r => <Status value={MR_STATUS[r.status]} /> },
         { key: 'needed_by', title: 'Нужни до', render: r => fmtDate(r.needed_by) }, { key: 'requester_name', title: 'Заявил' },
         { key: 'items', title: 'Позиции', render: r => (r.items || []).length }, { key: 'note', title: 'Бележка', render: r => <span className="muted">{String(r.note || '').slice(0, 60)}</span> }]} />
     </Loader></Card>}
     {tab === 'reservations' && <Card pad={false}><Loader state={reservations}>
       <Table rows={reservations.data || []} empty={<Empty title="Няма активни резервации" />} cols={[
-        { key: 'product_code', title: 'Продукт' }, { key: 'project_code', title: 'Обект' }, { key: 'qty', title: 'Количество', num: true, render: r => fmtNum(r.qty) },
+        { key: 'product_code', title: 'Продукт' }, { key: 'project_code', title: 'Обект', render: siteName }, { key: 'qty', title: 'Количество', num: true, render: r => fmtNum(r.qty) },
         { key: 'requester_name', title: 'По заявка на' }, { key: 'created_at', title: 'От', render: r => fmtDate(r.created_at) }]} />
     </Loader></Card>}
     {tab === 'movements' && <Card pad={false}><Loader state={movements}>
       <Table rows={movements.data || []} empty={<Empty title="Няма движения" />} cols={[
         { key: 'id', title: '#', width: 50 }, { key: 'created_at', title: 'Кога', render: r => fmtDateTime(r.created_at) },
         { key: 'product_code', title: 'Продукт' }, { key: 'kind', title: 'Вид', render: r => KIND_LABEL[r.kind] || r.kind },
-        { key: 'qty', title: 'Количество', num: true, render: r => fmtNum(r.qty) }, { key: 'project_code', title: 'Обект' },
+        { key: 'qty', title: 'Количество', num: true, render: r => fmtNum(r.qty) }, { key: 'project_code', title: 'Обект', render: siteName },
         { key: 'project_line_code', title: 'СМР', render: r => r.project_line_code || '—' },
         { key: 'to_project_code', title: 'Пренос', render: r => !r.to_project_code ? '—' :
             r.kind === 'transfer_out' ? `→ ${r.to_project_code}` : `← ${r.to_project_code}` },

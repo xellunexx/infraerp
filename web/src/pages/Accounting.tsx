@@ -200,9 +200,35 @@ function ProjSelect({ projects, value, onChange, allowEmpty, emptyLabel = '— �
   </select></Field>;
 }
 
+/** Тъмния 3 т.4: the stage of the contract's payment plan this proforma bills — the plan is the one source of the amount.
+ *  Stages of a kind are billed in order; annex proformas (amendment_id) are billed apart and do not count. */
+function stageFor(c: any, pfs: any[] | null, kind: string) {
+  if (!c || !pfs || !['advance', 'interim', 'final'].includes(kind)) return null;
+  const stages = (c.payments || []).filter((s: any) => s.kind === kind && Number(s.net) > 0).sort((a: any, b: any) => a.seq - b.seq);
+  const issued = pfs.filter(p => p.kind === kind && p.status !== 'cancelled' && !p.amendment_id);
+  return { code: c.code, stages, issued, stage: stages[issued.length] || null };
+}
+
 function ProformaForm({ projects, pid, onClose, onDone }: { projects: any[]; pid: string; onClose: () => void; onDone: () => void }) {
   const { run, busy } = useAction();
   const f = useForm({ project_id: pid, kind: 'advance', amount: '', vat_pct: '', issued_on: today(), due_on: '', note: '' });
+  const ctr = useLoad<any>(f.v.project_id ? `/projects/${f.v.project_id}/contract` : null, [f.v.project_id]);
+  const pfs = useLoad<any[]>(f.v.project_id ? `/proformas?project_id=${f.v.project_id}` : null, [f.v.project_id]);
+  const plan = stageFor(ctr.data, pfs.data, f.v.kind);
+  // fill the amount from the plan, but never overwrite what the user typed (only our own earlier fill)
+  const [auto, setAuto] = useState<{ amount: string; vat: string } | null>(null);
+  useEffect(() => {
+    const s = plan?.stage, ours = !!auto && f.v.amount === auto.amount;
+    if (f.v.amount !== '' && !ours) return;
+    if (!s) {
+      if (ours) { const was = auto!; f.setV(x => ({ ...x, amount: '', vat_pct: x.vat_pct === was.vat ? '' : x.vat_pct })); setAuto(null); }
+      return;
+    }
+    const next = { amount: String(s.net), vat: s.vat_pct != null ? String(s.vat_pct) : '' }, was = auto;
+    if (ours && was!.amount === next.amount && was!.vat === next.vat) return;
+    setAuto(next);
+    f.setV(x => ({ ...x, amount: next.amount, vat_pct: x.vat_pct === '' || (was && x.vat_pct === was.vat) ? next.vat : x.vat_pct }));
+  }, [plan?.stage?.id, f.v.kind, f.v.project_id, ctr.data, pfs.data]);
   const save = () => run(async () => {
     await api.post('/proformas', { project_id: Number(f.v.project_id), kind: f.v.kind, amount: Number(f.v.amount),
       vat_pct: f.v.vat_pct === '' ? undefined : Number(f.v.vat_pct), issued_on: f.v.issued_on || undefined, due_on: f.v.due_on || undefined, note: f.v.note || undefined });
@@ -214,6 +240,14 @@ function ProformaForm({ projects, pid, onClose, onDone }: { projects: any[]; pid
       <Field label="Вид"><select {...f.bind('kind')}><option value="advance">Аванс</option><option value="interim">Междинна</option><option value="final">Окончателна</option><option value="other">Друга</option></select></Field>
       <Field label="Сума без ДДС"><input type="number" min="0" step="any" {...f.bind('amount')} required /></Field>
       <Field label="ДДС % (по желание)"><input type="number" min="0" step="any" {...f.bind('vat_pct')} placeholder="20" /></Field>
+      {plan && <div style={{ gridColumn: '1 / -1' }}>
+        {plan.stage
+          ? <div className="alert">По договор {plan.code}: {plan.stage.label}{plan.stage.pct ? ` (${plan.stage.pct}%)` : ''} — {fmtMoney(plan.stage.net)} без ДДС{auto && f.v.amount === auto.amount ? '. Сумата е попълнена от плана за плащане.' : '.'}</div>
+          : plan.issued.length
+            ? <div className="alert warn">По договор {plan.code} проформа за този етап вече е издадена: {plan.issued.map(p => `${p.code} · ${fmtMoney(p.amount)}`).join(', ')}. Нова проформа ще бъде допълнителна.</div>
+            : <div className="alert">Планът за плащане на договор {plan.code} няма такъв етап.</div>}
+        {plan.stage && plan.issued.length > 0 && <div className="small muted">Вече издадени за този вид: {plan.issued.map(p => p.code).join(', ')}.</div>}
+      </div>}
       <Field label="Дата на издаване"><input type="date" {...f.bind('issued_on')} /></Field>
       <Field label="Срок на плащане"><input type="date" {...f.bind('due_on')} /></Field>
       <Field label="Бележка" full><input {...f.bind('note')} /></Field>

@@ -37,13 +37,13 @@ function ContractTab({ pid, onChange }: { pid: number; onChange: () => void }) {
   const special = d.template !== 'standard' || !!d.special_terms;
   const act = (name: string, body: any = {}, ok?: string) => run(async () => { await api.post(`/projects/${pid}/contract/${name}`, body); await c.reload(); onChange(); }, ok);
   return <>
-    <Card title={<span>Договор {d.code} <Status value={d.status} /> {d.active_version ? <span className="badge">версия {d.active_version}</span> : null}</span>} actions={<>
+    <Card title={<span>Договор {d.code} <Status value={d.status} /> {d.active_version ? <span className="badge">версия {d.active_version}</span> : null} {d.total != null && <span className="badge" title="Стойност по договора — сумата от КС">Стойност {fmtMoney(d.total, cur)} без ДДС</span>}</span>} actions={<>
       {(draft || daysDirty) && <button disabled={busy} onClick={saveContract}>Запис</button>}
       {draft && <button className="primary" disabled={busy} onClick={() => act('submit', f.v.advance_pct === '' ? {} : { advance_pct: Number(f.v.advance_pct) }, 'Изпратен за одобрение')}>Изпрати за одобрение</button>}
       {d.status === 'review' && write && <button disabled={busy} onClick={() => act('return', { note: window.prompt('Причина за връщане:') || '' }, 'Върнат за корекция')}>Върни за корекция</button>}
-      {d.status === 'review' && (special ? can('approvals', 'approve') : write) && <button className="primary" disabled={busy} onClick={() => act('approve', {}, 'Договорът е одобрен. Създадена е версия 1.')}>Одобри</button>}
+      {d.status === 'review' && can('approvals', 'approve') && <button className="primary" disabled={busy} onClick={() => act('approve', {}, 'Договорът е одобрен. Създадена е версия 1.')}>Одобри</button>}
       {d.status === 'approved' && write && <button className="primary" disabled={busy} onClick={() => setSignF({ signed_on: new Date().toISOString().slice(0, 10), install_start: d.install_start || '', install_deadline: d.install_deadline || '', ...(d.advance_set ? {} : { advance_pct: '' }) })}>Отбележи като подписан</button>}</>}>
-      {d.status === 'review' && special && <div className="alert warn">Договорът е със специални условия и се одобрява от Управител.</div>}
+      {d.status === 'review' && <div className="alert warn">Чака одобрение от Управител{special ? ' (договор със специални условия)' : ''}.{can('approvals', 'approve') ? '' : ' Управителят е уведомен.'}</div>}
       {d.status !== 'draft' && <div className="alert">Договорените клаузи са заключени — промени в количества, цени и дати се правят с анекс. Дневните срокове се уточняват и след подпис.</div>}
       <div className="form c3">
         <Field label="Образец"><select {...f.bind('template')} disabled={!draft}><option value="standard">Стандартен</option><option value="special">Със специални условия</option></select></Field>
@@ -270,10 +270,13 @@ export function ProjectCard({ id }: { id: number }) {
           { key: 'ts', title: 'Кога', render: r => fmtDateTime(r.ts), width: 120 }, { key: 'type', title: 'Събитие', render: r => r.label || r.type }, { key: 'status', title: '', render: r => <Status value={r.status} /> }]} /></Card>
       </div></div>}
 
-    {tab === 'customer' && <div className="grid g2">
-      <Card title={`Клиент ${d.customer.code}`}><dl className="dl"><dt>Име</dt><dd>{d.customer.name}</dd><dt>ЕИК / ДДС №</dt><dd>{d.customer.vat_no || '—'}</dd><dt>Лице за контакт</dt><dd>{d.customer.contact_person || '—'}</dd>
-        <dt>Телефон</dt><dd>{d.customer.phone || '—'}</dd><dt>Имейл</dt><dd>{d.customer.email || '—'}</dd><dt>Адрес</dt><dd>{d.customer.address || '—'}</dd></dl>
-        <p className="muted small">Данните се поддържат в „Клиенти“ и се виждат еднакво във всички модули.</p></Card>
+    {/* Тъмния 3 т.7: the client is one horizontal strip; the space below goes to the site's own fields, full width */}
+    {tab === 'customer' && <div className="grid">
+      <Card title={`Клиент ${d.customer.code}`}><div className="kv-strip">
+        {([['Име', d.customer.name], ['ЕИК / ДДС №', d.customer.vat_no], ['Лице за контакт', d.customer.contact_person], ['Телефон', d.customer.phone], ['Имейл', d.customer.email], ['Адрес', d.customer.address]] as [string, any][])
+          .map(([k, v]) => <div key={k}><div className="k">{k}</div><div className="v">{v || '—'}</div></div>)}
+      </div>
+        <p className="muted small" style={{ marginBottom: 0 }}>Данните се поддържат в „Клиенти“ и се виждат еднакво във всички модули.</p></Card>
       <SiteForm d={d} write={write} busy={busy} onSave={b => patch(b, 'Данните за обекта са записани')} />
     </div>}
 
@@ -315,7 +318,7 @@ function SiteForm({ d, write, busy, onSave }: { d: any; write: boolean; busy: bo
       electricity: f.v.q_electricity || null, electricity_distance: f.v.q_el_distance || null, electricity_verified: Number(f.v.q_el_verified) === 1 || null,
       water: f.v.q_water || null, water_distance: f.v.q_water_distance || null, waste_container: f.v.q_waste || null,
       pallet_office_address: f.v.q_pallet_addr || null, pallet_office_location: f.v.q_pallet_loc || null } });
-  return <Card title="Обект и логистични ограничения" actions={write && <button className="primary" disabled={busy} onClick={save}>Запис</button>}><div className="form c2">
+  return <Card title="Обект и логистични ограничения" actions={write && <button className="primary" disabled={busy} onClick={save}>Запис</button>}><div className="form c3">
     <Field label="Адрес на обекта" full><input {...f.bind('site_address')} disabled={!write} /></Field>
     <Field label="GPS локация (линк)"><input {...f.bind('q_gps')} disabled={!write} placeholder="https://maps…" /></Field>
     <Field label="Телефони на обекта"><input {...f.bind('q_phones')} disabled={!write} placeholder="няколко, със запетая" /></Field>

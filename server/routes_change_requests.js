@@ -33,7 +33,7 @@ const COL_LABEL = { name: 'Име', code: 'Код', title: 'Заглавие', d
   install_deadline: 'Монтаж край', advance_pct: 'Аванс %', payment_terms_days: 'Срок плащане (дни)', readiness_note: 'Бележка за готовност',
   access_notes: 'Достъп', unloading_notes: 'Разтоварване', storage_notes: 'Съхранение', parking_notes: 'Паркинг',
   courier_office: 'Куриерски офис', courier_pallets: 'Палети', payment_urgency: 'Спешност', latitude: 'Гео ширина',
-  longitude: 'Гео дължина', geo_label: 'Гео етикет', execution_logic: 'Логика на изпълнение', prelim_days: 'Дни за подготовка',
+  longitude: 'Гео дължина', geo_label: 'Гео етикет', execution_logic: 'Логика на изпълнение', prelim_days: 'Дни за подготовка', crew_size: 'Брой работници в бригадата',
   attention_to: 'Внимание към', offer_date: 'Дата на оферта', validity_months: 'Валидност (месеци)', discount_pct: 'Отстъпка %',
   tech_note: 'Техническа бележка', date_from: 'От дата', date_to: 'До дата', vehicle_asset_id: 'Превозно средство',
   pallets: 'Палети', palletized: 'Палетирано', unloading: 'Разтоварване', min_stock: 'Мин. склад', pallet_qty: 'Палети/касa',
@@ -63,13 +63,13 @@ const ENT = {
     cols: ['title', 'site_address', 'description', 'status', 'received_on'],
     picker: db => db.prepare('SELECT id, code, title, status FROM inquiries ORDER BY id DESC LIMIT 200').all() },
   offer: { table: 'offers', resource: 'offers', label: 'Оферта', labelOf: r => `${r.code} — ${r.title}`,
-    cols: ['title', 'site_address', 'readiness_note', 'notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date', 'validity_months', 'discount_pct'],
-    versionCols: ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date', 'validity_months', 'discount_pct'],
+    cols: ['title', 'site_address', 'readiness_note', 'notes', 'execution_logic', 'prelim_days', 'crew_size', 'attention_to', 'offer_date', 'validity_months', 'discount_pct'],
+    versionCols: ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'attention_to', 'offer_date', 'validity_months', 'discount_pct'],
     picker: db => db.prepare('SELECT id, code, title, status FROM offers ORDER BY id DESC LIMIT 200').all(),
     // offering header fields go to offers; version fields go to the current offer_versions row (same split as PUT /api/offers/:id)
     apply: (db, id, fields, user) => {
       const head = pick(fields, ['title', 'site_address', 'readiness_note']);
-      const vf = pick(fields, ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date', 'validity_months', 'discount_pct']);
+      const vf = pick(fields, ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'attention_to', 'offer_date', 'validity_months', 'discount_pct']);
       const o = db.prepare('SELECT current_version FROM offers WHERE id = ?').get(id);
       const v = db.prepare('SELECT * FROM offer_versions WHERE offer_id = ? AND version = ?').get(id, o.current_version);
       if (v?.locked && Object.keys(vf).length) throw bad('Текущата версия е заключена — полетата на версията не могат да се променят');

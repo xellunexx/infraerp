@@ -114,7 +114,7 @@ export default function mountWarehouse(app, db) {
     needWh(req);
     const pid = req.query.product_id ? Number(req.query.product_id) : null;
     const proj = req.query.project_id ? Number(req.query.project_id) : null;
-    return scopeRows(db, req.user, db.prepare(`SELECT m.*, p.code AS product_code, p.name AS product_name, pr.code AS project_code, tp.code AS to_project_code,
+    return scopeRows(db, req.user, db.prepare(`SELECT m.*, p.code AS product_code, p.name AS product_name, pr.code AS project_code, pr.name AS project_name, tp.code AS to_project_code,
         pl.code AS project_line_code, u.full_name AS responsible_name
       FROM stock_movements m JOIN products p ON p.id = m.product_id LEFT JOIN projects pr ON pr.id = m.project_id
       LEFT JOIN projects tp ON tp.id = m.to_project_id
@@ -147,7 +147,7 @@ export default function mountWarehouse(app, db) {
   app.get('/api/material-requests', h(req => {
     needWh(req);
     const pid = req.query.project_id ? Number(req.query.project_id) : null;
-    const rows = scopeRows(db, req.user, db.prepare(`SELECT m.*, p.code AS project_code, u.full_name AS requester_name FROM material_requests m
+    const rows = scopeRows(db, req.user, db.prepare(`SELECT m.*, p.code AS project_code, p.name AS project_name, u.full_name AS requester_name FROM material_requests m
       JOIN projects p ON p.id = m.project_id LEFT JOIN users u ON u.id = m.requested_by
       ${pid ? 'WHERE m.project_id = ?' : ''} ORDER BY m.id DESC LIMIT 200`).all(...(pid ? [pid] : [])));
     const items = db.prepare(`SELECT i.*, pr.code AS product_code, pr.name AS product_name, pr.unit, pl.code AS project_line_code
@@ -188,7 +188,7 @@ export default function mountWarehouse(app, db) {
     if (!(can(req.user, 'technical', 'write') || can(req.user, 'contracts', 'write') || can(req.user, 'warehouse', 'read')))
       need(req.user, 'warehouse', 'read');
     if (!canSeeProject(db, req.user, pid)) throw new HttpError(403, 'Нямате достъп до този обект');
-    const rows = db.prepare(`SELECT m.*, p.code AS project_code, u.full_name AS requester_name FROM material_requests m
+    const rows = db.prepare(`SELECT m.*, p.code AS project_code, p.name AS project_name, u.full_name AS requester_name FROM material_requests m
       JOIN projects p ON p.id = m.project_id LEFT JOIN users u ON u.id = m.requested_by
       WHERE m.project_id = ? ORDER BY m.id DESC LIMIT 200`).all(pid);
     const items = db.prepare(`SELECT i.*, pr.code AS product_code, pr.name AS product_name, pr.unit, pl.code AS project_line_code
@@ -237,7 +237,7 @@ export default function mountWarehouse(app, db) {
 
   app.get('/api/warehouse/reservations', h(req => {
     needWh(req);
-    return scopeRows(db, req.user, db.prepare(`SELECT r.*, p.code AS product_code, p.name AS product_name, pr.code AS project_code, u.full_name AS requester_name
+    return scopeRows(db, req.user, db.prepare(`SELECT r.*, p.code AS product_code, p.name AS product_name, pr.code AS project_code, pr.name AS project_name, u.full_name AS requester_name
       FROM reservations r JOIN products p ON p.id = r.product_id JOIN projects pr ON pr.id = r.project_id
       LEFT JOIN request_items ri ON ri.id = r.request_item_id LEFT JOIN material_requests m ON m.id = ri.request_id
       LEFT JOIN users u ON u.id = m.requested_by
