@@ -187,9 +187,15 @@ export function Accounting() {
 }
 
 // ---------------------------------------------------------------- форми
-function ProjSelect({ projects, value, onChange, allowEmpty, emptyLabel = '— без обект —' }: { projects: any[]; value: string; onChange: (v: string) => void; allowEmpty?: boolean; emptyLabel?: string }) {
+// The dropdown must always show what the form holds. A select whose value matches no option
+// makes the browser display the first project while the form still holds '' (Издай stayed
+// disabled on a filled-in proforma), so there is always an empty entry. An edited record whose
+// project is not in the list (archived) is shown as itself, never as a neighbour's name.
+function ProjSelect({ projects, value, onChange, allowEmpty, emptyLabel = '— без обект —', current }: { projects: any[]; value: string; onChange: (v: string) => void; allowEmpty?: boolean; emptyLabel?: string; current?: { project_code?: string; project_name?: string } }) {
+  const missing = !!value && !projects.some(p => String(p.id) === String(value));
   return <Field label="Обект"><select value={value} onChange={e => onChange(e.target.value)} required={!allowEmpty}>
-    {allowEmpty && <option value="">{emptyLabel}</option>}
+    <option value="">{allowEmpty ? emptyLabel : '— изберете —'}</option>
+    {missing && <option value={value}>{current?.project_code ? `${current.project_code} — ${current.project_name || ''} (архивиран)` : `Обект №${value} (не е в списъка)`}</option>}
     {projects.map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}
   </select></Field>;
 }
@@ -248,7 +254,7 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
   const docs: any[] = (openDocs.data?.rows || []).filter((t: any) => t.status !== 'voided' && t.open_amount > 0 && (!edit || t.id !== row.id));
   return <Modal wide title={edit ? `Транзакция ${row.code}` : 'Нова транзакция'} onClose={onClose} footer={<><button className="ghost" onClick={onClose}>Отказ</button><button className="primary" disabled={busy || !ok} onClick={save}>Запази</button></>}>
     <div className="form c3">
-      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} allowEmpty={!edit} />
+      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} allowEmpty={!edit} current={row} />
       {!edit && <Field label="Посока"><select {...f.bind('direction')}><option value="out">Разход</option><option value="in">Приход</option></select></Field>}
       <Field label="Вид операция"><select {...f.bind('tx_kind')}><option value="">— няма —</option>{Object.entries(TX_KIND).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
       <Field label="Категория"><input {...f.bind('category')} required placeholder="напр. материали, труд, наем" /></Field>
@@ -319,7 +325,7 @@ function AccommodationForm({ projects, pid, row, onClose, onDone }: { projects: 
   }, edit ? 'Записът е обновен' : 'Записът е създаден');
   return <Modal title={edit ? 'Настаняване — редакция' : 'Нов запис за настаняване'} onClose={onClose} footer={<><button className="ghost" onClick={onClose}>Отказ</button><button className="primary" disabled={busy || !f.v.project_id || !f.v.place} onClick={save}>Запази</button></>}>
     <div className="form c2">
-      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} />
+      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} current={row} />
       <Field label="Място"><input {...f.bind('place')} required /></Field>
       <Field label="Адрес"><input {...f.bind('address')} /></Field>
       <Field label="Настаняване от"><input type="date" {...f.bind('date_from')} /></Field>
@@ -491,7 +497,7 @@ export function OrderForm({ projects, pid, row, onClose, onDone }: { projects: a
   }, edit ? 'Поръчката е обновена' : 'Поръчката е записана');
   return <Modal title={edit ? `Поръчка ${row.code}` : 'Нова поръчка към доставчик'} onClose={onClose} footer={<><button className="ghost" onClick={onClose}>Отказ</button><button className="primary" disabled={busy || !f.v.supplier.trim() || !f.v.project_id} onClick={save}>Запази</button></>}>
     <div className="form c2">
-      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => { f.set('project_id', v); f.set('project_line_id', ''); }} />
+      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => { f.set('project_id', v); f.set('project_line_id', ''); }} current={row} />
       <Field label="Позиция от КС"><LineSelect lines={proj.data?.lines || []} value={f.v.project_line_id} onChange={v => f.set('project_line_id', v)} empty="— не е вързана —" /></Field>
       <Field label="Доставчик"><input {...f.bind('supplier')} required /></Field>
       <Field label="Поръчка / проформа №"><input {...f.bind('order_doc_no')} /></Field>
