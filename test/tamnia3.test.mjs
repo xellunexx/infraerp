@@ -108,3 +108,61 @@ test('т.13: warehouse requests, movements and reservations carry the site name,
     assert.equal(byProject[0].project_name, p.name);
   } finally { await t.stop(); }
 });
+
+test('т.3: the site technician corrects the client contact from the site card; name stays; others cannot', async () => {
+  const t = await start();
+  try {
+    const { offer } = await seedOffer(t);
+    assert.equal((await t.admin.post(`/api/offers/${offer.id}/confirm`)).status, 200);
+    t.sync();
+    const p = (await t.admin.get('/api/projects')).data[0];
+    const tech = await t.mkUser('tech', 'technical');
+    const lg = await t.mkUser('lg', 'logistics');
+    const row = (await t.admin.get(`/api/projects/${p.id}`)).data;
+    await t.admin.patch(`/api/projects/${p.id}`, { technical_id: t.db.prepare("SELECT id FROM users WHERE username = 'tech'").get().id, row_version: row.row_version });
+    const r = await tech.patch(`/api/projects/${p.id}/customer-contact`, { contact_person: 'Мария Петрова', phone: '0899 111 222', email: 'm.petrova@example.bg', name: 'Друго име' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.contact_person, 'Мария Петрова');
+    assert.equal(r.data.phone, '0899 111 222');
+    assert.equal(r.data.name, 'Тест Клиент ООД', 'the name is not changed from the site card');
+    // one customer row: Клиенти shows the same contact
+    const cus = (await t.admin.get('/api/customers')).data.find(c => c.id === r.data.id);
+    assert.equal(cus.email, 'm.petrova@example.bg');
+    // recorded in the project's history (old → new)
+    const ev = t.db.prepare("SELECT project_id, prev_value, new_value FROM events WHERE type = 'customer.updated' ORDER BY id DESC LIMIT 1").get();
+    assert.equal(ev.project_id, p.id);
+    assert.equal(JSON.parse(ev.prev_value).contact_person, 'Иван Иванов');
+    assert.equal(JSON.parse(ev.new_value).contact_person, 'Мария Петрова');
+    assert.equal((await tech.patch(`/api/projects/${p.id}/customer-contact`, { email: 'не-е-имейл' })).status, 400);
+    assert.equal((await lg.patch(`/api/projects/${p.id}/customer-contact`, { phone: '1' })).status, 403, 'read-only roles cannot');
+  } finally { await t.stop(); }
+});
+
+test('т.8: with a brigade size, each activity lasts man-days ÷ workers and shows how many people work on it', async () => {
+  const t = await start();
+  try {
+    const s = await seedOffer(t);
+    const o0 = (await t.admin.get(`/api/offers/${s.offer.id}`)).data;
+    const v0 = o0.versions.find(v => v.version === o0.current_version);
+    // line 1: 100 м2 × 0.05 надници = 5 man-days ÷ 2 workers → 3 days; line 2 has no man-days → keeps its 2 planned days
+    const lines = v0.lines.map((l, i) => ({ ...l, labour_days: i === 0 ? 0.05 : 0 }));
+    const put = await t.admin.put(`/api/offers/${s.offer.id}`, { crew_size: 2, lines, row_version: o0.row_version });
+    assert.equal(put.status, 200, JSON.stringify(put.data));
+    assert.equal((await t.admin.post(`/api/offers/${s.offer.id}/confirm`)).status, 200);
+    t.sync();
+    const p = (await t.admin.get('/api/projects')).data[0];
+    const planned = t.db.prepare('SELECT name, crew FROM schedule_items WHERE project_id = ? ORDER BY sort, id').all(p.id);
+    assert.deepEqual(planned.map(x => x.crew), ['3', '2']);
+    const c0 = (await t.admin.get(`/api/projects/${p.id}/contract`)).data;
+    await t.admin.patch(`/api/projects/${p.id}/contract`, { install_start: '2026-03-02', install_deadline: '2026-12-20', delivery_deadline: '2026-02-20', row_version: c0.row_version });
+    await t.admin.post(`/api/projects/${p.id}/contract/submit`, { advance_pct: 0 });
+    await t.admin.post(`/api/projects/${p.id}/contract/approve`);
+    assert.equal((await t.admin.post(`/api/projects/${p.id}/contract/sign`, { signed_on: '2026-02-01' })).status, 200);
+    t.sync();
+    const dated = t.db.prepare('SELECT start_date, end_date, crew FROM schedule_items WHERE project_id = ? ORDER BY sort, id').all(p.id);
+    assert.deepEqual({ ...dated[0] }, { start_date: '2026-03-02', end_date: '2026-03-04', crew: '2' });
+    assert.deepEqual({ ...dated[1] }, { start_date: '2026-03-05', end_date: '2026-03-06', crew: '2' });
+    const acts = (await t.admin.get(`/api/projects/${p.id}/calendar`)).data.lanes.find(l => l.key === 'activities');
+    assert.ok(acts.items.every(i => / · 2 души$/.test(i.label)), JSON.stringify(acts.items.map(i => i.label)));
+  } finally { await t.stop(); }
+});

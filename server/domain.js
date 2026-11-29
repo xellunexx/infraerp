@@ -223,7 +223,11 @@ on('offer.confirmed', 'init_project_card', (db, ev) => {
     for (const m of parseMaterials(l.materials)) db.prepare(`INSERT INTO project_line_recipe(project_line_id, product_id, norm_per_unit, waste_pct, adjustment_note) VALUES (?,?,?,?,?)
       ON CONFLICT(project_line_id, product_id) DO UPDATE SET norm_per_unit = excluded.norm_per_unit, waste_pct = excluded.waste_pct, adjustment_note = excluded.adjustment_note`).run(lid, m.product_id, m.norm_per_unit, m.waste_pct || 0, m.note || null);
     // the linear schedule covers every work line: catalogue СМР rows AND free-text work; pure product lines are procurement, not site work
-    if (!l.product_id) { sched.run(pid, lid, l.description, l.sort, String(l.planned_days || 1)); cursor += l.planned_days || 1; } // crew column holds planned days until dates exist
+    // Тъмния 3 т.8: with a brigade size on the offer a work line lasts its man-days (qty × надници per unit) ÷ workers, rounded up;
+    // a line without man-days keeps its typed planned days. The crew column holds the days until dates exist.
+    const manDays = Number(l.qty || 0) * Number(l.labour_days || 0);
+    const days = v.crew_size > 0 && manDays > 0 ? Math.max(1, Math.ceil(manDays / v.crew_size - 1e-9)) : (l.planned_days || 1);
+    if (!l.product_id) { sched.run(pid, lid, l.description, l.sort, String(days)); cursor += days; }
     n++;
   }
   const st = db.prepare('INSERT INTO project_stages(project_id, code, name, department, sort, status) VALUES (?,?,?,?,?,?)');
@@ -268,11 +272,13 @@ on('contract.signed', 'build_schedule', (db, ev) => {
   const items = db.prepare('SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NULL ORDER BY sort, id').all(c.project_id);
   const add = (d, n) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
   let cur = c.install_start;
-  const upd = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ?, crew = NULL WHERE id = ?');
+  const upd = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ?, crew = ? WHERE id = ?');
+  // once dated, every activity shows how many people work on it — the brigade size typed on the confirmed offer (Тъмния 3 т.8)
+  const crew = db.prepare("SELECT v.crew_size FROM offers o JOIN offer_versions v ON v.offer_id = o.id AND v.version = o.current_version WHERE o.project_id = ? AND o.status = 'confirmed'").get(c.project_id)?.crew_size;
   for (const s of items) {
     const days = Math.max(1, parseInt(s.crew, 10) || 1);
     const end = add(cur, days - 1);
-    upd.run(cur, end, cur, end, s.id);
+    upd.run(cur, end, cur, end, crew ? String(crew) : null, s.id);
     cur = add(end, 1);
   }
   const last = items.length ? add(cur, -1) : null;

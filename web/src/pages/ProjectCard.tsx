@@ -225,6 +225,7 @@ export function ProjectCard({ id }: { id: number }) {
     <div className="page-head">
       <div><div className="muted small"><Link to="/projects">Обекти</Link> / {d.customer.name}</div><h1>{d.code} · {d.name} <Status value={d.status} /></h1><div className="muted">{d.site_address || 'няма въведен адрес'}</div></div>
       <span className="spacer" />{d.offer && can('offers') && <button onClick={() => navigate(`/offers/${d.offer.id}`)}>Оферта {d.offer.code} v{d.offer.confirmed_version}</button>}
+      {can('technical', 'write') && d.status !== 'closed' && <button onClick={() => navigate(`/technical/${id}?tab=materials&focus=request`)} title="Заявка за материали към склада — по КС или извън КС">Заяви материали</button>}
       {write && d.status !== 'closed' && (d.status === 'on_hold'
         ? <button className="sm" disabled={busy} onClick={() => patch({ status: 'resume' }, 'Обектът е възобновен')}>Възобнови</button>
         : <button className="sm ghost" disabled={busy} onClick={() => patch({ status: 'on_hold' }, 'Обектът е поставен на пауза')}>Пауза</button>)}
@@ -272,11 +273,7 @@ export function ProjectCard({ id }: { id: number }) {
 
     {/* Тъмния 3 т.7: the client is one horizontal strip; the space below goes to the site's own fields, full width */}
     {tab === 'customer' && <div className="grid">
-      <Card title={`Клиент ${d.customer.code}`}><div className="kv-strip">
-        {([['Име', d.customer.name], ['ЕИК / ДДС №', d.customer.vat_no], ['Лице за контакт', d.customer.contact_person], ['Телефон', d.customer.phone], ['Имейл', d.customer.email], ['Адрес', d.customer.address]] as [string, any][])
-          .map(([k, v]) => <div key={k}><div className="k">{k}</div><div className="v">{v || '—'}</div></div>)}
-      </div>
-        <p className="muted small" style={{ marginBottom: 0 }}>Данните се поддържат в „Клиенти“ и се виждат еднакво във всички модули.</p></Card>
+      <ClientCard d={d} write={write} busy={busy} onSave={b => run(async () => { await api.patch(`/projects/${id}/customer-contact`, { ...b, row_version: d.customer.row_version }); await p.reload(); }, 'Данните за контакт са записани')} />
       <SiteForm d={d} write={write} busy={busy} onSave={b => patch(b, 'Данните за обекта са записани')} />
     </div>}
 
@@ -304,6 +301,33 @@ export function ProjectCard({ id }: { id: number }) {
     {tab === 'planned' && <Card title="Раздели, които още не са изградени"><p className="muted">Тези раздели на Картона са в плана, но още не работят. Ще се появят тук, когато операциите, записът и правата им са тествани.</p>
       <div className="row">{PLANNED.map(x => <span key={x} className="badge">{x}</span>)}</div></Card>}
   </>;
+}
+
+// Тъмния 3 т.3 и т.7: the client as one horizontal strip; whoever keeps the site card corrects the contact details here
+function ClientCard({ d, write, busy, onSave }: { d: any; write: boolean; busy: boolean; onSave: (b: any) => void }) {
+  const c = d.customer;
+  const [edit, setEdit] = useState(false);
+  const f = useForm({ contact_person: c.contact_person || '', phone: c.phone || '', email: c.email || '' });
+  useEffect(() => { f.setV({ contact_person: c.contact_person || '', phone: c.phone || '', email: c.email || '' }); setEdit(false); }, [c.contact_person, c.phone, c.email]);
+  return <Card title={`Клиент ${c.code}`} actions={write && (edit
+    ? <><button className="ghost sm" disabled={busy} onClick={() => setEdit(false)}>Отказ</button><button className="primary sm" disabled={busy} onClick={() => onSave(f.v)}>Запис</button></>
+    : <button className="sm" onClick={() => setEdit(true)}>✎ Контакти</button>)}>
+    <div className="kv-strip">
+      <div><div className="k">Име</div><div className="v">{c.name}</div></div>
+      <div><div className="k">ЕИК / ДДС №</div><div className="v">{c.vat_no || '—'}</div></div>
+      <div><div className="k">Адрес</div><div className="v">{c.address || '—'}</div></div>
+      {edit ? <>
+        <Field label="Лице за контакт"><input {...f.bind('contact_person')} autoFocus /></Field>
+        <Field label="Телефон"><input {...f.bind('phone')} /></Field>
+        <Field label="Имейл"><input type="email" {...f.bind('email')} /></Field>
+      </> : <>
+        <div><div className="k">Лице за контакт</div><div className="v">{c.contact_person || '—'}</div></div>
+        <div><div className="k">Телефон</div><div className="v">{c.phone || '—'}</div></div>
+        <div><div className="k">Имейл</div><div className="v">{c.email || '—'}</div></div>
+      </>}
+    </div>
+    <p className="muted small" style={{ marginBottom: 0 }}>{edit ? 'Промяната важи за всички обекти на този клиент и се записва в историята. Име, ЕИК и адрес се променят в „Клиенти“.' : 'Данните се поддържат в „Клиенти“ и се виждат еднакво във всички модули.'}</p>
+  </Card>;
 }
 
 function SiteForm({ d, write, busy, onSave }: { d: any; write: boolean; busy: boolean; onSave: (b: any) => void }) {

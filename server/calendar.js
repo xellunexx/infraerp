@@ -56,7 +56,7 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
   // ---- activities of the linear schedule (Technical) — out-of-contract work is marked
   if (can(user, 'technical')) {
     const items = scheduleStatus(db, projectId, today).filter(s => s.start_date && s.end_date);
-    lanes.push({ key: 'activities', title: 'Дейности', items: items.map(s => ({ id: `sc-${s.id}`, kind: 'range', start: s.start_date, end: s.end_date, label: s.name,
+    lanes.push({ key: 'activities', title: 'Дейности', items: items.map(s => ({ id: `sc-${s.id}`, kind: 'range', start: s.start_date, end: s.end_date, label: s.crew && /^\d+$/.test(String(s.crew).trim()) ? `${s.name} · ${String(s.crew).trim()} души` : s.crew ? `${s.name} · ${s.crew}` : s.name,
       sub: s.amendment_id ? 'извън договора' : s.pct != null ? `${Math.round(s.pct)}%` : null,
       state: s.pct >= 100 ? 'done' : s.late_days > 0 ? 'late' : today >= s.start_date ? 'active' : 'pending', extra: !!s.amendment_id,
       link: recordLink('schedule_item', s.id, projectId) })) });

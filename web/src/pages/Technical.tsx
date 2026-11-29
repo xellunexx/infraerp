@@ -79,7 +79,7 @@ export function TechnicalProject({ id }: { id: number }) {
     <Tabs tabs={[['schedule', 'Линеен график'], ['progress', 'Дневен прогрес'], ['materials', 'Материали']]} value={tab} onChange={setTab} />
     {tab === 'schedule' && <ScheduleTab pid={id} sched={sched} onChanged={reloadAll} />}
     {tab === 'progress' && <ProgressTab pid={id} prog={prog} onChanged={reloadAll} />}
-    {tab === 'materials' && <MaterialsTab pid={id} cons={cons} />}
+    {tab === 'materials' && <MaterialsTab pid={id} cons={cons} openRequest={focus === 'request'} />}
   </>;
 }
 
@@ -192,10 +192,11 @@ function ProgressTab({ pid, prog, onChanged }: { pid: number; prog: ReturnType<t
 }
 
 // ---------------------------------------------------------------- Материали
-function MaterialsTab({ pid, cons }: { pid: number; cons: ReturnType<typeof useLoad<any>> }) {
+function MaterialsTab({ pid, cons, openRequest = false }: { pid: number; cons: ReturnType<typeof useLoad<any>>; openRequest?: boolean }) {
   const can = useCan();
   const { run } = useAction();
-  const [req, setReq] = useState(false);
+  // „Заяви материали“ from the project card opens the request at once (Тъмния 3 т.2)
+  const [req, setReq] = useState(openRequest && can('technical', 'write'));
   const rows: any[] = cons.data?.rows || [];
   return <Loader state={cons}>
     <Card title="Материали: планирано по рецепта срещу реално изразходено" actions={<>
@@ -257,7 +258,7 @@ function TechRequestModal({ pid, rows, onClose, onDone }: { pid: number; rows: a
         <td className="num">{fmtNum(r.required)}</td><td className="num">{fmtNum(r.issued)}</td>
         <td className="num">{pendingQty[r.product_id] ? fmtNum(pendingQty[r.product_id]) : '—'}</td>
         <td><input type="number" step="any" style={{ width: 100 }} value={effQty[r.product_id] ?? ''} onChange={e => setQty(q => ({ ...(q ?? effQty), [r.product_id]: e.target.value }))} /></td></tr>)}
-      {!rows.length && <tr><td colSpan={6} className="muted">Няма материали по КС на този обект — задайте ги в КС (✎ материали) или добавете извън КС по-долу.</td></tr>}
+      {!rows.length && <tr><td colSpan={6}><div className="alert warn" style={{ margin: 0 }}>КС на този обект още няма материали, затова списъкът е празен. Въведете ги в потвърдената оферта → „Материали (в КС)“ или в картона → <a onClick={() => navigate(`/projects/${pid}?tab=lines`)}>„КС и рецепти“</a> → ✎ материали. Дотогава заявете материала „извън КС“ по-долу, с причина — одобрява го Управителят.</div></td></tr>}
     </tbody></table>
     <h4 style={{ margin: '12px 0 4px' }}>Допълнителни материали (извън КС)</h4>
     <div className="muted small" style={{ marginBottom: 6 }}>Всеки ред иска причина. Заявка с материали извън КС се одобрява от Управител.</div>

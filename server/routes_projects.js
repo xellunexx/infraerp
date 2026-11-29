@@ -51,6 +51,26 @@ export default function mountProjects(app, db) {
     (SELECT COALESCE(SUM(qty * unit_price), 0) FROM project_lines l WHERE l.project_id = c.project_id AND l.removed = 0) AS total
     FROM contracts c JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id ORDER BY c.id DESC`).all()); }));
   app.get('/api/projects/:pid/contract', h(req => { need(req.user, 'contracts'); needProject(db, req.user, req.params.pid); return contractView(Number(req.params.pid)); }));
+  // Тъмния 3 т.3: whoever keeps the site card (projects write — the technician too) corrects the client's contact details from it.
+  // One customer row, so the new contact shows on every project of that client; name, ЕИК and address stay with Клиенти.
+  app.patch('/api/projects/:id/customer-contact', h(req => tx(db, () => {
+    need(req.user, 'projects', 'write');
+    const id = Number(req.params.id); needProject(db, req.user, id);
+    const p = db.prepare('SELECT customer_id FROM projects WHERE id = ?').get(id);
+    if (!p) throw new HttpError(404, 'Обектът не е намерен');
+    const before = db.prepare('SELECT * FROM customers WHERE id = ?').get(p.customer_id);
+    const keys = ['contact_person', 'phone', 'email'].filter(k => req.body?.[k] !== undefined);
+    const f = Object.fromEntries(keys.map(k => [k, String(req.body[k] ?? '').trim() || null]));
+    if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) throw bad('Невалиден имейл');
+    const changed = keys.filter(k => f[k] !== (before[k] ?? null));
+    if (!changed.length) return before;
+    updateRow(db, 'customers', before.id, Object.fromEntries(changed.map(k => [k, f[k]])), req.body?.row_version);
+    const after = db.prepare('SELECT * FROM customers WHERE id = ?').get(before.id);
+    reindex(db, 'customer', after.id, after.code, after.name, [after.contact_person, after.address, after.email, after.phone, after.vat_no].filter(Boolean).join(' '));
+    record(db, req.user, { type: 'customer.updated', project_id: id, entity_type: 'customer', entity_id: after.id, action: 'update', module: 'projects',
+      before: Object.fromEntries(changed.map(k => [k, before[k] ?? null])), after: Object.fromEntries(changed.map(k => [k, after[k]])) });
+    return after;
+  })));
   // т.45: the Manager sets the project's urgency by hand (with a reason) or clears it back to the calculated one
   app.put('/api/projects/:id/urgency', h(req => tx(db, () => {
     need(req.user, 'approvals', 'approve'); needProject(db, req.user, req.params.id);
