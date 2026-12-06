@@ -54,8 +54,10 @@ export function clientTarget(db, projectId, b) {
     milestone = db.prepare('SELECT m.* FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE m.id = ? AND c.project_id = ?').get(Number(b.contract_payment_id), projectId);
     if (!milestone) throw bad('Няма такъв етап на плащане за този обект');
   }
-  // named only by milestone: it also settles the oldest open proforma of that kind, so the proforma does not keep reminding
-  if (milestone && !proforma) proforma = db.prepare(`SELECT f.* FROM proformas f WHERE f.project_id = ? AND f.kind = ? AND ${proformaOpenSql('f')} ORDER BY f.id`).get(projectId, milestone.kind) ?? null;
+  // named only by milestone: it also settles that stage's open proforma (Q4 link), else the oldest open unlinked proforma of that
+  // kind, so the proforma does not keep reminding; a proforma billing another stage is never picked
+  if (milestone && !proforma) proforma = db.prepare(`SELECT f.* FROM proformas f WHERE f.project_id = ? AND f.kind = ? AND (f.contract_payment_id = ? OR f.contract_payment_id IS NULL)
+    AND ${proformaOpenSql('f')} ORDER BY f.contract_payment_id IS NULL, f.id`).get(projectId, milestone.kind, milestone.id) ?? null;
   if (proforma && milestone && proforma.kind !== milestone.kind) throw bad('Проформата и етапът са от различен вид');
   return { proforma, milestone };
 }

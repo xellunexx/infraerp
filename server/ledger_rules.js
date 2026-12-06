@@ -52,6 +52,7 @@ export function settleRow(db, id, { before = null, separate = false } = {}) {
     if ((pf && pf.project_id !== t.project_id) || (m && m.project_id !== t.project_id)) throw bad('Проформата или етапът са за друг обект');
     if (pf?.status === 'cancelled') throw bad('Отменена проформа не може да бъде платена');
     if (pf && m && pf.kind !== m.kind) throw bad('Проформата и етапът са от различен вид');
+    if (pf && m && pf.contract_payment_id != null && pf.contract_payment_id !== m.id) throw bad('Проформата е издадена за друг етап');
     const vat = pf?.vat_pct ?? m?.vat_pct ?? Number(db.prepare("SELECT value FROM settings WHERE key = 'vat_pct'").get()?.value ?? 20);
     db.prepare('UPDATE transactions SET has_vat = 1, vat_amount = ? WHERE id = ?').run(vatInside(t.amount, vat), t.id); // the VAT share always follows the amount
   }

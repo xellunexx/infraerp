@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { stageForProforma } from './payments.js';
 
 export const DATA_DIR = process.env.SYNCHRO_DATA || path.resolve(process.cwd(), '..', 'synchro-data');
 export const FILES_DIR = path.join(DATA_DIR, 'files');
@@ -179,7 +180,8 @@ CREATE TABLE IF NOT EXISTS delivery_items (id INTEGER PRIMARY KEY, delivery_id I
 CREATE TABLE IF NOT EXISTS proformas (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL DEFAULT 'advance',
   amount REAL NOT NULL, vat_pct REAL NOT NULL, issued_on TEXT NOT NULL, due_on TEXT, status TEXT NOT NULL DEFAULT 'issued', note TEXT,
-  created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, amendment_id INTEGER, sent_at TEXT);
+  created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, amendment_id INTEGER, sent_at TEXT,
+  contract_payment_id INTEGER REFERENCES contract_payments(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS transactions (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, uid TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id),
   direction TEXT NOT NULL CHECK (direction IN ('in','out')), category TEXT NOT NULL, amount REAL NOT NULL CHECK (amount > 0),
@@ -305,9 +307,24 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
   db.exec(SCHEMA);
-  migrateColumns(db);
+  const added = migrateColumns(db);
   rebuildForNewUnique(db, 'contract_payments');
+  if (added.includes('proformas.contract_payment_id')) backfillProformaStages(db); // once: the day the link column arrives
   return db;
+}
+
+/** Q4: proformas issued before they recorded their stage get one, by the same rule as a new proforma, in the order they
+ *  were issued (the n-th live interim proforma bills the n-th interim stage). Cancelled, annex and 'other' stay unlinked. */
+export function backfillProformaStages(db) {
+  let n = 0;
+  tx(db, () => {
+    const set = db.prepare('UPDATE proformas SET contract_payment_id = ? WHERE id = ?');
+    for (const pf of db.prepare("SELECT * FROM proformas WHERE contract_payment_id IS NULL AND status != 'cancelled' ORDER BY project_id, id").all()) {
+      const { id } = stageForProforma(db, pf);
+      if (id != null) { set.run(id, pf.id); n++; }
+    }
+  });
+  return n;
 }
 
 /** A uniqueness rule that changed (e.g. one payment per kind → one per kind and stage) cannot be altered in SQLite:

@@ -275,7 +275,9 @@ export default function mountProjects(app, db) {
     if (m.kind !== 'interim') throw bad('Само междинен етап може да се махне');
     if (m.contract_status === 'signed') throw bad('След подписване етап се маха само с анекс');
     if (db.prepare('SELECT 1 FROM transactions WHERE contract_payment_id = ?').get(m.id)) throw bad('По етапа има плащания');
-    db.prepare('DELETE FROM contract_payments WHERE id = ?').run(m.id);
+    const pf = db.prepare("SELECT code FROM proformas WHERE contract_payment_id = ? AND status != 'cancelled'").get(m.id);
+    if (pf) throw bad(`За етапа е издадена проформа ${pf.code} — първо я отменете`);
+    db.prepare('DELETE FROM contract_payments WHERE id = ?').run(m.id); // a cancelled proforma of the stage loses its link (ON DELETE SET NULL)
     record(db, req.user, { type: 'contract_payment.removed', project_id: m.project_id, entity_type: 'contract', entity_id: m.contract_id, action: 'payment_plan', before: { kind: m.kind, seq: m.seq, amount: m.amount }, after: { removed: true }, module: 'contracts' });
     return { ok: true };
   })));

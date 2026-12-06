@@ -4,7 +4,7 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, setting, resolveApproval } from './core.js';
 import { withLinks } from './links.js';
 import { roleOf } from './roles.js';
-import { proformaState, orderDates, localToday } from './payments.js';
+import { proformaState, orderDates, localToday, stageForProforma } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2, calendarDay } from './calc.js';
@@ -105,9 +105,12 @@ export default function mountAccounting(app, db) {
       issued_on: reqDate(b.issued_on, 'Дата на издаване', { required: false }) || today(),
       due_on: reqDate(b.due_on, 'Срок на плащане', { required: false }),
       note: b.note || null, created_by: req.user.id };
-    const id = Number(db.prepare('INSERT INTO proformas(code, project_id, kind, amount, vat_pct, issued_on, due_on, status, note, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(f.code, f.project_id, f.kind, f.amount, f.vat_pct, f.issued_on, f.due_on, 'issued', f.note, f.created_by).lastInsertRowid);
-    audit(db, req.user, { project_id: pid, entity_type: 'proforma', entity_id: id, action: 'issue', after: { code: f.code, amount, kind }, module: 'accounting' });
+    // Q4: the stage it bills — the one named, or the next stage of its kind still without a proforma
+    const stage = stageForProforma(db, { project_id: pid, kind }, b.contract_payment_id);
+    if (stage.error) throw bad(stage.error);
+    const id = Number(db.prepare('INSERT INTO proformas(code, project_id, kind, amount, vat_pct, issued_on, due_on, status, note, created_by, contract_payment_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run(f.code, f.project_id, f.kind, f.amount, f.vat_pct, f.issued_on, f.due_on, 'issued', f.note, f.created_by, stage.id).lastInsertRowid);
+    audit(db, req.user, { project_id: pid, entity_type: 'proforma', entity_id: id, action: 'issue', after: { code: f.code, amount, kind, contract_payment_id: stage.id }, module: 'accounting' });
     emit(db, req.user, { type: 'proforma.issued', origin: 'accounting', project_id: pid, entity_type: 'proforma', entity_id: id,
       dedupe_key: `proforma.issued:${id}`, next: { code: f.code, amount, kind }, affected: ['accounting', 'management'] });
     return pfView(db.prepare(`${proformaView} WHERE f.id = ?`).get(id));

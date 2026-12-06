@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-07 — Each proforma records the payment stage it bills (QUESTIONS Q4)
+- **Cause:** a proforma had no link to its stage. With one stage of a kind the readers guessed it by kind; with 2+ interim stages no proforma matched any stage, so zone 3 showed no document and no sent date, the PAUSE ignored a proforma that was sent in time, a payment against the 2nd interim proforma counted for no stage, and a payment named by stage settled the oldest open proforma of the kind, even one that billed another stage.
+- **One link, one rule** (`server/db.js` `proformas.contract_payment_id`; `server/payments.js` `stageForProforma`): if a stage is named it must belong to this project's contract, be of the proforma's kind and not already be billed by another live proforma (otherwise 400). If none is named, the proforma takes the first stage of its kind (by seq, with an amount) that no live proforma bills yet. If no such stage is left, or the proforma is an annex proforma or of kind „Друга", there is no stage: it is an additional proforma. A cancelled proforma frees its stage.
+- **Writers:** `POST /api/proformas` (optional `contract_payment_id`), the advance proforma issued at signing (`server/domain.js`), and a change request that changes a proforma's kind (it moves to the next free stage of the new kind). The change-request path cannot restore a cancelled proforma: its status is frozen there already. „Нова проформа" (`web/src/pages/Accounting.tsx`) picks the next stage no live proforma bills and sends it. Removing a stage from a draft plan is refused while a live proforma bills it. The link is `ON DELETE SET NULL`: when a stage is removed by any path, a proforma that billed it is left with no stage. Without that clause the first full-suite run failed (`payments.test.mjs` „after signing, Accounting can correct…", which removes all stages of a signed contract: FOREIGN KEY constraint failed).
+- **Readers:**
+  - `stageProforma` (contract terms, PAUSE, schedule) already preferred the link. It now finds one.
+  - A payment against a proforma counts for that proforma's stage.
+  - A payment named only by stage settles that stage's open proforma, otherwise the oldest open unlinked one, never one that bills another stage.
+  - The ledger refuses a proforma/stage pair that contradicts the link: „Проформата е издадена за друг етап".
+- **Existing data:** once, when the column is added (`openDb`), `backfillProformaStages` links the proformas issued before, by the same rule and in the order they were issued. Cancelled, annex and „Друга" proformas stay unlinked.
+- Measured:
+  - `test/proforma_stage_link.test.mjs` has 6 tests. On a5e6a02 all 6 fail (some only on the missing column) and on the new code all 6 pass.
+  - 11 mutants were killed, one per writer, reader and guard, plus the SET NULL clause.
+  - Full suite 205/205. Web build and type check are clean.
+  - Clone of the production backup from 07.12 00:42, a5e6a02 vs new code: 18 endpoints, 0 changed values. The migration linked 4/4 proformas (PF-0001 → p3 advance; PF-0002/3/4 → p5 advance / interim / final). No payment contradicts a link, no stage is billed twice, `on_delete = SET NULL`. Not deployed.
+
 ## 2026-12-07 — Contract terms: guards from the pre-deploy review (before the first deploy of T1–T7)
 - **PAUSE judges the send date at d0** (`server/calc.js` `pauseOf`): an interim proforma counts as sent only if it was sent before d0 — the same rule as the payment on the line above; a send date typed later no longer lifts a pause that held (before: a late `sent_at` made the pause vanish while the client still had not paid).
 - **Stage pins only on working-day contracts** (`server/routes_projects.js`): the contract view applies a hand-set stage due date only while the contract counts working days (the rule for creating one), so a contract switched back to calendar days shows its typed due date; clearing a pin (`DELETE …/terms/…`) is allowed whatever the unit, so a leftover pin can always be removed.

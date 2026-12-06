@@ -201,12 +201,14 @@ function ProjSelect({ projects, value, onChange, allowEmpty, emptyLabel = '— �
 }
 
 /** Тъмния 3 т.4: the stage of the contract's payment plan this proforma bills — the plan is the one source of the amount.
- *  Stages of a kind are billed in order; annex proformas (amendment_id) are billed apart and do not count. */
+ *  Q4: the next stage of the kind no live proforma bills (each proforma records its stage, contract_payment_id) — the same rule
+ *  the server applies; annex proformas (amendment_id) are billed apart and do not count. */
 function stageFor(c: any, pfs: any[] | null, kind: string) {
   if (!c || !pfs || !['advance', 'interim', 'final'].includes(kind)) return null;
   const stages = (c.payments || []).filter((s: any) => s.kind === kind && Number(s.net) > 0).sort((a: any, b: any) => a.seq - b.seq);
   const issued = pfs.filter(p => p.kind === kind && p.status !== 'cancelled' && !p.amendment_id);
-  return { code: c.code, stages, issued, stage: stages[issued.length] || null };
+  const billed = new Set(pfs.filter(p => p.status !== 'cancelled' && p.contract_payment_id != null).map(p => p.contract_payment_id));
+  return { code: c.code, stages, issued, stage: stages.find((s: any) => !billed.has(s.id)) || null };
 }
 
 function ProformaForm({ projects, pid, onClose, onDone }: { projects: any[]; pid: string; onClose: () => void; onDone: () => void }) {
@@ -230,7 +232,7 @@ function ProformaForm({ projects, pid, onClose, onDone }: { projects: any[]; pid
     f.setV(x => ({ ...x, amount: next.amount, vat_pct: x.vat_pct === '' || (was && x.vat_pct === was.vat) ? next.vat : x.vat_pct }));
   }, [plan?.stage?.id, f.v.kind, f.v.project_id, ctr.data, pfs.data]);
   const save = () => run(async () => {
-    await api.post('/proformas', { project_id: Number(f.v.project_id), kind: f.v.kind, amount: Number(f.v.amount),
+    await api.post('/proformas', { project_id: Number(f.v.project_id), kind: f.v.kind, contract_payment_id: plan?.stage?.id, amount: Number(f.v.amount),
       vat_pct: f.v.vat_pct === '' ? undefined : Number(f.v.vat_pct), issued_on: f.v.issued_on || undefined, due_on: f.v.due_on || undefined, note: f.v.note || undefined });
     onDone(); onClose();
   }, 'Проформата е издадена');

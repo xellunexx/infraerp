@@ -3,7 +3,7 @@ import { tx, nextCode } from './db.js';
 import { on, emit, notify, audit, reindex, bad, HttpError, setting } from './core.js';
 import { progressSummary, round2, consumption, scheduleStatus } from './calc.js';
 import { validUntil } from './pricing.js';
-import { splitSchedule, grossOf } from './payments.js';
+import { splitSchedule, grossOf, stageForProforma } from './payments.js';
 import { parseMaterials } from './materials.js';
 
 /** Lines that count towards the offer: no section, a normal section, or (once confirmed) the chosen alternative. */
@@ -143,10 +143,10 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     // което първо отбелязва етапа в графика и стартира договорния календар.
     const advAmount = db.prepare("SELECT amount FROM contract_payments WHERE contract_id = ? AND kind = 'advance'").get(c.id).amount;
     if (advAmount > 0 && !db.prepare("SELECT 1 FROM proformas WHERE project_id = ? AND kind = 'advance' AND status != 'cancelled'").get(projectId)) {
-      const pfId = Number(db.prepare(`INSERT INTO proformas(code, project_id, kind, amount, vat_pct, issued_on, due_on, status, note, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      const pfId = Number(db.prepare(`INSERT INTO proformas(code, project_id, kind, amount, vat_pct, issued_on, due_on, status, note, created_by, contract_payment_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(nextCode(db, 'PF'), projectId, 'advance', advAmount, Number(setting(db, 'vat_pct', '20')), signDate,
           new Date(Date.parse(signDate) + (Number(c.payment_terms_days) || 14) * 86400000).toISOString().slice(0, 10),
-          'issued', 'Аванс по подписан договор', user?.id ?? null).lastInsertRowid);
+          'issued', 'Аванс по подписан договор', user?.id ?? null, stageForProforma(db, { project_id: projectId, kind: 'advance' }).id).lastInsertRowid);
       audit(db, user, { project_id: projectId, entity_type: 'proforma', entity_id: pfId, action: 'issue', after: { amount: advAmount, kind: 'advance' }, module: 'accounting' });
       emit(db, user, { type: 'proforma.issued', origin: 'accounting', project_id: projectId, entity_type: 'proforma', entity_id: pfId,
         dedupe_key: `proforma.issued:${pfId}`, next: { amount: advAmount, kind: 'advance' }, affected: ['accounting', 'management'] });

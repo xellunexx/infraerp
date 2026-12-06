@@ -5,6 +5,7 @@ import { h, pick, reqStr } from './app.js';
 import { tx, nextCode } from './db.js';
 import { advancePct, linesChanged } from './domain.js';
 import { settleRow } from './ledger_rules.js';
+import { stageForProforma } from './payments.js';
 
 // ---- колони с числови стойности (по име — общ механизъм, не по конкретен запис)
 const NUM_RE = /(^|_)(qty|amount|price|cost|pct|percent|days|hours|beds|pallets|sort|version|latitude|longitude|norm|min_stock|pallet_qty|terms_days|pallets|advance|vat|discount|prelim|validity|labour)/;
@@ -99,7 +100,15 @@ const ENT = {
     picker: db => db.prepare('SELECT id, code, direction, amount, status FROM transactions ORDER BY id DESC LIMIT 200').all() },
   proforma: { table: 'proformas', resource: 'finance', label: 'Проформа', labelOf: r => `${r.code} — ${r.amount}`,
     cols: ['kind', 'amount', 'vat_pct', 'issued_on', 'due_on', 'status', 'note'],
-    picker: db => db.prepare('SELECT id, code, kind, amount, status FROM proformas ORDER BY id DESC LIMIT 200').all() },
+    picker: db => db.prepare('SELECT id, code, kind, amount, status FROM proformas ORDER BY id DESC LIMIT 200').all(),
+    // Q4: a proforma of another kind no longer bills its old stage: it takes the next free stage of the new kind by the same rule
+    apply: (db, id, fields) => {
+      const was = db.prepare('SELECT kind FROM proformas WHERE id = ?').get(id).kind;
+      updateRow(db, 'proformas', id, fields);
+      const pf = db.prepare('SELECT * FROM proformas WHERE id = ?').get(id);
+      if (pf.kind !== was) db.prepare('UPDATE proformas SET contract_payment_id = ? WHERE id = ?').run(stageForProforma(db, pf).id, id);
+      return { fields: Object.keys(fields), contract_payment_id: db.prepare('SELECT contract_payment_id l FROM proformas WHERE id = ?').get(id).l };
+    } },
   payment_request: { table: 'payment_requests', resource: 'finance', label: 'Заявка за плащане', labelOf: r => `${r.code} — ${r.payee}`,
     cols: ['category', 'amount', 'payee', 'reason', 'exceptional'],
     picker: db => db.prepare('SELECT id, code, payee, amount, status FROM payment_requests ORDER BY id DESC LIMIT 200').all() },

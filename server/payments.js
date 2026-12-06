@@ -34,11 +34,13 @@ export function paidState(rows, gross, net = null) {
   return { paid: sum, paid_at, over: gross > 0 ? r2(Math.max(0, sum - gross)) : 0 };
 }
 
-// a payment counts for a stage when it names the stage; a proforma of the same kind counts only when the contract has a single stage of that kind
-// (several interim stages: an unnamed interim proforma would otherwise be counted for each of them)
+// a payment counts for a stage when it names the stage, or pays the proforma that bills the stage (Q4 link); an unlinked proforma
+// of the same kind counts only when the contract has a single stage of that kind (several interim stages: an unnamed interim
+// proforma would otherwise be counted for each of them)
 const milestoneRows = (db, m, projectId, status) => db.prepare(`SELECT * FROM transactions t WHERE direction = 'in' AND status = ? AND project_id = ? AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND
-  (contract_payment_id = ? OR (contract_payment_id IS NULL AND (SELECT COUNT(*) FROM contract_payments x WHERE x.contract_id = ? AND x.kind = ?) = 1
-    AND proforma_id IN (SELECT id FROM proformas WHERE project_id = ? AND kind = ?)))`).all(status, projectId, m.id, m.contract_id, m.kind, projectId, m.kind);
+  (contract_payment_id = ? OR (contract_payment_id IS NULL AND proforma_id IN (SELECT id FROM proformas WHERE contract_payment_id = ?))
+    OR (contract_payment_id IS NULL AND (SELECT COUNT(*) FROM contract_payments x WHERE x.contract_id = ? AND x.kind = ?) = 1
+    AND proforma_id IN (SELECT id FROM proformas WHERE project_id = ? AND kind = ?)))`).all(status, projectId, m.id, m.id, m.contract_id, m.kind, projectId, m.kind);
 const KIND_LABEL = { advance: 'Аванс', interim: 'Междинно плащане', final: 'Окончателно плащане' };
 export const stageLabel = (m, count = 1) => m.label || (m.kind === 'interim' && (count > 1 || m.seq > 1) ? `Междинно плащане №${m.seq}` : KIND_LABEL[m.kind] || m.kind);
 
@@ -48,6 +50,23 @@ export const stageProforma = (pfs, m, stages) => {
   return live.find(p => p.contract_payment_id === m.id)
     || (stages.filter(x => x.kind === m.kind).length === 1 ? live.find(p => p.contract_payment_id == null && p.kind === m.kind) : null) || null;
 };
+/** QUESTIONS Q4: the stage a proforma bills — one rule for every writer (issue, signing, change request, backfill).
+ *  Named: a stage of this project's contract, of the proforma's kind, not billed by another live proforma.
+ *  Not named: the first stage of the kind (by seq, with an amount) no live proforma bills yet. None left, an annex proforma
+ *  or kind 'other' → null: an additional proforma. Reads only; returns { id } or { error } for the caller to refuse. */
+export function stageForProforma(db, { id = null, project_id, kind, amendment_id = null }, named = null) {
+  const c = db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(project_id);
+  const billedBy = sid => db.prepare("SELECT code FROM proformas WHERE contract_payment_id = ? AND status != 'cancelled' AND id IS NOT ?").get(sid, id);
+  if (named != null && named !== '') {
+    const m = c && db.prepare('SELECT * FROM contract_payments WHERE id = ? AND contract_id = ?').get(Number(named), c.id);
+    if (!m) return { error: 'Няма такъв етап на плащане в договора на този обект' };
+    if (amendment_id != null || m.kind !== kind) return { error: 'Етапът е от друг вид плащане' };
+    const other = billedBy(m.id);
+    return other ? { error: `Етапът вече е фактуриран с проформа ${other.code}` } : { id: m.id };
+  }
+  if (!c || amendment_id != null || kind === 'other') return { id: null };
+  return { id: db.prepare('SELECT id FROM contract_payments WHERE contract_id = ? AND kind = ? AND amount > 0 ORDER BY seq').all(c.id, kind).find(m => !billedBy(m.id))?.id ?? null };
+}
 /** Payment state of a stage (DESIGN §7.7 zone 3): paid when the ledger reached it, partial while short, otherwise upcoming —
  *  overdue once nothing came in and its due date is past. */
 export const stageStatus = (m, due, today) => m.paid_at ? 'paid' : m.paid > 0 ? 'partial' : due && today > due ? 'overdue' : 'upcoming';
