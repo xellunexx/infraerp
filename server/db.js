@@ -109,7 +109,9 @@ CREATE TABLE IF NOT EXISTS contracts (
   status TEXT NOT NULL DEFAULT 'draft', active_version INTEGER, signed_on TEXT, delivery_deadline TEXT, install_start TEXT, install_deadline TEXT,
   advance_pct REAL NOT NULL DEFAULT 0, payment_terms_days INTEGER NOT NULL DEFAULT 14, created_at TEXT NOT NULL DEFAULT (datetime('now')),
   contract_kind TEXT, prod_delivery_days REAL, install_days REAL, advance_set INTEGER NOT NULL DEFAULT 0,
-  row_version INTEGER NOT NULL DEFAULT 1);
+  row_version INTEGER NOT NULL DEFAULT 1,
+  subject_kind TEXT, days_unit TEXT NOT NULL DEFAULT 'calendar', internal_prod_days REAL, internal_delivery_days REAL, final_payment_days REAL,
+  readiness_letter_required INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS contract_appendices (id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id),
   number INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, contract_version INTEGER NOT NULL, UNIQUE (contract_id, number, contract_version));
 CREATE TABLE IF NOT EXISTS contract_versions (
@@ -177,7 +179,7 @@ CREATE TABLE IF NOT EXISTS delivery_items (id INTEGER PRIMARY KEY, delivery_id I
 CREATE TABLE IF NOT EXISTS proformas (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL DEFAULT 'advance',
   amount REAL NOT NULL, vat_pct REAL NOT NULL, issued_on TEXT NOT NULL, due_on TEXT, status TEXT NOT NULL DEFAULT 'issued', note TEXT,
-  created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, amendment_id INTEGER);
+  created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, amendment_id INTEGER, sent_at TEXT);
 CREATE TABLE IF NOT EXISTS transactions (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, uid TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id),
   direction TEXT NOT NULL CHECK (direction IN ('in','out')), category TEXT NOT NULL, amount REAL NOT NULL CHECK (amount > 0),
@@ -279,6 +281,22 @@ CREATE TABLE IF NOT EXISTS reminders_log (
   id INTEGER PRIMARY KEY, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, kind TEXT NOT NULL,
   bucket INTEGER NOT NULL, notified TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (entity_type, entity_id, kind, bucket));
+-- hand-set terms over a formula (a date or an amount): the active row has superseded_at NULL, older rows are the history (DESIGN §5.5)
+CREATE TABLE IF NOT EXISTS term_overrides (
+  id INTEGER PRIMARY KEY, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, field TEXT NOT NULL,
+  formula_value TEXT, value TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'override', reason TEXT, amendment_id INTEGER REFERENCES amendments(id),
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), superseded_at TEXT, superseded_by INTEGER REFERENCES users(id));
+CREATE INDEX IF NOT EXISTS ix_term_overrides ON term_overrides(entity_type, entity_id, field, superseded_at);
+-- dates read from a document or typed by hand (document_id NULL); only a confirmed row counts, the latest one wins, older rows are history
+CREATE TABLE IF NOT EXISTS document_facts (
+  id INTEGER PRIMARY KEY, document_id INTEGER REFERENCES documents(id), version INTEGER, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL,
+  fact TEXT NOT NULL, value TEXT, snippet TEXT, status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','confirmed','rejected')),
+  decided_by INTEGER REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS ix_document_facts ON document_facts(entity_type, entity_id, fact, status);
+-- working-day calendar: official holidays are computed in calc.js; this table only holds decree changes (a day off added, a working Saturday)
+CREATE TABLE IF NOT EXISTS holiday_adjustments (
+  day TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('rest','work')), name TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(kind UNINDEXED, ref_id UNINDEXED, code, title, body, tokenize='unicode61 remove_diacritics 2');
 `;
 

@@ -1,5 +1,5 @@
 // Derived project figures. Nothing here is stored: every number is computed from the shared records.
-import { projectMoney, grossOf, clientDocuments, projectResult } from './payments.js';
+import { projectMoney, grossOf, clientDocuments, projectResult, stageProforma } from './payments.js';
 import { roleOf } from './roles.js';
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 const r3 = n => Math.round((n + Number.EPSILON) * 1000) / 1000;
@@ -152,3 +152,152 @@ export function stock(db) {
     FROM products p WHERE p.active = 1 ORDER BY p.code`).all().map(s => ({ ...s, on_hand: r3(s.on_hand), reserved: r3(s.reserved), free: r3(s.on_hand - s.reserved), low: s.on_hand - s.reserved < s.min_stock }));
 }
 export const round2 = r2, round3 = r3;
+
+/** Working-day calendar (DESIGN §5.1). Official rest days: fixed holidays, the four Orthodox Easter days, and for a fixed
+ *  holiday that falls on Saturday/Sunday the next day that is neither weekend nor holiday (the Easter days do not move).
+ *  Decree changes come from holiday_adjustments: 'rest' adds a day off, 'work' makes a weekend day a working day. */
+const isoOf = d => d.toISOString().slice(0, 10);
+const dayAt = iso => new Date(iso + 'T00:00:00Z');
+const plusDays = (d, n) => new Date(d.getTime() + n * 86400000);
+const isWeekend = d => d.getUTCDay() === 0 || d.getUTCDay() === 6;
+const FIXED_HOLIDAYS = [['01-01', 'Нова година'], ['03-03', 'Ден на Освобождението'], ['05-01', 'Ден на труда'], ['05-06', 'Гергьовден'],
+  ['05-24', 'Ден на светите братя Кирил и Методий'], ['09-06', 'Ден на Съединението'], ['09-22', 'Ден на Независимостта'],
+  ['12-24', 'Бъдни вечер'], ['12-25', 'Рождество Христово'], ['12-26', 'Рождество Христово']];
+/** Orthodox Easter Sunday: Julian computus (Meeus) + 13 days to the Gregorian calendar; valid 1900–2099. */
+export function orthodoxEaster(y) {
+  const a = y % 4, b = y % 7, c = y % 19, d = (19 * c + 15) % 30, e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31), day = ((d + e + 114) % 31) + 1;
+  return isoOf(plusDays(new Date(Date.UTC(y, month - 1, day)), 13));
+}
+const holidayCache = new Map();
+/** Map ISO date → name of every official rest day of year y. */
+export function bgHolidays(y) {
+  if (holidayCache.has(y)) return holidayCache.get(y);
+  const set = new Map(), e = dayAt(orthodoxEaster(y));
+  for (const [n, name] of [[-2, 'Велики петък'], [-1, 'Велика събота'], [0, 'Великден'], [1, 'Великден']]) set.set(isoOf(plusDays(e, n)), name);
+  for (const [md, name] of FIXED_HOLIDAYS) { const k = `${y}-${md}`; set.set(k, set.has(k) ? `${set.get(k)}, ${name}` : name); }
+  for (const [md, name] of FIXED_HOLIDAYS) {
+    const d = dayAt(`${y}-${md}`);
+    if (!isWeekend(d)) continue;
+    let t = plusDays(d, 1);
+    while (isWeekend(t) || set.has(isoOf(t))) t = plusDays(t, 1);
+    set.set(isoOf(t), `Почивен ден (вместо ${name})`);
+  }
+  holidayCache.set(y, set);
+  return set;
+}
+/** A calendar over the official holidays plus decree adjustments [{day, kind}]. */
+export function makeWorkCalendar(adjustments = []) {
+  const adj = new Map(adjustments.map(a => [a.day, a.kind]));
+  const isWorkday = iso => {
+    if (!iso) return false;
+    const k = adj.get(iso);
+    if (k === 'work') return true;
+    if (k === 'rest') return false;
+    const d = dayAt(iso);
+    return !isWeekend(d) && !bgHolidays(d.getUTCFullYear()).has(iso);
+  };
+  /** n working days after iso (the start day is not counted); n < 0 walks back; n = 0 returns iso. */
+  const addWorkdays = (iso, n) => {
+    if (!iso || n == null || isNaN(Number(n))) return null;
+    let d = dayAt(iso), k = 0;
+    const want = Math.abs(Math.round(Number(n))), step = n < 0 ? -1 : 1;
+    while (k < want) { d = plusDays(d, step); if (isWorkday(isoOf(d))) k++; }
+    return isoOf(d);
+  };
+  return { isWorkday, addWorkdays, nextWorkday: iso => addWorkdays(iso, 1) };
+}
+const plainCalendar = makeWorkCalendar();
+export const isWorkday = plainCalendar.isWorkday, addWorkdays = plainCalendar.addWorkdays, nextWorkday = plainCalendar.nextWorkday;
+/** Contract terms in working days (DESIGN §5.2–5.3), for contracts with days_unit = 'working'. Pure: the caller passes
+ *  ctx = { milestones (payments.js), proformas, facts: {readiness_date}, overrides: Map field → term_overrides row,
+ *  today, cal (makeWorkCalendar), convention }. Each date is { value, formula, override }: an override pins its field and
+ *  every field after it is computed from the pinned value. convention 'A': Ден 0 is not counted; 'B': Ден 0 counts as
+ *  production day 1 when it is a working day (setting terms_day0_convention). */
+const maxIso = (...a) => a.filter(Boolean).sort().at(-1) ?? null;
+/** The trace a hand-set value carries (term_overrides row → what the reader shows). */
+const overrideTrace = o => o ? { value: o.value, formula_value: o.formula_value ?? null, by: o.created_by ?? null, at: o.created_at ?? null,
+  reason: o.reason ?? null, kind: o.kind ?? 'override', amendment: o.amendment_id ?? null } : null;
+const STAGE_TERM = { advance: 'advance_due', interim: 'interim_due', final: 'final_due' };
+/** A payment stage's due date (DESIGN §7.7 zone 3): from the contract terms when the contract counts working days, else the
+ *  typed due date; a hand-set stage due date (term_overrides contract_payment / due_on) wins and keeps the formula. */
+export function dueOf(m, terms, o = null) {
+  const formula = terms ? terms[STAGE_TERM[m.kind]]?.value ?? null : m.due_on ?? null;
+  return { value: o ? o.value : formula, formula, override: overrideTrace(o) };
+}
+const TERM_FIELDS = ['advance_due', 'base_date', 'prod_start', 'prod_end', 'planned_delivery_end', 'interim_due', 'delivery_start', 'delivery_deadline',
+  'install_start', 'install_end', 'final_due'];
+export function contractTerms(c, ctx = {}) {
+  const cal = ctx.cal || plainCalendar, add = cal.addWorkdays, next = cal.nextWorkday;
+  const convention = ctx.convention === 'B' ? 'B' : 'A';
+  const today = ctx.today || new Date().toISOString().slice(0, 10);
+  const ov = ctx.overrides instanceof Map ? ctx.overrides : new Map(Object.entries(ctx.overrides || {}));
+  const ms = ctx.milestones || [], pfs = (ctx.proformas || []).filter(p => p.status !== 'cancelled'), facts = ctx.facts || {};
+  const num = x => x == null || x === '' || isNaN(Number(x)) ? null : Number(x);
+  const kind = c.subject_kind || 'supply_install', service = kind === 'service_only', supplyOnly = kind === 'supply_only';
+  const out = { convention, subject_kind: kind, status: 'scheduled', forecast: false };
+  const pin = (field, formula = null) => {
+    const o = ov.get(field);
+    out[field] = { value: o ? o.value : formula, formula, override: overrideTrace(o) };
+    return out[field].value;
+  };
+  const proformaOf = m => stageProforma(pfs, m, ms);
+  const advPct = num(c.advance_pct) || 0, adv = ms.find(m => m.kind === 'advance'), advPf = adv ? proformaOf(adv) : null;
+  pin('advance_due', advPct > 0 && c.signed_on && advPf?.issued_on && advPf?.sent_at ? add(maxIso(c.signed_on, advPf.issued_on, advPf.sent_at), 5) : null);
+  const base = pin('base_date', advPct > 0 ? adv?.paid_at ?? null : c.signed_on ?? null);
+  const none = { active: false, from: null, lift: null, open: false, reasons: [] };
+  if (!base) {
+    out.status = advPct > 0 ? 'awaiting_advance' : 'awaiting_signature';
+    for (const f of TERM_FIELDS) if (!out[f]) pin(f, null);
+    return { ...out, pause: none, delivery_anchor: null, internal_delivery_days: null, card4: { from: null, to: null, shift_wd: 0 } };
+  }
+  const P = num(c.internal_prod_days), I = num(c.install_days), F = num(c.final_payment_days);
+  const D = service ? null : num(c.internal_delivery_days) ?? (num(c.prod_delivery_days) != null && P != null ? num(c.prod_delivery_days) - P : null);
+  const day0Span = (anchor, n) => !anchor || n == null ? null : convention === 'B' && n > 0 && cal.isWorkday(anchor) ? add(anchor, n - 1) : add(anchor, n);
+  let planned = null, deliveryDeadline = null, anchor = null, pause = none;
+  if (!service) {
+    pin('prod_start', next(base));
+    const prodEnd = pin('prod_end', day0Span(base, P));
+    planned = pin('planned_delivery_end', prodEnd && D != null ? add(prodEnd, D) : null);   // unpaused: only for the interim due date
+    if (prodEnd) {
+      pause = pauseOf(c, ms, facts, prodEnd, next(prodEnd), add, proformaOf);
+      anchor = pause.active ? pause.lift ?? maxIso(prodEnd, today) : prodEnd;
+      out.forecast = pause.active && pause.open;
+    }
+    pin('delivery_start', anchor ? next(anchor) : null);
+    deliveryDeadline = pin('delivery_deadline', anchor && D != null ? add(anchor, D) : null);
+  } else for (const f of ['prod_start', 'prod_end', 'planned_delivery_end', 'delivery_start', 'delivery_deadline']) pin(f, null);
+  const hasInterim = ms.some(m => m.kind === 'interim' && (m.gross ?? m.amount ?? 0) > 0);
+  pin('interim_due', hasInterim && planned ? add(planned, -5) : null);
+  let installEnd = null;
+  if (!supplyOnly) {
+    const installStart = pin('install_start', service ? next(base) : deliveryDeadline ? next(deliveryDeadline) : null);
+    installEnd = pin('install_end', installStart && I > 0 ? add(installStart, I - 1) : null);
+  } else { pin('install_start', null); pin('install_end', null); }
+  const end = supplyOnly ? deliveryDeadline : installEnd;
+  pin('final_due', end && F != null ? add(end, F) : null);
+  // card 4: Ден 0 → end of the contract, and how many working days the pause moved the end
+  const unpausedEnd = service || !planned ? end : supplyOnly ? planned : I > 0 ? add(next(planned), I - 1) : null;
+  let shift = 0;
+  if (unpausedEnd && end && end > unpausedEnd) for (let d = unpausedEnd; d < end; d = next(d)) shift++;
+  return { ...out, pause, delivery_anchor: anchor, internal_delivery_days: D, card4: { from: base, to: end, shift_wd: shift } };
+}
+/** PAUSE (DESIGN §5.3), judged at d0 = first working day after production. A condition met before d0 does not hold.
+ *  Financial: an interim stage not fully booked, whose proforma was not sent or whose 3 working days of grace are over.
+ *  Readiness: the readiness letter is required and its date is not before d0. The pause lifts on the later of the
+ *  conditions that hold; while one of them has no date yet the pause is open. */
+function pauseOf(c, ms, facts, prodEnd, d0, add, proformaOf) {
+  const holds = [];
+  const holding = ms.filter(m => m.kind === 'interim' && (m.gross ?? m.amount ?? 0) > 0 && !(m.paid_at && m.paid_at < d0))
+    .filter(m => { const pf = proformaOf(m); return !pf?.sent_at || d0 > add(pf.sent_at, 3); });
+  if (holding.length) holds.push({ reason: 'payment', lift: holding.every(m => m.paid_at) ? maxIso(...holding.map(m => m.paid_at)) : null });
+  const rd = facts.readiness_date || null;
+  if (Number(c.readiness_letter_required) && !(rd && rd < d0)) holds.push({ reason: 'readiness', lift: rd });
+  if (!holds.length) return { active: false, from: null, lift: null, open: false, reasons: [] };
+  const open = holds.some(h => !h.lift);
+  return { active: true, from: d0, lift: open ? null : maxIso(...holds.map(h => h.lift)), open, reasons: holds.map(h => h.reason) };
+}
+/** The calendar every working-day term uses: official holidays + the decree days stored in holiday_adjustments. */
+export function workCalendar(db) {
+  return makeWorkCalendar(db.prepare('SELECT day, kind FROM holiday_adjustments').all());
+}

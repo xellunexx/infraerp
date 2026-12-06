@@ -42,11 +42,26 @@ const milestoneRows = (db, m, projectId, status) => db.prepare(`SELECT * FROM tr
 const KIND_LABEL = { advance: 'Аванс', interim: 'Междинно плащане', final: 'Окончателно плащане' };
 export const stageLabel = (m, count = 1) => m.label || (m.kind === 'interim' && (count > 1 || m.seq > 1) ? `Междинно плащане №${m.seq}` : KIND_LABEL[m.kind] || m.kind);
 
-export function milestones(db, contractId) {
+/** The proforma that bills a stage: linked to the stage, or the only stage of its kind — one rule for the contract terms and the schedule. */
+export const stageProforma = (pfs, m, stages) => {
+  const live = pfs.filter(p => p.status !== 'cancelled');
+  return live.find(p => p.contract_payment_id === m.id)
+    || (stages.filter(x => x.kind === m.kind).length === 1 ? live.find(p => p.contract_payment_id == null && p.kind === m.kind) : null) || null;
+};
+/** Payment state of a stage (DESIGN §7.7 zone 3): paid when the ledger reached it, partial while short, otherwise upcoming —
+ *  overdue once nothing came in and its due date is past. */
+export const stageStatus = (m, due, today) => m.paid_at ? 'paid' : m.paid > 0 ? 'partial' : due && today > due ? 'overdue' : 'upcoming';
+
+/** Stages of a contract with everything zone 3 shows, read from the records: the stage document (an invoice that replaced
+ *  the proforma wins), when it went to the client, received, last payment date, state and remainder. */
+export function milestones(db, contractId, today = localToday()) {
   const c = db.prepare('SELECT project_id FROM contracts WHERE id = ?').get(contractId);
   if (!c) return [];
   const all = db.prepare("SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY CASE kind WHEN 'advance' THEN 1 WHEN 'interim' THEN 2 ELSE 3 END, seq").all(contractId);
   const interims = all.filter(m => m.kind === 'interim').length;
+  const pfs = db.prepare('SELECT * FROM proformas WHERE project_id = ?').all(c.project_id);
+  const invoiceOf = pf => db.prepare("SELECT * FROM transactions WHERE proforma_id = ? AND direction = 'in' AND document_id IS NULL AND status IN ('committed', 'paid') ORDER BY tx_date DESC, id DESC")
+    .all(pf.id).find(t => roleOf(t) === 'income_doc') || null;
   return all.map(m => {
     const vat = m.vat_pct ?? vatSetting(db);
     const gross = m.gross ?? (m.amount == null ? null : grossOf(m.amount, vat));
@@ -55,8 +70,14 @@ export function milestones(db, contractId) {
     // notes written with each payment, read from the ledger rows themselves: one note per payment, shown on its milestone
     const payment_notes = [...rows, ...repRows].filter(t => t.note && String(t.note).trim()).sort((x, y) => String(x.tx_date).localeCompare(String(y.tx_date)))
       .map(t => ({ date: t.tx_date, amount: t.amount, note: t.note }));
+    const pf = stageProforma(pfs, m, all), inv = pf ? invoiceOf(pf) : null;
+    const document = inv ? { type: 'invoice', code: inv.document_ref || inv.code, date: inv.tx_date, proforma: pf.code }
+      : pf ? { type: 'proforma', code: pf.code, date: pf.issued_on, proforma: pf.code } : null;
+    const last_paid_at = rows.reduce((d, t) => !d || t.tx_date > d ? t.tx_date : d, null);
     return { id: m.id, kind: m.kind, seq: m.seq, label: stageLabel(m, interims), custom_label: m.label, due_on: m.due_on, due_note: m.due_note, pct: m.pct, amount: m.amount, net: m.amount, gross, vat_pct: vat, note: m.note, payment_notes, paid: st.paid, paid_at: st.paid_at,
-      over: gross > 0 ? r2(Math.max(0, st.paid - gross)) : 0, reported, unmatched_date: m.paid_at && !rows.length ? m.paid_at : null };
+      over: gross > 0 ? r2(Math.max(0, st.paid - gross)) : 0, reported, unmatched_date: m.paid_at && !rows.length ? m.paid_at : null,
+      last_paid_at, sent_at: pf?.sent_at ?? null, document, status: stageStatus(st, m.due_on, today),
+      remainder: st.paid_at || !(gross > 0) ? 0 : r2(Math.max(0, gross - st.paid)) };
   });
 }
 

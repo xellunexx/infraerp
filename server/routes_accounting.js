@@ -4,7 +4,7 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, setting, resolveApproval } from './core.js';
 import { withLinks } from './links.js';
 import { roleOf } from './roles.js';
-import { proformaState, orderDates } from './payments.js';
+import { proformaState, orderDates, localToday } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2 } from './calc.js';
@@ -125,6 +125,18 @@ export default function mountAccounting(app, db) {
       audit(db, req.user, { project_id: pf.project_id, entity_type: 'proforma', entity_id: pf.id, action: 'cancel', before: { status: pf.status }, after: { status: 'cancelled' }, module: 'accounting' });
       emit(db, req.user, { type: 'proforma.cancelled', origin: 'accounting', project_id: pf.project_id, entity_type: 'proforma', entity_id: pf.id,
         dedupe_key: `proforma.cancelled:${pf.id}:${pf.row_version}`, prev: { status: 'issued' }, next: { status: 'cancelled' }, affected: ['accounting'] });
+      return pfView(db.prepare(`${proformaView} WHERE f.id = ?`).get(pf.id));
+    }
+    // DESIGN §5.2/5.3: the day the proforma went to the client is entered once; it starts the advance term and the interim grace
+    if (action === 'sent') {
+      if (state.status === 'cancelled') throw bad('Отменена проформа не се изпраща');
+      if (pf.sent_at) throw bad(`Датата на изпращане вече е записана: ${pf.sent_at}`);
+      const sent = reqDate(req.body?.sent_at, 'Дата на изпращане', { required: false }) || localToday();
+      if (sent > localToday()) throw bad('Датата на изпращане не може да е в бъдещето');
+      if (sent < pf.issued_on) throw bad('Проформата не може да е изпратена преди датата на издаване');
+      db.prepare('UPDATE proformas SET sent_at = ?, row_version = row_version + 1 WHERE id = ?').run(sent, pf.id);
+      record(db, req.user, { type: 'contract_payment.changed', project_id: pf.project_id, entity_type: 'proforma', entity_id: pf.id, action: 'sent',
+        before: { sent_at: null }, after: { sent_at: sent }, module: 'accounting' });
       return pfView(db.prepare(`${proformaView} WHERE f.id = ?`).get(pf.id));
     }
     if (action !== 'paid') throw bad('Непозната операция');
