@@ -3,7 +3,7 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, on, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
 import { milestones, grossOf, localToday, stageStatus } from './payments.js';
 import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus } from './domain.js';
-import { progressSummary, finance, contractTerms, workCalendar, dueOf } from './calc.js';
+import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
 import { recordLink } from './links.js';
@@ -54,9 +54,11 @@ export default function mountProjects(app, db) {
       c.delivery_due_real = !!c.terms.delivery_deadline.value && !c.terms.forecast;
       c.final_deadline = c.terms.install_end.value ?? c.terms.delivery_deadline.value;
     }
-    // zone 3: each stage's due date (contract terms or the typed date; a hand-set one wins) and its state against that date
+    // zone 3: each stage's due date (contract terms or the typed date; a hand-set one wins) and its state against that date.
+    // Hand-set stage dates exist only for working-day contracts — the same rule as creating one — so a calendar contract
+    // always shows its typed due date, even if a pin is left from when it counted working days
     for (const m of c.payments) {
-      m.due = dueOf(m, c.terms, activeOverrides(db, 'contract_payment', m.id).get('due_on'));
+      m.due = dueOf(m, c.terms, c.terms ? activeOverrides(db, 'contract_payment', m.id).get('due_on') : null);
       m.status = stageStatus(m, m.due.value, today);
     }
     c.total = progressSummary(db, projectId).contract_value;
@@ -137,7 +139,15 @@ export default function mountProjects(app, db) {
     if (c.status !== 'draft' && Object.keys(f).some(k => !OPERATIONAL.includes(k)))
       throw bad('Договорът вече е изпратен за одобрение. Променя се само след връщане или с анекс. Дневните срокове се уточняват и след подпис.');
     if (f.contract_kind !== undefined && f.contract_kind != null && !['standard', 'client_template'].includes(f.contract_kind)) throw bad('Невалиден вид договор');
-    for (const k of ['prod_delivery_days', 'install_days', 'internal_prod_days', 'internal_delivery_days', 'final_payment_days']) if (f[k] !== undefined && f[k] != null && f[k] !== '') { const n = Number(f[k]); if (!Number.isFinite(n) || n < 0) throw bad('Невалиден срок в дни'); f[k] = n; } else if (f[k] === '') f[k] = null;
+    for (const k of ['prod_delivery_days', 'install_days', 'internal_prod_days', 'internal_delivery_days', 'final_payment_days']) if (f[k] !== undefined && f[k] != null && f[k] !== '') {
+      const n = Number(f[k]); if (!Number.isFinite(n) || n < 0) throw bad('Невалиден срок в дни');
+      if (n > MAX_TERM_DAYS) throw bad(`Срокът в дни е най-много ${MAX_TERM_DAYS}`);
+      f[k] = n;
+    } else if (f[k] === '') f[k] = null;
+    // the internal production is part of the contract production + delivery term, never longer than it
+    const termOf = k => f[k] !== undefined ? f[k] : c[k];
+    if (termOf('prod_delivery_days') != null && termOf('internal_prod_days') != null && termOf('internal_prod_days') > termOf('prod_delivery_days'))
+      throw bad('Вътрешният срок за производство не може да е по-дълъг от договорения срок за производство и доставка');
     if (f.advance_pct !== undefined) { if (f.advance_pct === null) f.advance_set = 0; else f.advance_set = 1; f.advance_pct = f.advance_pct === null ? 0 : advancePct(f.advance_pct); }
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
@@ -154,7 +164,8 @@ export default function mountProjects(app, db) {
     const fact = req.params.fact;
     if (fact !== 'readiness_date') throw bad('Тук се въвежда датата на писмото за готовност');
     const value = String(req.body?.value ?? '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || isNaN(Date.parse(value))) throw bad('Невалидна дата');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    if (!calendarDay(value)) throw bad('Такава дата няма в календара');
     if (value > localToday()) throw bad('Датата на писмото не може да е в бъдещето');
     const prev = confirmedFact(c.id, fact);
     db.prepare(`INSERT INTO document_facts (entity_type, entity_id, fact, value, status, decided_by, decided_at) VALUES ('contract', ?, ?, ?, 'confirmed', ?, datetime('now'))`)
@@ -164,38 +175,44 @@ export default function mountProjects(app, db) {
   })));
   // DESIGN §5.5: a person pins a contract date over its formula (contracts write). The pin keeps the formula value of that
   // moment, who, when and why (term_overrides); later dates follow the pinned value; DELETE returns the field to the formula.
-  const TERM_PINS = ['advance_due', 'base_date', 'prod_start', 'prod_end', 'interim_due', 'delivery_start', 'delivery_deadline', 'install_start', 'install_end', 'final_due'];  const pinDate = req => {
+  const TERM_PINS = ['advance_due', 'base_date', 'prod_start', 'prod_end', 'interim_due', 'delivery_start', 'delivery_deadline', 'install_start', 'install_end', 'final_due'];
+  const PIN_YEARS = 10;
+  const pinDate = req => {
     const value = String(req.body?.value ?? '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || isNaN(Date.parse(value))) throw bad('Въведете дата във вида ГГГГ-ММ-ДД');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Въведете дата във вида ГГГГ-ММ-ДД');
+    if (!calendarDay(value)) throw bad('Такава дата няма в календара');
+    if (!withinYears(value, localToday(), PIN_YEARS)) throw bad(`Ръчният срок трябва да е до ${PIN_YEARS} години преди или след днес`);
     return value;
   };
   const workingOnly = c => { if (c.days_unit !== 'working') throw bad('Ръчни срокове има само при договор, който се брои в работни дни'); };
-  const pinnedContract = req => {
+  // a new pin needs a working-day contract; clearing is always allowed (it never creates a term) so a leftover pin can go
+  const pinnedContract = (req, { clearing = false } = {}) => {
     need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
     const pid = Number(req.params.pid), c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
     if (!c) throw new HttpError(404, 'Няма договор');
-    workingOnly(c);
+    if (!clearing) workingOnly(c);
     if (!TERM_PINS.includes(req.params.field)) throw bad('Този срок не се задава ръчно');
     return { pid, c, field: req.params.field };
   };
   app.put('/api/projects/:pid/contract/terms/:field', h(req => tx(db, () => {
-    const { pid, c, field } = pinnedContract(req), value = pinDate(req);    setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value, formula_value: contractView(pid).terms[field].formula,
+    const { pid, c, field } = pinnedContract(req), value = pinDate(req);
+    setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value, formula_value: contractView(pid).terms[field].formula,
       reason: String(req.body?.reason ?? '').trim() || null });
     return contractView(pid);
   })));
   app.delete('/api/projects/:pid/contract/terms/:field', h(req => tx(db, () => {
-    const { pid, c, field } = pinnedContract(req);
+    const { pid, c, field } = pinnedContract(req, { clearing: true });
     clearOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field });
     return contractView(pid);
   })));
   // a payment stage's due date (Accounting or Contracts, as for the payment plan); amounts are corrected in the plan itself
-  const pinnedStage = req => {
+  const pinnedStage = (req, { clearing = false } = {}) => {
     const m = db.prepare('SELECT m.*, c.project_id, c.days_unit FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE m.id = ?').get(Number(req.params.id));
     if (!m) throw new HttpError(404, 'Няма такъв етап');
     if (!can(req.user, 'finance', 'write')) need(req.user, 'contracts', 'write');
     needProject(db, req.user, m.project_id);
     if (req.params.field !== 'due_on') throw bad('Тук се задава само падежът; сумите се коригират в разплащателния график');
-    workingOnly(m);
+    if (!clearing) workingOnly(m);
     return m;
   };
   const stageKey = m => ({ project_id: m.project_id, entity_type: 'contract_payment', entity_id: m.id, field: 'due_on', type: 'contract_payment.changed' });
@@ -206,7 +223,7 @@ export default function mountProjects(app, db) {
     return contractView(m.project_id);
   })));
   app.delete('/api/contract-payments/:id/terms/:field', h(req => tx(db, () => {
-    const m = pinnedStage(req);
+    const m = pinnedStage(req, { clearing: true });
     clearOverride(db, req.user, stageKey(m));
     return contractView(m.project_id);
   })));

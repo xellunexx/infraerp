@@ -7,7 +7,7 @@ import { roleOf } from './roles.js';
 import { proformaState, orderDates, localToday } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
-import { finance, personCard, supplierOrderView, round2 } from './calc.js';
+import { finance, personCard, supplierOrderView, round2, calendarDay } from './calc.js';
 import { h, pick, num, reqStr } from './app.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -132,6 +132,7 @@ export default function mountAccounting(app, db) {
       if (state.status === 'cancelled') throw bad('Отменена проформа не се изпраща');
       if (pf.sent_at) throw bad(`Датата на изпращане вече е записана: ${pf.sent_at}`);
       const sent = reqDate(req.body?.sent_at, 'Дата на изпращане', { required: false }) || localToday();
+      if (!calendarDay(sent)) throw bad('Такава дата няма в календара');
       if (sent > localToday()) throw bad('Датата на изпращане не може да е в бъдещето');
       if (sent < pf.issued_on) throw bad('Проформата не може да е изпратена преди датата на издаване');
       db.prepare('UPDATE proformas SET sent_at = ?, row_version = row_version + 1 WHERE id = ?').run(sent, pf.id);

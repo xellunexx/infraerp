@@ -197,16 +197,24 @@ export function makeWorkCalendar(adjustments = []) {
     const d = dayAt(iso);
     return !isWeekend(d) && !bgHolidays(d.getUTCFullYear()).has(iso);
   };
-  /** n working days after iso (the start day is not counted); n < 0 walks back; n = 0 returns iso. */
+  /** n working days after iso (the start day is not counted); n < 0 walks back; n = 0 returns iso.
+   *  More than MAX_TERM_DAYS is no term at all → null (unknown), so no stored value can stall the server. */
   const addWorkdays = (iso, n) => {
     if (!iso || n == null || isNaN(Number(n))) return null;
     let d = dayAt(iso), k = 0;
     const want = Math.abs(Math.round(Number(n))), step = n < 0 ? -1 : 1;
+    if (want > MAX_TERM_DAYS) return null;
     while (k < want) { d = plusDays(d, step); if (isWorkday(isoOf(d))) k++; }
     return isoOf(d);
   };
   return { isWorkday, addWorkdays, nextWorkday: iso => addWorkdays(iso, 1) };
 }
+/** The longest term a contract may state, in days (working or calendar); the PATCH limit and the engine cap are this one number. */
+export const MAX_TERM_DAYS = 2000;
+/** A YYYY-MM-DD string that exists in the calendar (2026-02-31 does not, although Date.parse accepts it). */
+export const calendarDay = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+/** iso lies within n years before or after today (both YYYY-MM-DD). */
+export const withinYears = (iso, today, n) => { const y = Number(today.slice(0, 4)), md = today.slice(4); return iso >= `${y - n}${md}` && iso <= `${y + n}${md}`; };
 const plainCalendar = makeWorkCalendar();
 export const isWorkday = plainCalendar.isWorkday, addWorkdays = plainCalendar.addWorkdays, nextWorkday = plainCalendar.nextWorkday;
 /** Contract terms in working days (DESIGN §5.2–5.3), for contracts with days_unit = 'working'. Pure: the caller passes
@@ -225,6 +233,7 @@ export function dueOf(m, terms, o = null) {
   const formula = terms ? terms[STAGE_TERM[m.kind]]?.value ?? null : m.due_on ?? null;
   return { value: o ? o.value : formula, formula, override: overrideTrace(o) };
 }
+const CARD4_CAP = 5000;   // working days of pause shift counted at most; past it the shift is shown as unknown
 const TERM_FIELDS = ['advance_due', 'base_date', 'prod_start', 'prod_end', 'planned_delivery_end', 'interim_due', 'delivery_start', 'delivery_deadline',
   'install_start', 'install_end', 'final_due'];
 export function contractTerms(c, ctx = {}) {
@@ -252,7 +261,8 @@ export function contractTerms(c, ctx = {}) {
     return { ...out, pause: none, delivery_anchor: null, internal_delivery_days: null, card4: { from: null, to: null, shift_wd: 0 } };
   }
   const P = num(c.internal_prod_days), I = num(c.install_days), F = num(c.final_payment_days);
-  const D = service ? null : num(c.internal_delivery_days) ?? (num(c.prod_delivery_days) != null && P != null ? num(c.prod_delivery_days) - P : null);
+  const D0 = service ? null : num(c.internal_delivery_days) ?? (num(c.prod_delivery_days) != null && P != null ? num(c.prod_delivery_days) - P : null);
+  const D = D0 != null && D0 < 0 ? null : D0;   // internal production longer than the contract term: no delivery date rather than one before production ends
   const day0Span = (anchor, n) => !anchor || n == null ? null : convention === 'B' && n > 0 && cal.isWorkday(anchor) ? add(anchor, n - 1) : add(anchor, n);
   let planned = null, deliveryDeadline = null, anchor = null, pause = none;
   if (!service) {
@@ -279,7 +289,7 @@ export function contractTerms(c, ctx = {}) {
   // card 4: Ден 0 → end of the contract, and how many working days the pause moved the end
   const unpausedEnd = service || !planned ? end : supplyOnly ? planned : I > 0 ? add(next(planned), I - 1) : null;
   let shift = 0;
-  if (unpausedEnd && end && end > unpausedEnd) for (let d = unpausedEnd; d < end; d = next(d)) shift++;
+  if (unpausedEnd && end && end > unpausedEnd) for (let d = unpausedEnd; d < end; d = next(d)) if (++shift > CARD4_CAP) { shift = null; break; }
   return { ...out, pause, delivery_anchor: anchor, internal_delivery_days: D, card4: { from: base, to: end, shift_wd: shift } };
 }
 /** PAUSE (DESIGN §5.3), judged at d0 = first working day after production. A condition met before d0 does not hold.
@@ -289,7 +299,7 @@ export function contractTerms(c, ctx = {}) {
 function pauseOf(c, ms, facts, prodEnd, d0, add, proformaOf) {
   const holds = [];
   const holding = ms.filter(m => m.kind === 'interim' && (m.gross ?? m.amount ?? 0) > 0 && !(m.paid_at && m.paid_at < d0))
-    .filter(m => { const pf = proformaOf(m); return !pf?.sent_at || d0 > add(pf.sent_at, 3); });
+    .filter(m => { const pf = proformaOf(m), sent = pf?.sent_at && pf.sent_at < d0 ? pf.sent_at : null; return !sent || d0 > add(sent, 3); });
   if (holding.length) holds.push({ reason: 'payment', lift: holding.every(m => m.paid_at) ? maxIso(...holding.map(m => m.paid_at)) : null });
   const rd = facts.readiness_date || null;
   if (Number(c.readiness_letter_required) && !(rd && rd < d0)) holds.push({ reason: 'readiness', lift: rd });
