@@ -307,24 +307,41 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
   db.exec(SCHEMA);
-  const added = migrateColumns(db);
+  migrateColumns(db);
   rebuildForNewUnique(db, 'contract_payments');
-  if (added.includes('proformas.contract_payment_id')) backfillProformaStages(db); // once: the day the link column arrives
+  ensureProformaStageBackfill(db);
   return db;
 }
 
-/** Q4: proformas issued before they recorded their stage get one, by the same rule as a new proforma, in the order they
- *  were issued (the n-th live interim proforma bills the n-th interim stage). Cancelled, annex and 'other' stay unlinked. */
+/** Q4: proformas issued before they recorded their stage get one. A proforma whose own payments already name one stage
+ *  takes that stage (if it is of its kind and free); payments naming different stages leave it unlinked, so no payment
+ *  written before the link ever contradicts it. The rest follow the rule for a new proforma, in the order they were
+ *  issued (the n-th live interim proforma bills the n-th free interim stage). Cancelled, annex and 'other' stay unlinked. */
 export function backfillProformaStages(db) {
   let n = 0;
   tx(db, () => {
     const set = db.prepare('UPDATE proformas SET contract_payment_id = ? WHERE id = ?');
+    const named = db.prepare("SELECT DISTINCT contract_payment_id s FROM transactions WHERE proforma_id = ? AND contract_payment_id IS NOT NULL AND direction = 'in' AND status != 'voided'");
+    const link = (pf, id) => { if (id != null) { set.run(id, pf.id); n++; } };
+    const rest = [];
     for (const pf of db.prepare("SELECT * FROM proformas WHERE contract_payment_id IS NULL AND status != 'cancelled' ORDER BY project_id, id").all()) {
-      const { id } = stageForProforma(db, pf);
-      if (id != null) { set.run(id, pf.id); n++; }
+      const stages = named.all(pf.id).map(r => r.s);
+      if (stages.length === 1) link(pf, stageForProforma(db, pf, stages[0]).id); // { error } (taken / other kind) → stays unlinked
+      else if (!stages.length) rest.push(pf);
     }
+    for (const pf of rest) link(pf, stageForProforma(db, pf).id);
   });
   return n;
+}
+/** Runs the backfill until it has finished once: the mark is written in the same transaction, so a start that failed
+ *  half-way (lock, crash) runs it again, and a finished one never re-links the additional proformas issued later. */
+export function ensureProformaStageBackfill(db) {
+  if (db.prepare("SELECT 1 FROM settings WHERE key = 'proforma_stage_backfill'").get()) return null;
+  return tx(db, () => {
+    const n = backfillProformaStages(db);
+    db.prepare("INSERT INTO settings(key, value) VALUES ('proforma_stage_backfill', ?) ON CONFLICT(key) DO NOTHING").run(`${new Date().toISOString()} linked ${n}`);
+    return n;
+  });
 }
 
 /** A uniqueness rule that changed (e.g. one payment per kind → one per kind and stage) cannot be altered in SQLite:

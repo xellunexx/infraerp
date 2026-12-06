@@ -138,3 +138,81 @@ test('a stage billed by a live proforma is not removed from the plan; a cancelle
     assert.equal(linkOf(t, pf.id), null);
   } finally { await t.stop(); }
 });
+
+// pre-deploy review: the backfill follows the stage the proforma's own payments already name (one stage → that stage;
+// several → no stage), so no payment written before the link contradicts it and every old payment stays editable
+test('backfill: a proforma takes the stage its payments name; payments naming different stages leave it unlinked', async () => {
+  const t = await start();
+  try {
+    const { pid, st } = await twoInterims(t), a = t.admin;
+    const advPf = t.db.prepare("SELECT id FROM proformas WHERE project_id = ? AND kind = 'advance'").get(pid).id;
+    // p3 (its payments name two stages) is issued before p2: forced by order it would take the 1st stage and contradict a payment
+    const p1 = (await issue(t, pid)).data, p3 = (await issue(t, pid)).data, p2 = (await issue(t, pid)).data;
+    t.db.exec('UPDATE proformas SET contract_payment_id = NULL'); // as before the link existed
+    // before the link a payment named by stage settled the oldest open proforma of the kind: p1 for the 2nd stage
+    const old = (await a.post(`/api/projects/${pid}/payments`, { contract_payment_id: st.int2.id, amount: 100, tx_date: '2026-12-03' })).data.payment;
+    assert.deepEqual([old.proforma_id, old.contract_payment_id], [p1.id, st.int2.id]);
+    for (const [m, amount] of [[st.int1, 50], [st.int2, 60]])
+      assert.equal((await a.post(`/api/projects/${pid}/payments`, { proforma_id: p3.id, contract_payment_id: m.id, amount, tx_date: '2026-12-04' })).status, 200);
+    assert.equal(dbm.backfillProformaStages?.(t.db), 3);
+    assert.deepEqual([advPf, p1.id, p2.id, p3.id].map(id => linkOf(t, id)), [st.adv.id, st.int2.id, st.int1.id, null]);
+    assert.equal(t.db.prepare(`SELECT COUNT(*) n FROM transactions t JOIN proformas f ON f.id = t.proforma_id
+      WHERE t.contract_payment_id IS NOT NULL AND f.contract_payment_id IS NOT NULL AND f.contract_payment_id != t.contract_payment_id`).get().n, 0, 'no payment contradicts a link');
+    const r = await a.patch(`/api/transactions/${old.id}`, { note: 'корекция' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  } finally { await t.stop(); }
+});
+
+test('a stage the client already paid in full without a proforma is not billed again', async () => {
+  const t = await start();
+  try {
+    const { pid, st } = await twoInterims(t), a = t.admin;
+    assert.equal((await a.post(`/api/projects/${pid}/payments`, { contract_payment_id: st.int1.id, amount: st.int1.gross, tx_date: '2026-12-03' })).status, 200);
+    const pf = (await issue(t, pid)).data;
+    assert.equal(pf.contract_payment_id, st.int2.id, 'the paid 1st stage is skipped');
+    let c = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.deepEqual([stageOf(c, st.int1.id).paid, stageOf(c, st.int2.id).document?.code], [st.int1.gross, pf.code]);
+    assert.equal((await a.post(`/api/projects/${pid}/payments`, { proforma_id: pf.id, amount: 500, tx_date: '2026-12-04' })).status, 200);
+    c = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.deepEqual([stageOf(c, st.int1.id).paid, stageOf(c, st.int2.id).paid], [st.int1.gross, 500], 'not counted twice');
+    t.db.exec('UPDATE proformas SET contract_payment_id = NULL');
+    dbm.backfillProformaStages?.(t.db);
+    assert.equal(linkOf(t, pf.id), st.int2.id, 'the backfill skips it too');
+    // a stage paid only in part is still open for its proforma
+    const t2 = await twoInterims(t);
+    assert.equal((await a.post(`/api/projects/${t2.pid}/payments`, { contract_payment_id: t2.st.int1.id, amount: 100, tx_date: '2026-12-03' })).status, 200);
+    assert.equal((await issue(t, t2.pid)).data.contract_payment_id, t2.st.int1.id);
+  } finally { await t.stop(); }
+});
+
+// clone check of the production backup: a proforma that paid its own (single) stage in full must keep that stage —
+// the stage is "already paid" only by money other than this proforma's
+test('backfill: a proforma whose own payments paid its stage keeps that stage', async () => {
+  const t = await start();
+  try {
+    const { pid, st } = await twoInterims(t), a = t.admin;
+    const fin = (await issue(t, pid, { kind: 'final', amount: st.fin.net })).data;
+    assert.equal(fin.contract_payment_id, st.fin.id);
+    assert.equal((await a.post(`/api/proformas/${fin.id}/paid`, { paid_at: '2026-12-05' })).status, 200); // by proforma only, as PF-0002 in production
+    t.db.exec('UPDATE proformas SET contract_payment_id = NULL');
+    dbm.backfillProformaStages?.(t.db);
+    assert.equal(linkOf(t, fin.id), st.fin.id);
+  } finally { await t.stop(); }
+});
+
+test('the backfill is marked done in the same transaction; until then every start runs it again', async () => {
+  const t = await start();
+  try {
+    const { pid, st } = await twoInterims(t);
+    const p1 = (await issue(t, pid)).data;
+    const marker = () => t.db.prepare("SELECT value FROM settings WHERE key = 'proforma_stage_backfill'").get()?.value ?? null;
+    assert.ok(marker(), 'a new database is marked at its first start');
+    t.db.exec("UPDATE proformas SET contract_payment_id = NULL; DELETE FROM settings WHERE key = 'proforma_stage_backfill'"); // a backfill that never finished
+    dbm.ensureProformaStageBackfill?.(t.db);
+    assert.equal(linkOf(t, p1.id), st.int1.id);
+    assert.ok(marker());
+    t.db.exec('UPDATE proformas SET contract_payment_id = NULL');
+    dbm.ensureProformaStageBackfill?.(t.db);
+    assert.equal(linkOf(t, p1.id), null, 'marked done: an additional proforma issued later is never linked by a restart');
+  } finally { await t.stop(); }
+});

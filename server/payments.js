@@ -37,10 +37,11 @@ export function paidState(rows, gross, net = null) {
 // a payment counts for a stage when it names the stage, or pays the proforma that bills the stage (Q4 link); an unlinked proforma
 // of the same kind counts only when the contract has a single stage of that kind (several interim stages: an unnamed interim
 // proforma would otherwise be counted for each of them)
-const milestoneRows = (db, m, projectId, status) => db.prepare(`SELECT * FROM transactions t WHERE direction = 'in' AND status = ? AND project_id = ? AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND
+// `without`: leave out the payments made on that proforma (what the stage received from other money)
+const milestoneRows = (db, m, projectId, status, without = null) => db.prepare(`SELECT * FROM transactions t WHERE direction = 'in' AND status = ? AND project_id = ? AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND
   (contract_payment_id = ? OR (contract_payment_id IS NULL AND proforma_id IN (SELECT id FROM proformas WHERE contract_payment_id = ?))
     OR (contract_payment_id IS NULL AND (SELECT COUNT(*) FROM contract_payments x WHERE x.contract_id = ? AND x.kind = ?) = 1
-    AND proforma_id IN (SELECT id FROM proformas WHERE project_id = ? AND kind = ?)))`).all(status, projectId, m.id, m.id, m.contract_id, m.kind, projectId, m.kind);
+    AND proforma_id IN (SELECT id FROM proformas WHERE project_id = ? AND kind = ?))) AND (? IS NULL OR proforma_id IS NOT ?)`).all(status, projectId, m.id, m.id, m.contract_id, m.kind, projectId, m.kind, without, without);
 const KIND_LABEL = { advance: 'Аванс', interim: 'Междинно плащане', final: 'Окончателно плащане' };
 export const stageLabel = (m, count = 1) => m.label || (m.kind === 'interim' && (count > 1 || m.seq > 1) ? `Междинно плащане №${m.seq}` : KIND_LABEL[m.kind] || m.kind);
 
@@ -52,8 +53,9 @@ export const stageProforma = (pfs, m, stages) => {
 };
 /** QUESTIONS Q4: the stage a proforma bills — one rule for every writer (issue, signing, change request, backfill).
  *  Named: a stage of this project's contract, of the proforma's kind, not billed by another live proforma.
- *  Not named: the first stage of the kind (by seq, with an amount) no live proforma bills yet. None left, an annex proforma
- *  or kind 'other' → null: an additional proforma. Reads only; returns { id } or { error } for the caller to refuse. */
+ *  Not named: the first stage of the kind (by seq, with an amount) no live proforma bills yet and the client has not already
+ *  paid in full with other money (zone 3's reading of the stage, this proforma's own payments left out). None left, an annex proforma or kind 'other' → null: an
+ *  additional proforma. Reads only; returns { id } or { error } for the caller to refuse. */
 export function stageForProforma(db, { id = null, project_id, kind, amendment_id = null }, named = null) {
   const c = db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(project_id);
   const billedBy = sid => db.prepare("SELECT code FROM proformas WHERE contract_payment_id = ? AND status != 'cancelled' AND id IS NOT ?").get(sid, id);
@@ -65,7 +67,10 @@ export function stageForProforma(db, { id = null, project_id, kind, amendment_id
     return other ? { error: `Етапът вече е фактуриран с проформа ${other.code}` } : { id: m.id };
   }
   if (!c || amendment_id != null || kind === 'other') return { id: null };
-  return { id: db.prepare('SELECT id FROM contract_payments WHERE contract_id = ? AND kind = ? AND amount > 0 ORDER BY seq').all(c.id, kind).find(m => !billedBy(m.id))?.id ?? null };
+  // paid in full by money other than this proforma's own payments (the stage reading zone 3 uses, without them)
+  const vat = vatSetting(db);
+  const paidByOthers = m => paidState(milestoneRows(db, m, project_id, 'paid', id), m.gross ?? (m.amount == null ? 0 : grossOf(m.amount, m.vat_pct ?? vat)), m.amount).paid_at;
+  return { id: db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? AND kind = ? AND amount > 0 ORDER BY seq').all(c.id, kind).find(m => !billedBy(m.id) && !paidByOthers(m))?.id ?? null };
 }
 /** Payment state of a stage (DESIGN §7.7 zone 3): paid when the ledger reached it, partial while short, otherwise upcoming —
  *  overdue once nothing came in and its due date is past. */

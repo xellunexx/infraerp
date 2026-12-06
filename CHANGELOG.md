@@ -9,12 +9,18 @@
   - A payment against a proforma counts for that proforma's stage.
   - A payment named only by stage settles that stage's open proforma, otherwise the oldest open unlinked one, never one that bills another stage.
   - The ledger refuses a proforma/stage pair that contradicts the link: „Проформата е издадена за друг етап".
-- **Existing data:** once, when the column is added (`openDb`), `backfillProformaStages` links the proformas issued before, by the same rule and in the order they were issued. Cancelled, annex and „Друга" proformas stay unlinked.
+- **Existing data:** `backfillProformaStages` links the proformas issued before the column existed. A proforma whose own payments already name exactly one stage takes that stage. A proforma whose payments name different stages stays unlinked, so no payment written before the link contradicts it. The rest follow the rule for a new proforma, in the order they were issued. Cancelled, annex and „Друга" proformas stay unlinked. `ensureProformaStageBackfill` (`openDb`) runs it until it has finished once: the mark `settings.proforma_stage_backfill` is written in the same transaction, so a start that failed half-way runs it again, while a finished one never re-links additional proformas issued later.
+- **Pre-deploy review** (4 reviewers, every finding re-checked by a skeptic) found 2 real defects in the first version of this change, both reproduced, and 1 smaller one:
+  - (1) The backfill went by issue order only. A payment written earlier, which named stage 2 but settled the oldest proforma, became a contradicting pair, and the new ledger check then refused any edit of that payment.
+  - (2) A stage the client had already paid in full by naming it, with no proforma, counted as free. The next proforma attached to it and its payment was counted twice.
+  - (3) The backfill had no retry.
+  - All 3 are fixed above. The rule now also skips a stage the client already paid in full with other money: zone 3's reading of the stage, leaving out the payments made on the proforma being linked. On the server this is `milestoneRows(…, without)`; the form uses the stage's `paid_at`, because a new proforma has no payments yet. Production data was not affected by any of the 3 defects (the clone check below shows 0 contradicting pairs).
+  - The first version of fix (2) counted the proforma's own payments. On the clone check it left PF-0002 and PF-0003, which had paid their own stages, unlinked (2 of 4 linked instead of 4). This was caught before shipping; it has a test of its own and a mutant.
 - Measured:
-  - `test/proforma_stage_link.test.mjs` has 6 tests. On a5e6a02 all 6 fail (some only on the missing column) and on the new code all 6 pass.
-  - 11 mutants were killed, one per writer, reader and guard, plus the SET NULL clause.
-  - Full suite 205/205. Web build and type check are clean.
-  - Clone of the production backup from 07.12 00:42, a5e6a02 vs new code: 18 endpoints, 0 changed values. The migration linked 4/4 proformas (PF-0001 → p3 advance; PF-0002/3/4 → p5 advance / interim / final). No payment contradicts a link, no stage is billed twice, `on_delete = SET NULL`. Not deployed.
+  - `test/proforma_stage_link.test.mjs` has 10 tests. On a5e6a02 the first 6 fail (some only on the missing column). The 3 review tests fail on 9ff0f8e (order-only backfill, paid stage billed again, no mark). The own-payments test fails on the first version of the fix (null instead of the final stage). On the new code all 10 pass.
+  - 17 mutants were killed, one per writer, reader and guard, plus the SET NULL clause, the payment-named backfill, conflicting payments, the paid stage, own payments and the mark. The first run of the conflicting-payments mutant survived, so its test was made stricter (the conflicting proforma is now issued before a free stage).
+  - Full suite 209/209. Web build and type check are clean.
+  - Clone of the production backup from 07.12 00:42, a5e6a02 vs new code: 18 endpoints, 0 changed values. The migration linked 4/4 proformas (PF-0001 → p3 advance; PF-0002/3/4 → p5 advance / interim / final) and wrote the mark „linked 4". No payment contradicts a link, no stage is billed twice, `on_delete = SET NULL`.
 
 ## 2026-12-07 — Contract terms: guards from the pre-deploy review (before the first deploy of T1–T7)
 - **PAUSE judges the send date at d0** (`server/calc.js` `pauseOf`): an interim proforma counts as sent only if it was sent before d0 — the same rule as the payment on the line above; a send date typed later no longer lifts a pause that held (before: a late `sent_at` made the pause vanish while the client still had not paid).
