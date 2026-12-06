@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-07 — One date gate: a day that does not exist (2026-02-31) is refused on every route
+- **Cause:** `Date.parse('2026-02-31')` is not NaN. It rolls over to 03-03. Four route files each had their own copy of `reqDate`, and signing had its own check. All of them checked the format plus `isNaN(Date.parse(…))`, so 2026-02-31 passed and was stored. Several routes had no date check at all: contract PATCH, inquiries, offers, material requests, the payment plan `due_on` (format only), the ledger filters and the attendance report filters. A change request could carry such a date into any table.
+- **One gate** (`server/app.js` `reqDate(v, label, { required })`, built on `calc.js` `calendarDay`):
+  - An empty optional value becomes null.
+  - A wrong format gives „Невалидна дата за „…“".
+  - A day that does not exist gives „Такава дата няма в календара: „…“".
+  - The 4 local copies (accounting, brigade, logistics, technical) and the signing check are removed. These routes now use the gate: proformas, transactions, ledger from/to, accommodations, deliveries, asset allocations, attendance, tasks, schedule, progress, inquiries POST/PATCH, offer PUT, material requests `needed_by`, the attendance report from/to, contract PATCH (`delivery_deadline`, `install_start`, `install_deadline`), payment-plan `due_on`, and signing (`signed_on`, installation start and deadline).
+  - `ledger_rules.js` `bankDate` keeps its wording but now calls `calendarDay`. It already did a round-trip check of its own, so the payment routes refused 2026-02-31 before this change too.
+- **Change requests** (`server/routes_change_requests.js` `DATE_COLS`): the date fields are named in one list. A request is refused when it is submitted (400 at once) and checked again when it is applied, so a request stored before this rule cannot write such a date.
+- **Guards** (`test/date_gate.test.mjs`):
+  - No server file may check a date with `Date.parse` by hand; only `calc.js` does.
+  - Every change-request field that looks like a date must be in `DATE_COLS`. `schedule_items.depends_on` is the one exception: it is an id.
+- Measured:
+  - Red run on the old code: all 24 table routes accepted 2026-02-31 with 200, and signing with `signed_on` 2026-02-31 succeeded. The guard found 6 hand checks (domain.js, ledger_rules.js, and the 4 route files), and `DATE_COLS` did not exist.
+  - New code: 4/4 tests pass. The route table has 28 routes, 2 signing cases and a change request applied after its payload was changed. Each one returns 400, and the table it writes to is unchanged.
+  - 15 mutants, one for each place the gate was taken out. All 15 were killed. On the first run the bank-date mutant survived: the 4 payment routes that use `bankDate` (proforma paid, project payment, supplier-order payment, confirm) were missing from the table. They were added and the mutant is now killed.
+  - Full suite 213/213. Web type check is clean (no web change).
+  - Read-only scan of a copy of the production backup `pre-deploy-20261207-012330`: 72 tables, 4617 cells that start with a date, 0 days that do not exist. The scanner was first checked against a seeded copy, where it found all 3 bad values (one inside a timestamp, one in a WITHOUT ROWID table). The copy was deleted afterwards. Nothing to fix in production data.
+- **Found, not fixed (older defect):** approving a change request on a task fails with „Неуспешно прилагане: no such column: row_version". `updateRow` needs `row_version` and the `tasks` table does not have it. The test covers the apply path on a proforma instead.
+
 ## 2026-12-07 — Each proforma records the payment stage it bills (QUESTIONS Q4)
 - **Cause:** a proforma had no link to its stage. With one stage of a kind the readers guessed it by kind; with 2+ interim stages no proforma matched any stage, so zone 3 showed no document and no sent date, the PAUSE ignored a proforma that was sent in time, a payment against the 2nd interim proforma counted for no stage, and a payment named by stage settled the oldest open proforma of the kind, even one that billed another stage.
 - **One link, one rule** (`server/db.js` `proformas.contract_payment_id`; `server/payments.js` `stageForProforma`): if a stage is named it must belong to this project's contract, be of the proforma's kind and not already be billed by another live proforma (otherwise 400). If none is named, the proforma takes the first stage of its kind (by seq, with an amount) that no live proforma bills yet. If no such stage is left, or the proforma is an annex proforma or of kind „Друга", there is no stage: it is an additional proforma. A cancelled proforma frees its stage.

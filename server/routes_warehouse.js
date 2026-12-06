@@ -2,7 +2,7 @@
 // и заявка-помощник, който сравнява потребността от КС/рецепти с наличното и резервираното.
 import crypto from 'node:crypto';
 import { need, can, canSeeProject, needProject, scopeRows, hideForeignProject, audit, emit, HttpError, bad, setting as getSetting } from './core.js';
-import { h, num } from './app.js';
+import { h, num, reqDate } from './app.js';
 import { tx, nextCode } from './db.js';
 import { stock, consumption } from './calc.js';
 
@@ -33,9 +33,10 @@ export default function mountWarehouse(app, db) {
   /** One write path for requests — the warehouse page and the module entry points
    *  (Technical/Contracts file them from the project) both land here. */
   const createRequest = (req, pid, { items, origin, needed_by, note }) => {
+    const needed = reqDate(needed_by, 'Нужно до', { required: false });
     const code = nextCode(db, 'MRQ');
     const id = Number(db.prepare(`INSERT INTO material_requests(code, project_id, origin, needed_by, status, note, requested_by, needs_approval)
-      VALUES (?,?,?,?, 'submitted', ?,?,1)`).run(code, pid, origin, needed_by || null, note || null, req.user.id).lastInsertRowid);
+      VALUES (?,?,?,?, 'submitted', ?,?,1)`).run(code, pid, origin, needed, note || null, req.user.id).lastInsertRowid);
     const ins = db.prepare('INSERT INTO request_items(request_id, product_id, qty, project_line_id, outside_contract, reason) VALUES (?,?,?,?,?,?)');
     const lineOf = db.prepare('SELECT project_id FROM project_lines WHERE id = ?');
     // a material is "in the КС" when a line of this project needs it (its recipe); anything else is outside the contract

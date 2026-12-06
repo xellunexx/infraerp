@@ -3,11 +3,12 @@
 import { HttpError, bad } from './core.js';
 import { similarPayments, vatInside, localToday } from './payments.js';
 import { roleOf } from './roles.js';
+import { calendarDay } from './calc.js';
 
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 export function bankDate(v) {
   const s = String(v ?? '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s)) || new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) !== s) throw bad('Въведете датата на плащането по банка');
+  if (!calendarDay(s)) throw bad('Въведете датата на плащането по банка');
   if (s > localToday()) throw bad('Датата на плащането не може да е в бъдещето');
   return s;
 }

@@ -4,7 +4,7 @@ import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSe
 import { milestones, grossOf, localToday, stageStatus } from './payments.js';
 import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
-import { h, pick } from './app.js';
+import { h, pick, reqDate } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
 import { recordLink } from './links.js';
 import { humanAudit, humanEvent } from './human.js';
@@ -131,6 +131,8 @@ export default function mountProjects(app, db) {
       if (!['calendar', 'working'].includes(f.days_unit)) throw bad('Сроковете се броят в календарни или в работни дни');
       if (c.status === 'signed' || milestones(db, c.id).some(m => m.paid > 0)) throw bad('Смяната към работни дни за подписан договор става с отделна стъпка за преобразуване.');
     }
+    for (const [k, label] of [['delivery_deadline', 'Срок за доставка'], ['install_start', 'Начало на монтажа'], ['install_deadline', 'Краен срок за монтаж']])
+      if (f[k] !== undefined) f[k] = reqDate(f[k], label, { required: false });
     if (f.subject_kind !== undefined && f.subject_kind != null && !['supply_install', 'supply_only', 'service_only', 'other'].includes(f.subject_kind)) throw bad('Невалиден предмет на договора');
     if (f.readiness_letter_required !== undefined) f.readiness_letter_required = f.readiness_letter_required ? 1 : 0;
     // Дневните срокове се уточняват и след подпис (доставчикът/оферантът ги потвърждава по-късно);
@@ -298,7 +300,7 @@ export default function mountProjects(app, db) {
     if (b.paid_at != null && b.paid_at !== '') throw bad('Датата идва от самото плащане — използвайте „Запиши плащане“');
     const num = v => v == null || v === '' ? null : Number(v);
     for (const k of ['pct', 'amount']) if (num(b[k]) != null && !(Number.isFinite(num(b[k])) && num(b[k]) >= 0)) throw bad('Невалидна стойност');
-    if (b.due_on != null && b.due_on !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.due_on))) throw bad('Невалидна дата на падеж');
+    reqDate(b.due_on, 'Падеж', { required: false });
     const keep = (k, v) => b[k] === undefined ? before?.[k] ?? null : v;
     // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct it
     if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(req.user, 'finance', 'write');

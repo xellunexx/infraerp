@@ -1,7 +1,7 @@
 // Заявки за промяна: всеки потребител може да заяви редакция или изтриване на запис;
 // само администратор решава и заявката се прилага в една транзакция с пълен одит.
 import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, updateRow, reindex, emit, HttpError, bad } from './core.js';
-import { h, pick, reqStr } from './app.js';
+import { h, pick, reqStr, reqDate } from './app.js';
 import { tx, nextCode } from './db.js';
 import { advancePct, linesChanged } from './domain.js';
 import { settleRow } from './ledger_rules.js';
@@ -11,8 +11,12 @@ import { stageForProforma } from './payments.js';
 const NUM_RE = /(^|_)(qty|amount|price|cost|pct|percent|days|hours|beds|pallets|sort|version|latitude|longitude|norm|min_stock|pallet_qty|terms_days|pallets|advance|vat|discount|prelim|validity|labour)/;
 const INT_RE = /_id$|^id$/;
 const BOOL_RE = /^(active|exceptional|palletized|removed|locked|voided|archived|paid|needs_approval)$/;
+// ---- the fields that hold a calendar date: they go through the one date gate (app.js reqDate) on submit and on apply
+export const DATE_COLS = new Set(['received_on', 'offer_date', 'planned_start', 'planned_end', 'actual_start', 'actual_end', 'delivery_deadline', 'install_start',
+  'install_deadline', 'tx_date', 'due_on', 'issued_on', 'date_from', 'date_to', 'planned_date', 'due_date', 'start_date', 'end_date', 'needed_by', 'work_date']);
 const coerce = (key, v) => {
   if (v === null || v === undefined || v === '') return null;
+  if (DATE_COLS.has(key)) return reqDate(v, COL_LABEL[key] || key, { required: false });
   if (typeof v === 'boolean') return v ? 1 : 0;
   if (BOOL_RE.test(key)) return v ? 1 : 0;
   if (INT_RE.test(key)) { const n = Math.round(Number(v)); if (!Number.isFinite(n)) throw bad(`Невалидна числова стойност за ${key}`); return n; }
@@ -258,6 +262,7 @@ export default function mountChangeRequests(app, db) {
     if (kind === 'edit' && b.payload != null) {
       if (typeof b.payload !== 'object' || Array.isArray(b.payload)) throw bad('Предложените стойности трябва да са обект');
       for (const k of Object.keys(b.payload)) if (!e.cols.includes(k)) throw bad(`Полето „${k}“ не може да се променя за ${e.label}`);
+      for (const [k, v] of Object.entries(b.payload)) if (DATE_COLS.has(k)) reqDate(v, COL_LABEL[k] || k, { required: false }); // refused now, not at approval
       if (Object.keys(b.payload).length) payload = JSON.stringify(b.payload);
       // празен/липсващ payload = само сигнализация: администраторът коригира ръчно и затваря заявката
     }

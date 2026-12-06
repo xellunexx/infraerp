@@ -3,18 +3,11 @@ import crypto from 'node:crypto';
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, audit, record, updateRow, emit, setting } from './core.js';
 import { progressSummary, consumption, scheduleStatus, projectLines } from './calc.js';
-import { h, pick, num, reqStr } from './app.js';
+import { h, pick, num, reqStr, reqDate } from './app.js';
 import { setStage } from './domain.js';
 import { setLineMaterials, lineMaterials, cleanMaterials } from './materials.js';
 import { requestExtraWork } from './amendments.js';
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const reqDate = (v, label, { required = true } = {}) => {
-  if (v == null || v === '') { if (required) throw bad(`Полето „${label}“ е задължително`); return null; }
-  const s = String(v);
-  if (!DATE.test(s) || isNaN(Date.parse(s))) throw bad(`Невалидна дата за „${label}“`);
-  return s;
-};
 
 export default function mountTechnical(app, db) {
   const project = id => db.prepare('SELECT * FROM projects WHERE id = ?').get(id);

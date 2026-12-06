@@ -3,15 +3,8 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, on } from './core.js';
 import { withLinks } from './links.js';
 import { fulfilRequest } from './routes_warehouse.js';
-import { h, pick, num, reqStr } from './app.js';
+import { h, pick, num, reqStr, reqDate } from './app.js';
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const reqDate = (v, label, { required = true } = {}) => {
-  if (v == null || v === '') { if (required) throw bad(`Полето „${label}“ е задължително`); return null; }
-  const s = String(v);
-  if (!DATE.test(s) || isNaN(Date.parse(s))) throw bad(`Невалидна дата за „${label}“`);
-  return s;
-};
 const DELIVERY_KINDS = ['to_site', 'return', 'other'];
 const DELIVERY_STATUSES = ['planned', 'in_transit', 'delivered', 'cancelled'];
 const DELIVERY_FLOW = { planned: ['in_transit', 'cancelled'], in_transit: ['delivered', 'cancelled'], delivered: [], cancelled: [] };

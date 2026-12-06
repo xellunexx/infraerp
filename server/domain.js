@@ -5,6 +5,7 @@ import { progressSummary, round2, consumption, scheduleStatus } from './calc.js'
 import { validUntil } from './pricing.js';
 import { splitSchedule, grossOf, stageForProforma } from './payments.js';
 import { parseMaterials } from './materials.js';
+import { reqDate } from './app.js'; // cycle app.js → domain.js → app.js is safe: reqDate is only called while a request runs
 
 /** Lines that count towards the offer: no section, a normal section, or (once confirmed) the chosen alternative. */
 export const COUNTED_LINES = `FROM offer_lines l LEFT JOIN offer_sections s ON s.id = l.section_id WHERE l.version_id = ? AND (s.id IS NULL OR s.alternative = 0 OR s.selected = 1)`;
@@ -102,8 +103,9 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     const instStart = c.install_start || install_start || null;
     const instEnd = c.install_deadline || install_deadline || null;
     if (!instStart || !instEnd) throw bad('Въведете начало и краен срок за монтаж при подписване');
+    // the one date gate, before any comparison: 2026-02-31 would otherwise be signed and spread to the schedule and tasks
+    for (const [d, label] of [[signed_on, 'Дата на подписване'], [instStart, 'Начало на монтажа'], [instEnd, 'Краен срок за монтаж']]) reqDate(d, label, { required: false });
     if (instEnd < instStart) throw bad('Крайният срок е преди началото на монтажа');
-    for (const d of [signed_on, instStart, instEnd]) if (d && (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d)))) throw bad('Невалидна дата');
     // договори, одобрени преди правилото: авансът се посочва при подписа и влиза като нова версия, за да съвпада Приложение 3
     if (!c.advance_set) {
       c.advance_pct = advancePct(advance_pct);

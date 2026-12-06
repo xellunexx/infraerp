@@ -2,7 +2,7 @@
 // Само единото място, където "очите на админа" се хранят: dwell/penдинг анализаторът чете
 // reminders_log, за да отговори „изпратено ли е напомняне, обърнато ли е внимание“.
 import { can, need, HttpError, bad } from './core.js';
-import { h } from './app.js';
+import { h, reqDate } from './app.js';
 import { finance, stock } from './calc.js';
 import { proformaOpenSql } from './payments.js';
 
@@ -217,7 +217,7 @@ function runFinance(db, q) {
 
 function runAttendance(db, q) {
   const pid = q.project_id ? Number(q.project_id) : null;
-  const from = q.from || '2000-01-01', to = q.to || '2100-01-01';
+  const from = reqDate(q.from, 'От', { required: false }) || '2000-01-01', to = reqDate(q.to, 'До', { required: false }) || '2100-01-01';
   const rows = db.prepare(`SELECT p.code AS project, substr(a.work_date, 1, 7) AS month, a.team,
       COUNT(DISTINCT a.work_date) AS days, ROUND(SUM(a.hours), 1) AS hours, COUNT(DISTINCT a.worker) AS workers, COUNT(*) AS entries
     FROM attendance a JOIN projects p ON p.id = a.project_id

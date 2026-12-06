@@ -6,9 +6,19 @@ const parseCookie = header => Object.fromEntries(String(header).split(';').map(p
 import { tx, nextCode } from './db.js';
 import { bootstrap, HttpError, bad, hashPassword, verifyPassword, createSession, userFromToken, need, needAdmin, audit, record, updateRow, reindex, ROLES, RESOURCES } from './core.js';
 import './domain.js';
+import { calendarDay } from './calc.js';
 
 export const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k] === '' ? null : o[k]]));
 export const reqStr = (v, label) => { if (typeof v !== 'string' || !v.trim()) throw bad(`Полето „${label}“ е задължително`); return v.trim(); };
+/** The one date gate for request input: YYYY-MM-DD that exists in the calendar (calc.js calendarDay — 2026-02-31 does not,
+ *  although Date.parse accepts it). Empty: null when optional. Every route takes its dates through here. */
+export const reqDate = (v, label, { required = true } = {}) => {
+  if (v == null || v === '') { if (required) throw bad(`Полето „${label}“ е задължително`); return null; }
+  const s = String(v);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw bad(`Невалидна дата за „${label}“`);
+  if (!calendarDay(s)) throw bad(`Такава дата няма в календара: „${label}“`);
+  return s;
+};
 export const num = (v, label, { min = 0 } = {}) => { const n = Number(v); if (v === null || v === '' || !Number.isFinite(n) || n < min) throw bad(`Невалидна стойност за „${label}“`); return n; };
 /** Wrap a synchronous handler: returned value becomes JSON, thrown errors go to the error middleware. */
 /** Letter put after the offer number to show who prepared it (G, S, P, T ...). */

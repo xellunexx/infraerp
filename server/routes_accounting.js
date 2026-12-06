@@ -7,16 +7,9 @@ import { roleOf } from './roles.js';
 import { proformaState, orderDates, localToday, stageForProforma } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
-import { finance, personCard, supplierOrderView, round2, calendarDay } from './calc.js';
-import { h, pick, num, reqStr } from './app.js';
+import { finance, personCard, supplierOrderView, round2 } from './calc.js';
+import { h, pick, num, reqStr, reqDate } from './app.js';
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const reqDate = (v, label, { required = true } = {}) => {
-  if (v == null || v === '') { if (required) throw bad(`Полето „${label}“ е задължително`); return null; }
-  const s = String(v);
-  if (!DATE.test(s) || isNaN(Date.parse(s))) throw bad(`Невалидна дата за „${label}“`);
-  return s;
-};
 const today = () => new Date().toISOString().slice(0, 10);
 const PROFORMA_KINDS = ['advance', 'interim', 'final', 'other'];
 const TX_STATUSES = ['planned', 'committed', 'paid', 'voided'];
@@ -135,7 +128,6 @@ export default function mountAccounting(app, db) {
       if (state.status === 'cancelled') throw bad('Отменена проформа не се изпраща');
       if (pf.sent_at) throw bad(`Датата на изпращане вече е записана: ${pf.sent_at}`);
       const sent = reqDate(req.body?.sent_at, 'Дата на изпращане', { required: false }) || localToday();
-      if (!calendarDay(sent)) throw bad('Такава дата няма в календара');
       if (sent > localToday()) throw bad('Датата на изпращане не може да е в бъдещето');
       if (sent < pf.issued_on) throw bad('Проформата не може да е изпратена преди датата на издаване');
       db.prepare('UPDATE proformas SET sent_at = ?, row_version = row_version + 1 WHERE id = ?').run(sent, pf.id);
@@ -168,8 +160,8 @@ export default function mountAccounting(app, db) {
     if (q.company) { w.push('t.company = ?'); args.push(String(q.company)); }
     if (q.tx_kind) { w.push('t.tx_kind = ?'); args.push(String(q.tx_kind)); }
     if (q.direction) { w.push('t.direction = ?'); args.push(String(q.direction)); }
-    if (q.from) { w.push('t.tx_date >= ?'); args.push(String(q.from)); }
-    if (q.to) { w.push('t.tx_date <= ?'); args.push(String(q.to)); }
+    if (q.from) { w.push('t.tx_date >= ?'); args.push(reqDate(q.from, 'От дата')); }
+    if (q.to) { w.push('t.tx_date <= ?'); args.push(reqDate(q.to, 'До дата')); }
     if (q.document_id === 'null' || q.roots === '1') w.push('t.document_id IS NULL');
     else if (q.document_id) { w.push('t.document_id = ?'); args.push(Number(q.document_id)); }
     return { sql: w.length ? ' WHERE ' + w.join(' AND ') : '', args };

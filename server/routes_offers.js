@@ -2,7 +2,7 @@
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, audit, record, emit, updateRow, reindex, setting } from './core.js';
 import { offerTotals, confirmOffer } from './domain.js';
-import { h, pick, reqStr, num } from './app.js';
+import { h, pick, reqStr, num, reqDate } from './app.js';
 import { priceLine } from './pricing.js';
 import { cleanMaterials, parseMaterials } from './materials.js';
 
@@ -43,9 +43,10 @@ export default function mountOffers(app, db) {
   app.post('/api/inquiries', h(req => tx(db, () => {
     need(req.user, 'offers', 'write');
     const b = req.body || {}, code = nextCode(db, 'INQ');
+    const received = reqDate(b.received_on, 'Получено на', { required: false }) || new Date().toISOString().slice(0, 10);
     const id = Number(db.prepare('INSERT INTO inquiries(code, customer_id, title, site_address, description, received_on, owner_id) VALUES (?,?,?,?,?,?,?)')
       .run(code, num(b.customer_id, 'Клиент', { min: 1 }), reqStr(b.title, 'Заглавие'), b.site_address || null, b.description || null,
-        b.received_on || new Date().toISOString().slice(0, 10), req.user.id).lastInsertRowid);
+        received, req.user.id).lastInsertRowid);
     record(db, req.user, { type: 'inquiry.created', entity_type: 'inquiry', entity_id: id, action: 'create', after: b, module: 'offers' });
     return { id, code };
   })));
@@ -54,6 +55,7 @@ export default function mountOffers(app, db) {
     const id = Number(req.params.id), before = db.prepare('SELECT * FROM inquiries WHERE id = ?').get(id);
     if (!before) throw new HttpError(404, 'Запитването не е намерено');
     const f = pick(req.body || {}, ['title', 'site_address', 'description', 'status', 'received_on']);
+    if (f.received_on !== undefined) f.received_on = reqDate(f.received_on, 'Получено на', { required: false });
     updateRow(db, 'inquiries', id, f, req.body?.row_version);
     record(db, req.user, { type: 'inquiry.updated', entity_type: 'inquiry', entity_id: id, action: 'update', before, after: f, module: 'offers' });
     return { ok: true };
@@ -118,6 +120,7 @@ export default function mountOffers(app, db) {
     if (b.questionnaire) head.questionnaire = JSON.stringify(b.questionnaire);
     const touchesVersion = Array.isArray(b.lines) || Array.isArray(b.sections) || b.labour_calc !== undefined || ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'discount_pct', 'attention_to', 'offer_date', 'validity_months'].some(k => b[k] !== undefined);
     if (v.locked && touchesVersion) throw bad('Тази версия е заключена. Създайте нова ревизия.');
+    reqDate(b.offer_date, 'Дата на офертата', { required: false });
     updateRow(db, 'offers', id, { ...head, title: head.title ?? o.title }, b.row_version);
     const vf = pick(b, ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date']);
     if (b.labour_calc !== undefined) vf.labour_calc = b.labour_calc ? JSON.stringify(b.labour_calc) : null;
