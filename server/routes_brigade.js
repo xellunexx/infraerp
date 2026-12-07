@@ -6,7 +6,7 @@ import multer from 'multer';
 import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, on } from './core.js';
 import { progressSummary } from './calc.js';
-import { h, pick, num, reqStr, reqDate } from './app.js';
+import { h, pick, num, reqStr, reqDate, refId } from './app.js';
 import { registerEditor } from './editors.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -132,6 +132,9 @@ export default function mountBrigade(app, db) {
     if (f.kind !== undefined && !ISSUE_KINDS.includes(f.kind)) throw bad('Невалиден вид проблем');
     if (f.severity !== undefined && !SEVERITIES.includes(f.severity)) throw bad('Невалиден приоритет');
     if (f.assigned_dept !== undefined && !db.prepare('SELECT 1 FROM departments WHERE code = ?').get(f.assigned_dept)) throw bad('Няма такъв отдел');
+    // the same link rules as reporting: the product exists, the line is from the issue's own project
+    if (f.product_id !== undefined) f.product_id = refId(db, 'products', f.product_id, 'Продукт');
+    if (f.project_line_id !== undefined) f.project_line_id = refId(db, 'project_lines', f.project_line_id, 'Ред от КС', { where: 'project_id = ?', args: [i.project_id] });
     if (b.status !== undefined && b.status !== i.status) {
       if (!ISSUE_STATUSES.includes(b.status)) throw bad('Невалиден статус');
       if (!ISSUE_FLOW[i.status]?.includes(b.status)) throw bad(`Статусът не може да мине от „${i.status}“ към „${b.status}“`);

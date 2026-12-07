@@ -66,7 +66,7 @@ const FIELD = {
   urgency: 'Спешност', body: 'Текст', install_days: 'Дни за монтаж', prod_delivery_days: 'Дни за производство и доставка', special: 'Специални условия',
   due_on: 'Падеж', due_note: 'Условие за падеж', label: 'Име', assigned_dept: 'Отдел', severity: 'Спешност', vehicle_asset_id: 'Превозно средство',
   date_from: 'От', date_to: 'До', cost_per_night: 'Цена на нощувка', prod_days: 'Дни за производство', transport_days: 'Дни за транспорт',
-  unloading: 'Разтоварване', address: 'Адрес', courier_pallets: 'Палети за куриер',
+  unloading: 'Разтоварване', address: 'Адрес', courier_pallets: 'Офисът приема палети',
 };
 const STATUS = { draft: 'чернова', sent: 'изпратена', confirmed: 'потвърдена', submitted: 'подадена', approved: 'одобрена', rejected: 'отхвърлена', signed: 'подписан',
   pending: 'чака', paid: 'платено', reported: 'докладвано', committed: 'дължимо', planned: 'планирано', in_transit: 'на път', delivered: 'доставено',

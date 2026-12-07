@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-07 — One type gate for request input: numbers, yes/no and links are checked, never stored as text
+- **Cause:** several routes copied request values straight into the database. `pick()` (app.js) copies raw values, and SQLite stores a non-numeric string as TEXT even in a REAL or INTEGER column. Measured on the old code:
+  - `PATCH /api/products/:id {min_stock:'abc'}` stored the text. `unit_cost: 'abc'` on create was stored too.
+  - A cleared VAT field in the settings screen stored `''`. The next proforma without its own VAT got 0 % VAT, and `vat_pct: 'abc'` made it fail with a 500.
+  - `POST /api/offers {validity_months:'abc'}` silently stored 1, while the edit route refuses the same value.
+  - A wrong link id (`technical_id: 99999`, `inquiry_id: 99999`, `depends_on: true`) ended in a 500 instead of a 400 that names the field.
+  - `payment_urgency: ''` ended in a 500 (NOT NULL), and there was no check against the list of urgency levels.
+  - `courier_pallets: "1"` against a stored 1 raised a `project.site_changed` event for a change that did not happen. `technical_id: "5"` did the same for `project.assigned`, by code reading.
+  - A change request with `{active: "0"}` re-activated the product: `coerce` read any non-empty text as yes. A bad number in a request was accepted when submitted and failed only on approval.
+- **Fix — one gate** (`server/app.js`):
+  - `bool` accepts only true/false, 1/0 and '1'/'0'.
+  - `int` checks for a whole number between a minimum and a maximum.
+  - `refId` checks that the linked record exists, optionally narrowed (same project, active user). It returns the checked id, so the id is stored as a number.
+  - `typed(f, spec)` checks the typed fields of a picked body in place. A required field sent empty is refused with a 400 that names it, instead of reaching the NOT NULL constraint.
+  - Every column's kind comes from an explicit spec. The table's declared types are not used: `migrateColumns` strips NOT NULL from later columns, so production and a fresh database differ, and INTEGER does not tell a yes/no from a count or a link.
+- **Where the gate applies:**
+  - Catalogue crud, create and edit: products (`unit_cost`, `unit_price`, `min_stock` required numbers; `pallet_qty` optional; `active` yes/no) and SMR types (`labour_norm_h`, `active`).
+  - Settings: 12 numeric keys (`NUM_SETTINGS`). An empty or non-numeric value is refused and nothing in that save is stored. `weather_min_temp` may be negative.
+  - Contract `payment_terms_days`: a whole number from 0 to `MAX_TERM_DAYS`.
+  - Offer `prelim_days`: a whole number, or empty. `POST /api/offers` refuses a bad `validity_months` the way edit does; with none given it is still 1.
+  - The `active` flag of accountable persons and cost centres.
+  - Project `courier_pallets`: yes/no. It is relabelled „Офисът приема палети“ in human.js and in the request form, matching the project card. `payment_urgency`: one of the listed levels. `technical_id` and `brigadier_id`: an existing user. The values are typed before the change checks, so the comparison is number against number.
+  - Links that are checked and stored as numbers: offer `inquiry_id`; offer line `smr_type_id`, `product_id`, `image_document_id` and section `image_document_id`; task `assignee_id` (active user); schedule `project_line_id` and `depends_on` (same project); issue edit `product_id` and `project_line_id` (the line must be from the issue's own project, as on reporting).
+  - Change requests: `coerce` reads yes/no strictly, and `courier_pallets` and `needs_approval` are added to the yes/no list (the client copy was missing `needs_approval`). `coerce` also runs when the request is submitted, so a bad number or yes/no is refused then, as dates already were.
+- **Guards** (`test/type_gate.test.mjs`, 5 tests): catalogue create and edit, settings (a refused save changes nothing), contract/offer/registers/project (including no event for a value sent again as text), links on tasks, schedule and issues, and change requests ("0" stays no; a bad value is refused at submit).
+- Measured:
+  - Red run on the old code: 5/5 fail for the reasons above.
+  - New code: 5/5 pass. Full suite 229/229, existing tests unchanged. Web build clean.
+  - 20 mutants: 19 killed. A19 (bind the raw task assignee instead of the checked id) survives as an equivalent mutant: `refId` has already refused anything that is not an existing id, and SQLite stores digits in an INTEGER column as the same integer.
+- Not changed (found, not in this fix): pallets, beds and sort numbers are not rounded to whole numbers; `PATCH /api/accommodations/:id {beds:null}` cannot clear the beds (400).
+
 ## 2026-12-07 — An approved change request edits through the record's own route rules (one write path, phase 1 of 2)
 - **Cause:** approving an edit change request was a second write path. `applyEdit` wrote the proposed values with a bare `updateRow` and skipped every rule of the record's own edit route. Measured on 10 of 10 reproductions: a machine double-booked over another allocation, an issue „resolved" with no resolution, a schedule item ending before it starts, a delivery jumping from „planned" to „delivered" (skipping „in transit" and the stock issue), −5 pallets, a 150 % offer discount, and a signed contract's installation start moved without an annex. The other 3 (attendance −8 h, proforma −10, payment request raised after approval) are on types without an own edit route: phase 2.
 - **Fix — one write path** (`server/editors.js`, new): each of the 14 types with an own edit route has that route's body as an editor function `edit…(user, id, body, { guard })` (rules → write → events), registered per database. The route keeps its module permission and passes its project check as `guard`; its behaviour is unchanged (all existing tests pass unchanged). An approved change request calls the same editor with the proposed values: same refusals, same write, same events and side effects. The FROZEN checks stay on top. Types: customer, product, smr (`app.js` crud), inquiry, offer (`routes_offers.js`; the offer's own custom apply is gone), project, contract (`routes_projects.js`; the contract editor takes the contract id), transaction, accommodation (`routes_accounting.js`; the duplicate `settleRow` in `applyEdit` is gone — the editor does it), delivery, asset, asset_allocation (`routes_logistics.js`), issue (`routes_brigade.js`), schedule_item (`routes_technical.js`).

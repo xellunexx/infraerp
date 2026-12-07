@@ -8,7 +8,7 @@ import { proformaState, orderDates, localToday, stageForProforma } from './payme
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2 } from './calc.js';
-import { h, pick, num, reqStr, reqDate } from './app.js';
+import { h, pick, num, reqStr, reqDate, typed } from './app.js';
 import { registerEditor } from './editors.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -412,7 +412,7 @@ export default function mountAccounting(app, db) {
     need(req.user, 'finance', 'write');
     const p = db.prepare('SELECT * FROM accountable_persons WHERE id = ?').get(Number(req.params.id));
     if (!p) throw new HttpError(404, 'Няма такова лице');
-    const f = pick(req.body || {}, ['name', 'note', 'active']);
+    const f = typed(pick(req.body || {}, ['name', 'note', 'active']), [['active', 'Активен', 'bool']]);
     if (f.name !== undefined) f.name = reqStr(f.name, 'Име');
     if (req.body?.user_id !== undefined) { const uid = req.body.user_id == null || req.body.user_id === '' ? null : Number(req.body.user_id); if (uid != null && !db.prepare('SELECT 1 FROM users WHERE id = ?').get(uid)) throw bad('Няма такъв потребител'); f.user_id = uid; }
     updateRow(db, 'accountable_persons', p.id, f, req.body?.row_version);
@@ -439,7 +439,7 @@ export default function mountAccounting(app, db) {
     need(req.user, 'finance', 'write');
     const c = db.prepare('SELECT * FROM cost_centers WHERE id = ?').get(Number(req.params.id));
     if (!c) throw new HttpError(404, 'Няма такъв център');
-    const f = pick(req.body || {}, ['name', 'kind', 'active']);
+    const f = typed(pick(req.body || {}, ['name', 'kind', 'active']), [['active', 'Активен', 'bool']]);
     if (f.name !== undefined) f.name = reqStr(f.name, 'Име');
     updateRow(db, 'cost_centers', c.id, f, req.body?.row_version);
     record(db, req.user, { type: 'cost_center.updated', entity_type: 'cost_center', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'accounting' });

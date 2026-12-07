@@ -5,7 +5,7 @@ import { Card, Empty, Field, Loader, Modal, Status, Table, Tabs, useAction, useA
 const KIND_LABEL: Record<string, string> = { edit: 'промяна', delete: 'изтриване' };
 const DATE_RE = /(^|_)(date|on|from|to|start|end|deadline)$/;
 const NUM_RE = /qty|amount|price|cost|pct|days|hours|beds|pallets|sort|version|latitude|longitude|norm|stock|advance|vat|discount|prelim|validity|labour|terms/i;
-const BOOL_RE = /^(active|exceptional|palletized|archived|locked|voided|removed|paid)$/;
+const BOOL_RE = /^(active|exceptional|palletized|archived|locked|voided|removed|paid|needs_approval|courier_pallets)$/; // the server's list (routes_change_requests.js)
 
 const val = (v: any) => v === null || v === undefined || v === '' ? '—' : typeof v === 'boolean' ? (v ? 'да' : 'не') : String(v);
 

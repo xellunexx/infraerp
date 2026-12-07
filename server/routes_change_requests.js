@@ -1,7 +1,7 @@
 // Заявки за промяна: всеки потребител може да заяви редакция или изтриване на запис;
 // само администратор решава и заявката се прилага в една транзакция с пълен одит.
 import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, updateRow, emit, HttpError, bad } from './core.js';
-import { h, reqStr, reqDate } from './app.js';
+import { h, reqStr, reqDate, bool } from './app.js';
 import { tx, nextCode } from './db.js';
 import { advancePct, linesChanged } from './domain.js';
 import { stageForProforma } from './payments.js';
@@ -10,7 +10,7 @@ import { editorOf } from './editors.js';
 // ---- колони с числови стойности (по име — общ механизъм, не по конкретен запис)
 const NUM_RE = /(^|_)(qty|amount|price|cost|pct|percent|days|hours|beds|pallets|sort|version|latitude|longitude|norm|min_stock|pallet_qty|terms_days|pallets|advance|vat|discount|prelim|validity|labour)/;
 const INT_RE = /_id$|^id$/;
-const BOOL_RE = /^(active|exceptional|palletized|removed|locked|voided|archived|paid|needs_approval)$/;
+const BOOL_RE = /^(active|exceptional|palletized|removed|locked|voided|archived|paid|needs_approval|courier_pallets)$/;
 // ---- the fields that hold a calendar date: they go through the one date gate (app.js reqDate) on submit and on apply
 export const DATE_COLS = new Set(['received_on', 'offer_date', 'planned_start', 'planned_end', 'actual_start', 'actual_end', 'delivery_deadline', 'install_start',
   'install_deadline', 'tx_date', 'due_on', 'issued_on', 'date_from', 'date_to', 'planned_date', 'due_date', 'start_date', 'end_date', 'needed_by', 'work_date']);
@@ -18,7 +18,7 @@ const coerce = (key, v) => {
   if (v === null || v === undefined || v === '') return null;
   if (DATE_COLS.has(key)) return reqDate(v, COL_LABEL[key] || key, { required: false });
   if (typeof v === 'boolean') return v ? 1 : 0;
-  if (BOOL_RE.test(key)) return v ? 1 : 0;
+  if (BOOL_RE.test(key)) return bool(v, COL_LABEL[key] || key); // strict: a text "0" is no, never yes
   if (INT_RE.test(key)) { const n = Math.round(Number(v)); if (!Number.isFinite(n)) throw bad(`Невалидна числова стойност за ${key}`); return n; }
   if (NUM_RE.test(key)) { const n = Number(v); if (!Number.isFinite(n)) throw bad(`Невалидна числова стойност за ${key}`); return n; }
   return String(v);
@@ -37,7 +37,7 @@ const COL_LABEL = { name: 'Име', code: 'Код', title: 'Заглавие', d
   template: 'Шаблон', special_terms: 'Специални условия', delivery_deadline: 'Срок доставка', install_start: 'Монтаж начало',
   install_deadline: 'Монтаж край', advance_pct: 'Аванс %', payment_terms_days: 'Срок плащане (дни)', readiness_note: 'Бележка за готовност',
   access_notes: 'Достъп', unloading_notes: 'Разтоварване', storage_notes: 'Съхранение', parking_notes: 'Паркинг',
-  courier_office: 'Куриерски офис', courier_pallets: 'Палети', payment_urgency: 'Спешност', latitude: 'Гео ширина',
+  courier_office: 'Куриерски офис', courier_pallets: 'Офисът приема палети', payment_urgency: 'Спешност', latitude: 'Гео ширина',
   longitude: 'Гео дължина', geo_label: 'Гео етикет', execution_logic: 'Логика на изпълнение', prelim_days: 'Дни за подготовка', crew_size: 'Брой работници в бригадата',
   attention_to: 'Внимание към', offer_date: 'Дата на оферта', validity_months: 'Валидност (месеци)', discount_pct: 'Отстъпка %',
   tech_note: 'Техническа бележка', date_from: 'От дата', date_to: 'До дата', vehicle_asset_id: 'Превозно средство',
@@ -263,7 +263,7 @@ export default function mountChangeRequests(app, db) {
     if (kind === 'edit' && b.payload != null) {
       if (typeof b.payload !== 'object' || Array.isArray(b.payload)) throw bad('Предложените стойности трябва да са обект');
       for (const k of Object.keys(b.payload)) if (!e.cols.includes(k)) throw bad(`Полето „${k}“ не може да се променя за ${e.label}`);
-      for (const [k, v] of Object.entries(b.payload)) if (DATE_COLS.has(k)) reqDate(v, COL_LABEL[k] || k, { required: false }); // refused now, not at approval
+      for (const [k, v] of Object.entries(b.payload)) coerce(k, v); // a bad date, number or yes/no is refused now, not at approval
       if (Object.keys(b.payload).length) payload = JSON.stringify(b.payload);
       // празен/липсващ payload = само сигнализация: администраторът коригира ръчно и затваря заявката
     }

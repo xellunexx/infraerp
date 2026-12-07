@@ -21,6 +21,47 @@ export const reqDate = (v, label, { required = true } = {}) => {
   return s;
 };
 export const num = (v, label, { min = 0 } = {}) => { const n = Number(v); if (v === null || v === '' || !Number.isFinite(n) || n < min) throw bad(`Невалидна стойност за „${label}“`); return n; };
+// ---- the one type gate for request input: a number field takes a number, a yes/no field yes or no, a link an id that exists.
+// A wrong value is refused with a 400 naming the field — never stored as text, never swapped for a default, never left to a 500.
+/** Yes/no: true/false, 1/0, '1'/'0' — nothing else (a text "0" is no, never yes). */
+export const bool = (v, label) => {
+  if (v === true || v === 1 || v === '1') return 1;
+  if (v === false || v === 0 || v === '0') return 0;
+  throw bad(`Невалидна стойност за „${label}“ (да или не)`);
+};
+const blank = v => v == null || (typeof v === 'string' && !v.trim());
+/** A number typed as a number or as digits; true/false, objects and blanks are not numbers. */
+const strictNum = (v, label, opts) => { if (typeof v !== 'number' && typeof v !== 'string') throw bad(`Невалидна стойност за „${label}“`); return num(typeof v === 'string' ? v.trim() : v, label, opts); };
+/** A whole number in [min, max]. */
+export const int = (v, label, { min = 0, max = Infinity } = {}) => {
+  const n = strictNum(v, label, { min });
+  if (!Number.isInteger(n)) throw bad(`„${label}“ е цяло число`);
+  if (n > max) throw bad(`„${label}“ е най-много ${max}`);
+  return n;
+};
+/** A link to another record: a whole positive id (a number or digits) of a row that exists, optionally narrowed by `where`. Empty: null. */
+export const refId = (db, table, v, label, { where = '', args = [] } = {}) => {
+  if (blank(v)) return null;
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d+\s*$/.test(v) ? Number(v) : NaN;
+  if (!Number.isInteger(n) || n < 1 || !db.prepare(`SELECT 1 FROM ${table} WHERE id = ?${where ? ` AND ${where}` : ''}`).get(n, ...args)) throw bad(`Няма такъв запис за „${label}“`);
+  return n;
+};
+/** Typed fields of a picked body, checked in place: [key, label, kind, opts]. kind: num | int | bool, with '?' when empty is allowed (stored as null).
+ *  Only keys present are checked; a required field sent empty is refused, not left to the NOT NULL constraint. */
+export const typed = (f, spec) => {
+  for (const [k, label, kind, opts = {}] of spec) {
+    if (f[k] === undefined) continue;
+    const optional = kind.endsWith('?'), base = optional ? kind.slice(0, -1) : kind;
+    if (blank(f[k])) { if (optional) { f[k] = null; continue; } throw bad(`Полето „${label}“ е задължително`); }
+    f[k] = base === 'bool' ? bool(f[k], label) : base === 'int' ? int(f[k], label, opts) : strictNum(f[k], label, opts);
+  }
+  return f;
+};
+/** Settings that hold a number: a cleared or non-numeric value is refused (a cleared VAT used to read as 0%). */
+export const NUM_SETTINGS = { vat_pct: 'ДДС %', overhead_pct: 'Режийни % (оферти)', profit_pct: 'Печалба % (оферти)', corporate_tax_pct: 'Корпоративен данък %',
+  exceptional_expense_limit: 'Праг за извънреден разход', extra_work_limit: 'Праг за допълнителни работи', overconsumption_tolerance_pct: 'Допуск за преразход на материали %',
+  indirect_per_manday: 'Непреки разходи на човекоден', weather_rain_mm: 'Време: валеж (мм)', weather_wind_ms: 'Време: вятър (м/с)', weather_min_temp: 'Време: минимум (°C)',
+  weather_refresh_hours: 'Време: обновяване (часа)' };
 /** Wrap a synchronous handler: returned value becomes JSON, thrown errors go to the error middleware. */
 /** Letter put after the offer number to show who prepared it (G, S, P, T ...). */
 export const offerLetter = v => { const s = String(v ?? '').trim().toUpperCase(); if (!s) return null; if (!/^[A-ZА-Я]{1,3}$/u.test(s)) throw bad('Буквата за оферти е от 1 до 3 букви'); return s; };
@@ -155,18 +196,19 @@ export function createApp(db, routeModules = []) {
       db.prepare("INSERT INTO counters(name, value) VALUES ('OFFER', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value").run(n - 1);
     }
     delete body.offer_next_number;
+    for (const [k, label] of Object.entries(NUM_SETTINGS)) if (body[k] !== undefined) body[k] = String(strictNum(blank(body[k]) ? '' : body[k], `${label}` + ` (${k})`, { min: -Infinity }));
     for (const [k, v] of Object.entries(body)) up.run(k, String(v));
     record(db, req.user, { type: 'settings.changed', entity_type: 'settings', action: 'update', after: req.body, module: 'settings' });
     return { ok: true };
   })));
 
   // ---- generic catalogue CRUD (customers, products, СМР types)
-  function crud(route, table, resource, kind, cols, required, codePrefix, { codeEditable = false } = {}) {
+  function crud(route, table, resource, kind, cols, required, codePrefix, { codeEditable = false, types = [] } = {}) {
     const text = r => [r.contact_person, r.address, r.description, r.email, r.phone, r.vat_no].filter(Boolean).join(' ');
     app.get(`/api/${route}`, h(req => { need(req.user, resource); return db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all(); }));
     app.post(`/api/${route}`, h(req => tx(db, () => {
       need(req.user, resource, 'write');
-      const f = pick(req.body || {}, cols);
+      const f = typed(pick(req.body || {}, cols), types);
       for (const [k, label] of required) reqStr(String(f[k] ?? ''), label);
       if (codePrefix) f.code = nextCode(db, codePrefix);
       else if (db.prepare(`SELECT 1 FROM ${table} WHERE code = ?`).get(f.code)) throw bad(`Код ${f.code} вече съществува`);
@@ -181,7 +223,7 @@ export function createApp(db, routeModules = []) {
     const edit = (user, rawId, body) => {
       const id = Number(rawId), before = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       if (!before) throw new HttpError(404, 'Записът не е намерен');
-      const f = pick(body || {}, cols.filter(c => c !== 'code'));
+      const f = typed(pick(body || {}, cols.filter(c => c !== 'code')), types);
       // Тъмния 3 т.12: the code is a label — every link is by id, so a new code shows everywhere; documents keep their own copy
       if (codeEditable && body?.code !== undefined && String(body.code).trim() !== before.code) {
         f.code = reqStr(String(body.code), 'Код');
@@ -201,8 +243,10 @@ export function createApp(db, routeModules = []) {
   }
   crud('customers', 'customers', 'customers', 'customer', ['name', 'kind', 'vat_no', 'contact_person', 'phone', 'email', 'address', 'notes'], [['name', 'Име']], 'CUS');
   crud('products', 'products', 'catalog', 'product', ['code', 'name', 'kind', 'unit', 'unit_cost', 'unit_price', 'description', 'min_stock', 'pallet_qty', 'active',
-    'supplier', 'origin_city', 'origin_country', 'origin_address'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined, { codeEditable: true });
-  crud('smr-types', 'smr_types', 'catalog', 'smr', ['code', 'name', 'unit', 'labour_norm_h', 'description', 'active'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']]);
+    'supplier', 'origin_city', 'origin_country', 'origin_address'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined, { codeEditable: true,
+    types: [['unit_cost', 'Себестойност', 'num'], ['unit_price', 'Цена', 'num'], ['min_stock', 'Мин. наличност', 'num'], ['pallet_qty', 'Количество на палет', 'num?'], ['active', 'Активен', 'bool']] });
+  crud('smr-types', 'smr_types', 'catalog', 'smr', ['code', 'name', 'unit', 'labour_norm_h', 'description', 'active'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined,
+    { types: [['labour_norm_h', 'Труд, ч./ед.', 'num'], ['active', 'Активен', 'bool']] });
   app.get('/api/smr-types/:id/recipe', h(req => { need(req.user, 'catalog');
     return db.prepare('SELECT r.*, p.code, p.name, p.unit, p.unit_cost FROM recipe_items r JOIN products p ON p.id = r.product_id WHERE r.smr_type_id = ?').all(req.params.id); }));
   app.put('/api/smr-types/:id/recipe', h(req => tx(db, () => {

@@ -4,7 +4,7 @@ import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSe
 import { milestones, grossOf, localToday, stageStatus } from './payments.js';
 import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
-import { h, pick, reqDate } from './app.js';
+import { h, pick, reqDate, typed, refId } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
 import { recordLink } from './links.js';
 import { humanAudit, humanEvent } from './human.js';
@@ -127,7 +127,7 @@ export default function mountProjects(app, db) {
     const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(Number(id));
     if (!c) throw new HttpError(404, 'Няма договор');
     const pid = c.project_id;
-    const f = pick(body || {}, CONTRACT_EDIT);
+    const f = typed(pick(body || {}, CONTRACT_EDIT), [['payment_terms_days', 'Срок за плащане (дни)', 'int', { max: MAX_TERM_DAYS }]]);
     // R-C1: the unit of the terms changes only on a contract nobody has signed or paid; a signed one is converted by its own step (later)
     if (f.days_unit === c.days_unit) delete f.days_unit;
     if (f.days_unit !== undefined) {
@@ -449,7 +449,11 @@ export default function mountProjects(app, db) {
     const id = Number(rawId), before = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
     if (!before) throw new HttpError(404, 'Обектът не е намерен');
     const b = body || {};
-    const f = pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency']);
+    const f = typed(pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency']),
+      [['courier_pallets', 'Офисът приема палети', 'bool?']]);
+    if (f.payment_urgency !== undefined && !URGENCY.includes(f.payment_urgency)) throw bad('Невалидна стойност за „Спешност на плащане“');
+    // typed values, so the change checks below compare a number with a number: "1" against a stored 1 is no change and tells nobody
+    for (const [k, label] of [['technical_id', 'Технически ръководител'], ['brigadier_id', 'Бригадир']]) if (f[k] !== undefined) f[k] = refId(db, 'users', f[k], label);
     for (const k of ['site_questionnaire', 'customer_questionnaire']) if (b[k]) f[k] = JSON.stringify(b[k]);
     // site location: coordinates typed by hand win; a changed address without coordinates is geocoded again on the next weather refresh
     if (b.latitude !== undefined || b.longitude !== undefined) {

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, audit, record, updateRow, emit, setting } from './core.js';
 import { progressSummary, consumption, scheduleStatus, projectLines } from './calc.js';
-import { h, pick, num, reqStr, reqDate } from './app.js';
+import { h, pick, num, reqStr, reqDate, refId } from './app.js';
 import { setStage } from './domain.js';
 import { setLineMaterials, lineMaterials, cleanMaterials } from './materials.js';
 import { requestExtraWork } from './amendments.js';
@@ -72,16 +72,16 @@ export default function mountTechnical(app, db) {
     const title = reqStr(b.title, 'Заглавие');
     const pid = b.project_id == null ? null : Number(b.project_id);
     if (pid != null) { if (!project(pid)) throw new HttpError(404, 'Обектът не е намерен'); needProject(db, req.user, pid); }
-    if (b.assignee_id != null && !db.prepare('SELECT 1 FROM users WHERE id = ? AND active = 1').get(Number(b.assignee_id))) throw bad('Няма такъв служител');
+    const assignee = refId(db, 'users', b.assignee_id, 'Служител', { where: 'active = 1' });
     if (b.assignee_dept != null && !db.prepare('SELECT 1 FROM departments WHERE code = ?').get(String(b.assignee_dept))) throw bad('Няма такъв отдел');
     const due = reqDate(b.due_date, 'Срок', { required: false });
     const code = nextCode(db, 'TSK');
     const id = Number(db.prepare(`INSERT INTO tasks(code, project_id, title, description, assignee_id, assignee_dept, due_date, priority, created_by)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(code, pid, title, b.description || null, b.assignee_id ?? null, b.assignee_dept || null, due,
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(code, pid, title, b.description || null, assignee, b.assignee_dept || null, due,
       ['low', 'normal', 'high', 'urgent'].includes(b.priority) ? b.priority : 'normal', req.user.id).lastInsertRowid);
     audit(db, req.user, { project_id: pid, entity_type: 'task', entity_id: id, action: 'create', after: { code, title }, module: 'tasks' });
-    if (b.assignee_id || b.assignee_dept) emit(db, req.user, { type: 'task.assigned', origin: 'tasks', project_id: pid, entity_type: 'task', entity_id: id,
-      dedupe_key: `task.assigned:${id}`, next: { code, title, assignee_id: b.assignee_id ?? null, assignee_dept: b.assignee_dept || null },
+    if (assignee || b.assignee_dept) emit(db, req.user, { type: 'task.assigned', origin: 'tasks', project_id: pid, entity_type: 'task', entity_id: id,
+      dedupe_key: `task.assigned:${id}`, next: { code, title, assignee_id: assignee, assignee_dept: b.assignee_dept || null },
       affected: [b.assignee_dept].filter(Boolean) });
     return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
   })));
@@ -114,16 +114,16 @@ export default function mountTechnical(app, db) {
     const name = reqStr(b.name, 'Дейност');
     const start = reqDate(b.start_date, 'Начало', { required: false }), end = reqDate(b.end_date, 'Край', { required: false });
     if (start && end && end < start) throw bad('Крайната дата е преди началната');
-    if (b.project_line_id != null && !db.prepare('SELECT 1 FROM project_lines WHERE id = ? AND project_id = ? AND removed = 0').get(Number(b.project_line_id), pid)) throw bad('Няма такъв ред от КС');
-    if (b.depends_on != null && !db.prepare('SELECT 1 FROM schedule_items WHERE id = ? AND project_id = ?').get(Number(b.depends_on), pid)) throw bad('Няма такава зависима дейност');
+    const lineId = refId(db, 'project_lines', b.project_line_id, 'Ред от КС', { where: 'project_id = ? AND removed = 0', args: [pid] });
+    const dependsOn = refId(db, 'schedule_items', b.depends_on, 'Зависима дейност', { where: 'project_id = ?', args: [pid] });
     const sort = (db.prepare('SELECT MAX(sort) s FROM schedule_items WHERE project_id = ?').get(pid).s || 0) + 10;
     // т.26: work outside the contract carries what an annex needs (unit, qty, price for the client, materials) and waits for approval
     const outside = !!b.outside_contract;
     const x = outside ? { unit: reqStr(b.unit, 'Мярка'), qty: num(b.qty, 'Количество', { min: 0.000001 }), unit_price: num(b.unit_price, 'Ед. цена за клиента', { min: 0.01 }), note: b.note || null, materials: cleanMaterials(db, b.materials) }
       : { unit: b.unit || null, qty: b.qty == null || b.qty === '' ? null : num(b.qty, 'Количество', { min: 0 }), note: b.note || null, materials: cleanMaterials(db, b.materials) };
-    if (outside && b.project_line_id != null) throw bad('Дейност извън договора не е ред от КС — КС редът се създава с анекса');
+    if (outside && lineId != null) throw bad('Дейност извън договора не е ред от КС — КС редът се създава с анекса');
     const id = Number(db.prepare('INSERT INTO schedule_items(project_id, project_line_id, name, sort, start_date, end_date, depends_on, crew, unit, qty, note, materials, outside_contract) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(pid, b.project_line_id ?? null, name, sort, start, end, b.depends_on ?? null, b.crew || null, x.unit, x.qty, x.note, JSON.stringify(x.materials), outside ? 1 : 0).lastInsertRowid);
+      .run(pid, lineId, name, sort, start, end, dependsOn, b.crew || null, x.unit, x.qty, x.note, JSON.stringify(x.materials), outside ? 1 : 0).lastInsertRowid);
     if (outside) requestExtraWork(db, req.user, pid, id, { name, ...x });
     audit(db, req.user, { project_id: pid, entity_type: 'schedule_item', entity_id: id, action: 'create', after: { name, start, end }, module: 'technical' });
     emit(db, req.user, { type: 'schedule.changed', origin: 'technical', project_id: pid, entity_type: 'schedule_item', entity_id: id,

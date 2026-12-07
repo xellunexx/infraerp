@@ -2,7 +2,7 @@
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, audit, record, emit, updateRow, reindex, setting } from './core.js';
 import { offerTotals, confirmOffer } from './domain.js';
-import { h, pick, reqStr, num, reqDate } from './app.js';
+import { h, pick, reqStr, num, reqDate, typed, refId } from './app.js';
 import { priceLine } from './pricing.js';
 import { cleanMaterials, parseMaterials } from './materials.js';
 import { registerEditor } from './editors.js';
@@ -106,11 +106,14 @@ export default function mountOffers(app, db) {
     db.prepare("UPDATE counters SET value = value + 1 WHERE name = 'OFFER'").run();
     const code = `${db.prepare("SELECT value FROM counters WHERE name = 'OFFER'").get().value}${letter}`;
     if (!db.prepare('SELECT 1 FROM customers WHERE id = ?').get(num(b.customer_id, 'Клиент', { min: 1 }))) throw bad('Няма такъв клиент');
+    const inquiryId = refId(db, 'inquiries', b.inquiry_id, 'Запитване');
+    // a bad validity is refused here as on edit, not silently replaced by 1; none given: 1 month
+    const validity = b.validity_months == null || b.validity_months === '' ? 1 : Math.round(num(b.validity_months, 'Валидност (месеци)', { min: 1 }));
     const id = Number(db.prepare('INSERT INTO offers(code, inquiry_id, customer_id, title, site_address, owner_id) VALUES (?,?,?,?,?,?)')
-      .run(code, b.inquiry_id || null, Number(b.customer_id), reqStr(b.title, 'Заглавие'), b.site_address || null, req.user.id).lastInsertRowid);
+      .run(code, inquiryId, Number(b.customer_id), reqStr(b.title, 'Заглавие'), b.site_address || null, req.user.id).lastInsertRowid);
     db.prepare('INSERT INTO offer_versions(offer_id, version, created_by, attention_to, offer_date, validity_months) VALUES (?, 1, ?, ?, ?, ?)')
-      .run(id, req.user.id, b.attention_to || null, new Date().toISOString().slice(0, 10), Math.max(1, Math.round(Number(b.validity_months) || 1)));
-    if (b.inquiry_id) db.prepare("UPDATE inquiries SET status = 'offered' WHERE id = ?").run(b.inquiry_id);
+      .run(id, req.user.id, b.attention_to || null, new Date().toISOString().slice(0, 10), validity);
+    if (inquiryId) db.prepare("UPDATE inquiries SET status = 'offered' WHERE id = ?").run(inquiryId);
     reindex(db, 'offer', id, code, b.title, b.site_address || '');
     record(db, req.user, { type: 'offer.created', entity_type: 'offer', entity_id: id, action: 'create', after: b, module: 'offers' });
     return { id, code };
@@ -131,7 +134,7 @@ export default function mountOffers(app, db) {
     if (v.locked && touchesVersion) throw bad('Тази версия е заключена. Създайте нова ревизия.');
     reqDate(b.offer_date, 'Дата на офертата', { required: false });
     updateRow(db, 'offers', id, { ...head, title: head.title ?? o.title }, b.row_version);
-    const vf = pick(b, ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date']);
+    const vf = typed(pick(b, ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date']), [['prelim_days', 'Предварителни дни', 'int?']]);
     if (b.labour_calc !== undefined) vf.labour_calc = b.labour_calc ? JSON.stringify(b.labour_calc) : null;
     // Тъмния 3 т.9: the offer counts man-days; the brigade size is typed by hand in „Бележки и логика“
     if (b.crew_size !== undefined) vf.crew_size = b.crew_size === '' || b.crew_size == null ? null : Math.round(num(b.crew_size, 'Брой работници в бригадата', { min: 1 }));
@@ -146,7 +149,7 @@ export default function mountOffers(app, db) {
       if (Array.isArray(b.sections)) {
         db.prepare('DELETE FROM offer_sections WHERE version_id = ?').run(v.id);
         const insS = db.prepare('INSERT INTO offer_sections(version_id, sort, title, description, footer, alternative, image_document_id) VALUES (?,?,?,?,?,?,?)');
-        b.sections.forEach((s, i) => sectionIds.set(String(s.key ?? s.id ?? i), Number(insS.run(v.id, i + 1, reqStr(s.title, 'Заглавие на раздел'), s.description || null, s.footer || null, s.alternative ? 1 : 0, s.image_document_id || null).lastInsertRowid)));
+        b.sections.forEach((s, i) => sectionIds.set(String(s.key ?? s.id ?? i), Number(insS.run(v.id, i + 1, reqStr(s.title, 'Заглавие на раздел'), s.description || null, s.footer || null, s.alternative ? 1 : 0, refId(db, 'documents', s.image_document_id, `Раздел ${i + 1}: снимка`)).lastInsertRowid)));
       } else for (const s of db.prepare('SELECT id FROM offer_sections WHERE version_id = ?').all(v.id)) sectionIds.set(String(s.id), s.id);
       const ins = db.prepare(`INSERT INTO offer_lines(version_id, sort, section_id, smr_type_id, product_id, code, description, unit, qty, unit_price, unit_cost, tech_note, planned_days,
         material_cost, delivery_cost, labour_days, day_rate, install_cost, overhead_pct, profit_pct, tax_pct, manual_price, image_document_id, materials) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -162,9 +165,9 @@ export default function mountOffers(app, db) {
           manual_price: optNum(l.manual_price, 'Ед. цена') ?? (hasBreakdown ? null : num(l.unit_price ?? 0, 'Ед. цена')) };
         const c = priceLine(row);
         const unitCost = hasBreakdown ? c.unit_cost : num(l.unit_cost ?? 0, 'Себестойност');
-        ins.run(v.id, i + 1, sec, l.smr_type_id || null, l.product_id || null, l.code || null, reqStr(l.description, 'Описание'), reqStr(l.unit, 'Мярка'), row.qty, c.unit_price, unitCost,
+        ins.run(v.id, i + 1, sec, refId(db, 'smr_types', l.smr_type_id, `Ред ${i + 1}: вид СМР`), refId(db, 'products', l.product_id, `Ред ${i + 1}: материал`), l.code || null, reqStr(l.description, 'Описание'), reqStr(l.unit, 'Мярка'), row.qty, c.unit_price, unitCost,
           l.tech_note || null, l.planned_days ? Math.round(num(l.planned_days, 'Дни')) : null, row.material_cost, row.delivery_cost, row.labour_days, row.day_rate, row.install_cost,
-          row.overhead_pct, row.profit_pct, row.tax_pct, row.manual_price, l.image_document_id || null, JSON.stringify(cleanMaterials(db, l.materials, `Ред ${i + 1}: `)));
+          row.overhead_pct, row.profit_pct, row.tax_pct, row.manual_price, refId(db, 'documents', l.image_document_id, `Ред ${i + 1}: снимка`), JSON.stringify(cleanMaterials(db, l.materials, `Ред ${i + 1}: `)));
       });
       record(db, user, { type: 'offer.updated', entity_type: 'offer', entity_id: id, action: 'save_lines', before: { lines: before }, after: { version: v.version, lines: b.lines.length }, module: 'offers' });
     }
