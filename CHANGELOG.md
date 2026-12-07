@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-07 — An approved change request is applied for every record type (row_version on 5 tables)
+- **Cause:** `server/core.js` `updateRow` always writes `row_version = row_version + 1`. Approving an edit change request goes through `applyEdit`, then `updateRow`. Five of the 22 record types offered for change requests live in tables that never had `row_version`: tasks, lifecycle stages (`project_stages`), material requests, attendance and documents. They have been in the list since 4162a86 („Governance core"). Approving an edit on any of them failed with „Неуспешно прилагане: no such column: row_version", the whole transaction rolled back, and the request stayed pending for good (it could only be rejected). The other 17 types worked. Production had 0 change requests of these 5 types (7 in total, all on projects and contracts), so nobody was stuck.
+- **Fix** (`server/db.js` SCHEMA): the 5 tables get `row_version INTEGER NOT NULL DEFAULT 1`. In `project_stages` and `attendance` it goes before the table's `UNIQUE (…)`. Existing databases get the column from `migrateColumns` when the server starts, and old rows start at 1. Rejected alternative: letting `updateRow` skip the column when a table lacks it. That would hide the gap and drop the guard against two people changing the same record at once.
+- **Status of tasks and material requests is no longer offered in change requests** (found by the pre-commit review, checked in the code). Once approval works, a change request with `{status: …}` would set the status directly and skip what the actions do around it:
+  - On a material request, approving reserves stock, cancelling releases it, and issuing needs „approved" (`routes_warehouse.js`). A cancelled request would have kept its reservations, and an „approved" one without reservations could have been issued.
+  - On a task, „done" sets `done_at` and records `task.done` (`routes_technical.js`).
+  - `status` is taken out of the change-request fields of both types. The form takes its fields from `/api/change-requests/meta`, so it no longer offers it. A request stored earlier with `status` is refused when it is applied.
+  - The same class existed before this change on other types: for example a delivery status set through a change request skips `DELIVERY_FLOW` and the issue on „delivered". It is left for a separate task.
+- **Guards** (`test/change_request_apply.test.mjs`):
+  - An approved edit is applied for all 22 types. A new type without a fixture row fails the test.
+  - The status of a task or a material request cannot be changed through a change request: refused at submit and at apply, and not in the form.
+  - Every table whose `row_version` the server bumps has the column. That covers the change-request types, the generic catalogue CRUD, each `updateRow(db, '<table>', …)` call, and each raw `UPDATE <table> SET … row_version = row_version + 1` in `server/`. An `updateRow` call with a computed table, other than the two known ones (crud, change requests), fails the guard until its tables are added.
+  - On an existing database without the column, `migrateColumns` adds it to every such table, with rows at 1 and nothing lost.
+- Measured:
+  - Reproduced on all 22 types: 17 applied and the same 5 failed. With only the column added to the test database, 22/22 applied.
+  - New tests: on dc019a0 the 3 row_version tests fail (the same 5 types, requests left pending). On the new code 4/4 pass.
+  - 10 mutants, all killed: the column taken out of each table (5), a migration that skips missing columns, status offered again (task, material request), a raw `row_version` bump on a table without it, and an `updateRow` call with a computed table.
+  - Pre-commit review (2 independent reviewers, migration and consumers): the migration side found nothing. The consumer side found the status bypass above, the guard blind to raw bumps (both fixed), the row_version counter below, and a stale comment in `test/date_gate.test.mjs` (fixed; comment only, no assertion changed).
+  - Full suite 217/217. Web type check is clean (no web change).
+  - Clone of the production backup `pre-deploy-20261207-012330`, dc019a0 vs new code: 36 endpoints (including tasks, documents, attendance, material requests and change requests per project), all 200, 0 changed values. The only addition is the field `row_version` in 4 kinds of response (stages 110, documents 6, tasks 6, material requests 1). The migration added the column on all 5 tables, with every row at 1 (6 tasks, 110 stages, 1 material request, 0 attendance, 28 documents). The copies were deleted.
+- Not changed: the direct status routes for these tables (for example `UPDATE tasks SET status …` in `routes_technical.js`) do not bump `row_version`. No screen sends `row_version` for these 5 tables yet, so nothing depends on it.
+
 ## 2026-12-07 — One date gate: a day that does not exist (2026-02-31) is refused on every route
 - **Cause:** `Date.parse('2026-02-31')` is not NaN. It rolls over to 03-03. Four route files each had their own copy of `reqDate`, and signing had its own check. All of them checked the format plus `isNaN(Date.parse(…))`, so 2026-02-31 passed and was stored. Several routes had no date check at all: contract PATCH, inquiries, offers, material requests, the payment plan `due_on` (format only), the ledger filters and the attendance report filters. A change request could carry such a date into any table.
 - **One gate** (`server/app.js` `reqDate(v, label, { required })`, built on `calc.js` `calendarDay`):

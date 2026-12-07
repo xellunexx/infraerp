@@ -131,8 +131,10 @@ const ENT = {
     cols: ['date_from', 'date_to', 'status', 'note'],
     picker: db => db.prepare(`SELECT a.id, a.asset_id, a.project_id, a.date_from, a.date_to, a.status FROM asset_allocations a
       ORDER BY a.id DESC LIMIT 200`).all() },
+  // the status of a task or a material request is not offered here: it moves only through its own actions, which do more
+  // than set it (done_at and task.done; reserving, releasing and issuing stock) — routes_technical.js, routes_warehouse.js
   task: { table: 'tasks', resource: 'tasks', label: 'Задача', labelOf: r => `${r.code} — ${r.title}`,
-    cols: ['title', 'description', 'due_date', 'priority', 'status', 'assignee_id', 'assignee_dept'],
+    cols: ['title', 'description', 'due_date', 'priority', 'assignee_id', 'assignee_dept'],
     picker: db => db.prepare('SELECT id, code, title, status, due_date FROM tasks ORDER BY id DESC LIMIT 200').all() },
   issue: { table: 'issues', resource: 'progress', label: 'Проблем', labelOf: r => `${r.code} — ${r.title}`,
     cols: ['kind', 'severity', 'title', 'description', 'status', 'resolution', 'assigned_dept'],
@@ -146,7 +148,7 @@ const ENT = {
     picker: db => db.prepare(`SELECT s.id, s.name, s.status, s.due_date, p.code AS pcode FROM project_stages s JOIN projects p ON p.id = s.project_id
       WHERE s.status = 'pending' ORDER BY s.id DESC LIMIT 200`).all() },
   material_request: { table: 'material_requests', resource: 'warehouse', label: 'Заявка за материали', labelOf: r => `${r.code} — ${r.status}`,
-    cols: ['needed_by', 'status', 'note'],
+    cols: ['needed_by', 'note'],
     picker: db => db.prepare('SELECT id, code, status, needed_by FROM material_requests ORDER BY id DESC LIMIT 200').all() },
   attendance: { table: 'attendance', resource: 'progress', label: 'Присъствие', labelOf: r => `${r.worker} — ${r.work_date} (${r.hours}ч)`,
     cols: ['work_date', 'hours', 'team'],

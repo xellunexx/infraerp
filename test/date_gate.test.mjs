@@ -87,8 +87,8 @@ test('every route that takes a date refuses 2026-02-31 and writes nothing', asyn
       if (r.status !== 400 || !/календара/.test(r.data?.error || '')) missed.push(`sign ${JSON.stringify(body)}: ${r.status} ${r.data?.error ?? ''}`);
       else if (snap('SELECT * FROM contracts') !== before) missed.push('sign: refused but contracts changed');
     }
-    // a change request stored before this rule is checked again when it is applied (a proforma: tasks cannot be applied at
-    // all today — updateRow needs row_version, which tasks lack; a separate, older defect)
+    // a change request stored before this rule is checked again when it is applied (on a proforma; the apply path for every
+    // record type is covered in change_request_apply.test.mjs)
     const pf = (await a.post('/api/proformas', { project_id: pid, kind: 'other', amount: 10, due_on: '2026-02-28' })).data;
     const ok = (await a.post('/api/change-requests', { entity_type: 'proforma', entity_id: pf.id, kind: 'edit', payload: { due_on: '2026-03-01' }, reason: 'корекция' })).data;
     t.db.prepare('UPDATE change_requests SET payload = ? WHERE id = ?').run(JSON.stringify({ due_on: BAD }), ok.id);

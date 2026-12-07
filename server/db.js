@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS project_members (project_id INTEGER NOT NULL REFERENC
 CREATE TABLE IF NOT EXISTS project_stages (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), code TEXT NOT NULL, name TEXT NOT NULL,
   department TEXT, sort INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', requires_approval INTEGER NOT NULL DEFAULT 0,
-  due_date TEXT, done_at TEXT, done_by INTEGER REFERENCES users(id), note TEXT, reverted INTEGER NOT NULL DEFAULT 0, UNIQUE (project_id, code));
+  due_date TEXT, done_at TEXT, done_by INTEGER REFERENCES users(id), note TEXT, reverted INTEGER NOT NULL DEFAULT 0, row_version INTEGER NOT NULL DEFAULT 1, UNIQUE (project_id, code));
 CREATE TABLE IF NOT EXISTS project_lines (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), sort INTEGER NOT NULL DEFAULT 0,
   source_offer_line_id INTEGER REFERENCES offer_lines(id), smr_type_id INTEGER REFERENCES smr_types(id), product_id INTEGER REFERENCES products(id),
@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS progress_entries (
   project_line_id INTEGER NOT NULL REFERENCES project_lines(id), work_date TEXT NOT NULL, qty REAL NOT NULL, note TEXT,
   reported_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), voided INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS attendance (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), work_date TEXT NOT NULL,
-  worker TEXT NOT NULL, hours REAL NOT NULL DEFAULT 8, team TEXT, recorded_by INTEGER REFERENCES users(id), UNIQUE (project_id, work_date, worker));
+  worker TEXT NOT NULL, hours REAL NOT NULL DEFAULT 8, team TEXT, recorded_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, UNIQUE (project_id, work_date, worker));
 CREATE TABLE IF NOT EXISTS issues (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
   severity TEXT NOT NULL DEFAULT 'medium', title TEXT NOT NULL, description TEXT, product_id INTEGER REFERENCES products(id),
@@ -154,7 +154,7 @@ CREATE TABLE IF NOT EXISTS asset_allocations (
 CREATE TABLE IF NOT EXISTS material_requests (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), origin TEXT NOT NULL,
   needed_by TEXT, status TEXT NOT NULL DEFAULT 'submitted', note TEXT, requested_by INTEGER REFERENCES users(id),
-  needs_approval INTEGER NOT NULL DEFAULT 0, approval_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  needs_approval INTEGER NOT NULL DEFAULT 0, approval_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS request_items (
   id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES material_requests(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id), qty REAL NOT NULL, reserved_qty REAL NOT NULL DEFAULT 0,
@@ -224,7 +224,8 @@ CREATE TABLE IF NOT EXISTS supplier_orders (
 CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id), entity_type TEXT, entity_id INTEGER, category TEXT NOT NULL,
   title TEXT NOT NULL, current_version INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id),
-  created_at TEXT NOT NULL DEFAULT (datetime('now')), shared_with_brigade INTEGER NOT NULL DEFAULT 0, shared_at TEXT, shared_by INTEGER REFERENCES users(id));
+  created_at TEXT NOT NULL DEFAULT (datetime('now')), shared_with_brigade INTEGER NOT NULL DEFAULT 0, shared_at TEXT, shared_by INTEGER REFERENCES users(id),
+  row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS document_versions (
   id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id), version INTEGER NOT NULL, filename TEXT NOT NULL,
   stored_name TEXT NOT NULL, mime TEXT, size INTEGER NOT NULL, sha256 TEXT NOT NULL, note TEXT, uploaded_by INTEGER REFERENCES users(id),
@@ -239,7 +240,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id), title TEXT NOT NULL, description TEXT,
   assignee_id INTEGER REFERENCES users(id), assignee_dept TEXT, due_date TEXT, priority TEXT NOT NULL DEFAULT 'normal',
   status TEXT NOT NULL DEFAULT 'open', source_message_id INTEGER, source_event_id INTEGER, dedupe_key TEXT UNIQUE,
-  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), done_at TEXT);
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), done_at TEXT, row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), parent_id INTEGER REFERENCES messages(id),
   entity_type TEXT, entity_id INTEGER, kind TEXT NOT NULL DEFAULT 'comment', body TEXT NOT NULL, mentions TEXT NOT NULL DEFAULT '[]',
