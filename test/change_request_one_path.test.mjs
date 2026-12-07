@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { start, seedOffer } from './helpers.mjs';
 import { ENTITY_TYPES } from '../server/routes_change_requests.js';
 
-/** Types with no edit route of their own: phase 2 gives them an editor (until then they keep the old path). */
-const PHASE2 = ['task', 'proforma', 'payment_request', 'project_stage', 'attendance', 'document', 'material_request', 'project_line'];
+/** Types without an editor. Phase 2 gave the last 8 one (test/change_request_phase2.test.mjs): none is left. */
+const PHASE2 = [];
 
 async function world() {
   const t = await start();

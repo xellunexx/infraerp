@@ -1,8 +1,9 @@
 // Склад: непокътнат складов регистър (stock_movements), материални заявки → резерв → изписване,
 // и заявка-помощник, който сравнява потребността от КС/рецепти с наличното и резервираното.
 import crypto from 'node:crypto';
-import { need, can, canSeeProject, needProject, scopeRows, hideForeignProject, audit, emit, HttpError, bad, setting as getSetting } from './core.js';
-import { h, num, reqDate } from './app.js';
+import { need, can, canSeeProject, needProject, scopeRows, hideForeignProject, audit, record, updateRow, emit, HttpError, bad, setting as getSetting } from './core.js';
+import { h, pick, num, reqDate } from './app.js';
+import { registerEditor } from './editors.js';
 import { tx, nextCode } from './db.js';
 import { stock, consumption } from './calc.js';
 
@@ -197,6 +198,20 @@ export default function mountWarehouse(app, db) {
     return rows.map(m => ({ ...m, items: items.all(m.id) }));
   }));
 
+  // one write path (server/editors.js): an approved change request edits a material request's date and note through
+  // editMaterialRequest; its status moves only through the actions below (they reserve, release and issue stock)
+  const MRQ_EDIT = ['needed_by', 'note'];
+  const editMaterialRequest = (user, rawId, body) => {
+    const r = db.prepare('SELECT * FROM material_requests WHERE id = ?').get(Number(rawId));
+    if (!r) throw new HttpError(404, 'Няма такава заявка');
+    const f = pick(body || {}, MRQ_EDIT);
+    if (f.needed_by !== undefined) f.needed_by = reqDate(f.needed_by, 'Нужно до', { required: false });
+    if (!Object.keys(f).length) return r;
+    updateRow(db, 'material_requests', r.id, f);
+    record(db, user, { type: 'material_request.updated', project_id: r.project_id, entity_type: 'material_request', entity_id: r.id, action: 'update', before: pick(r, Object.keys(f)), after: f, module: 'warehouse' });
+    return db.prepare('SELECT * FROM material_requests WHERE id = ?').get(r.id);
+  };
+  registerEditor(db, 'material_request', MRQ_EDIT, editMaterialRequest);
   app.post('/api/material-requests/:id/:action', h(req => tx(db, () => {
     needWh(req, 'write');
     const id = Number(req.params.id), action = req.params.action;

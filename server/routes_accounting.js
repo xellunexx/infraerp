@@ -8,7 +8,7 @@ import { proformaState, orderDates, localToday, stageForProforma } from './payme
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2 } from './calc.js';
-import { h, pick, num, reqStr, reqDate, typed } from './app.js';
+import { h, pick, num, reqStr, reqDate, typed, bool } from './app.js';
 import { registerEditor } from './editors.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -109,6 +109,33 @@ export default function mountAccounting(app, db) {
       dedupe_key: `proforma.issued:${id}`, next: { code: f.code, amount, kind }, affected: ['accounting', 'management'] });
     return pfView(db.prepare(`${proformaView} WHERE f.id = ?`).get(id));
   })));
+  // one write path (server/editors.js): an approved change request edits a proforma through editProforma — the create rules;
+  // its status follows the payments and the cancel action, so it is not edited here
+  const PROFORMA_EDIT = ['kind', 'amount', 'vat_pct', 'issued_on', 'due_on', 'note'];
+  const editProforma = (user, rawId, body) => {
+    const pf = db.prepare('SELECT * FROM proformas WHERE id = ?').get(Number(rawId));
+    if (!pf) throw new HttpError(404, 'Няма такава проформа');
+    if (proformaState(db, pf).status === 'cancelled') throw bad('Отменена проформа не се променя');
+    const f = pick(body || {}, PROFORMA_EDIT);
+    if (f.kind !== undefined && !PROFORMA_KINDS.includes(f.kind)) throw bad('Невалиден вид проформа');
+    if (f.amount !== undefined) f.amount = num(f.amount, 'Сума', { min: 0.000001 });
+    if (f.vat_pct !== undefined) f.vat_pct = num(f.vat_pct, 'ДДС %');
+    if (f.issued_on !== undefined) f.issued_on = reqDate(f.issued_on, 'Дата на издаване');
+    if (f.due_on !== undefined) f.due_on = reqDate(f.due_on, 'Срок на плащане', { required: false });
+    if (['amount', 'vat_pct', 'kind'].some(k => f[k] !== undefined) && db.prepare("SELECT 1 FROM transactions WHERE proforma_id = ? AND status IN ('paid', 'reported')").get(pf.id))
+      throw bad('По проформата има плащане — сума, ДДС и вид не се променят');
+    if (pf.sent_at && (f.issued_on ?? pf.issued_on) > pf.sent_at) throw bad('Проформата не може да е изпратена преди датата на издаване');
+    if (!Object.keys(f).length) return pf;
+    updateRow(db, 'proformas', pf.id, f);
+    // Q4: a proforma of another kind no longer bills its old stage: it takes the next free stage of the new kind by the same rule
+    if (f.kind !== undefined && f.kind !== pf.kind) {
+      const now = db.prepare('SELECT * FROM proformas WHERE id = ?').get(pf.id);
+      db.prepare('UPDATE proformas SET contract_payment_id = ? WHERE id = ?').run(stageForProforma(db, now).id, pf.id);
+    }
+    record(db, user, { type: 'proforma.updated', project_id: pf.project_id, entity_type: 'proforma', entity_id: pf.id, action: 'update', before: pick(pf, Object.keys(f)), after: f, module: 'accounting' });
+    return db.prepare('SELECT * FROM proformas WHERE id = ?').get(pf.id);
+  };
+  registerEditor(db, 'proforma', PROFORMA_EDIT, editProforma);
   app.post('/api/proformas/:id/:action', h(req => tx(db, () => {
     need(req.user, 'finance', 'write');
     const pf = db.prepare('SELECT * FROM proformas WHERE id = ?').get(Number(req.params.id));
@@ -328,6 +355,42 @@ export default function mountAccounting(app, db) {
       dedupe_key: `payment_request.created:${id}`, next: { code, amount, payee, exceptional: !!exceptional }, approval_status: 'pending', affected: ['management', 'accounting'] });
     return db.prepare(`${prView} WHERE r.id = ?`).get(id);
   })));
+  // one write path (server/editors.js): an approved change request edits a payment request through editPaymentRequest.
+  // A change of what is being approved (amount, payee, category, the exceptional flag) goes back for approval: the request is
+  // pending again, its approvals row carries the new figure, the earlier notice leaves the manager's queue and a new one
+  // takes its place — the manager never decides on a figure the request no longer has. `exceptional` follows the create
+  // rule: the flag, or an amount above the limit; a request cannot be made ordinary below it.
+  const PAYREQ_EDIT = ['category', 'amount', 'payee', 'reason', 'exceptional'];
+  const editPaymentRequest = (user, rawId, body) => {
+    const r = db.prepare('SELECT * FROM payment_requests WHERE id = ?').get(Number(rawId));
+    if (!r) throw new HttpError(404, 'Няма такава заявка');
+    const f = pick(body || {}, PAYREQ_EDIT);
+    if (f.category !== undefined) f.category = reqStr(f.category, 'Категория');
+    if (f.payee !== undefined) f.payee = reqStr(f.payee, 'Получател');
+    if (f.amount !== undefined) f.amount = num(f.amount, 'Сума', { min: 0.000001 });
+    if (f.exceptional !== undefined || f.amount !== undefined) {
+      const flag = f.exceptional !== undefined ? bool(f.exceptional, 'Извънреден разход') : r.exceptional;
+      f.exceptional = (flag ? 1 : 0) || ((f.amount ?? r.amount) > Number(setting(db, 'exceptional_expense_limit', '1000')) ? 1 : 0);
+    }
+    for (const k of Object.keys(f)) if (f[k] === r[k]) delete f[k];
+    if (!Object.keys(f).length) return r;
+    const decisive = ['category', 'amount', 'payee', 'exceptional'].some(k => f[k] !== undefined);
+    if (decisive) f.status = 'pending';
+    updateRow(db, 'payment_requests', r.id, f);
+    const now = db.prepare('SELECT * FROM payment_requests WHERE id = ?').get(r.id);
+    if (decisive) {
+      resolveApproval(db, 'payment_request', r.id, 'superseded');
+      if (r.approval_id) db.prepare("UPDATE approvals SET status = 'pending', amount = ?, title = ?, decided_by = NULL, decided_at = NULL, decision_note = NULL WHERE id = ?")
+        .run(now.amount, `${now.code} — ${now.payee}: ${now.amount}`, r.approval_id);
+    }
+    audit(db, user, { project_id: r.project_id, entity_type: 'payment_request', entity_id: r.id, action: 'update', before: pick(r, Object.keys(f)), after: f, module: 'accounting' });
+    emit(db, user, { type: 'payment_request.updated', origin: 'accounting', project_id: r.project_id, entity_type: 'payment_request', entity_id: r.id,
+      dedupe_key: decisive ? `payment_request.updated:${r.id}:${now.row_version}` : undefined, prev: pick(r, Object.keys(f)),
+      next: decisive ? { code: now.code, amount: now.amount, payee: now.payee, exceptional: !!now.exceptional, approval: true, was: r.status } : f,
+      approval_status: decisive ? 'pending' : undefined, affected: ['accounting'] });
+    return now;
+  };
+  registerEditor(db, 'payment_request', PAYREQ_EDIT, editPaymentRequest);
   app.post('/api/payment-requests/:id/:action', h(req => tx(db, () => {
     need(req.user, 'approvals', 'approve');
     const r = db.prepare('SELECT * FROM payment_requests WHERE id = ?').get(Number(req.params.id));

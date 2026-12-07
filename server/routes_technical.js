@@ -85,6 +85,29 @@ export default function mountTechnical(app, db) {
       affected: [b.assignee_dept].filter(Boolean) });
     return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
   })));
+  // one write path (server/editors.js): an approved change request edits a task through editTask — the create rules
+  // (title, date, priority, an active assignee, an existing department); a new assignment is announced again
+  const TASK_EDIT = ['title', 'description', 'due_date', 'priority', 'assignee_id', 'assignee_dept'];
+  const editTask = (user, rawId, body) => {
+    const t = db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(rawId));
+    if (!t) throw new HttpError(404, 'Няма такава задача');
+    const f = pick(body || {}, TASK_EDIT);
+    if (f.title !== undefined) f.title = reqStr(f.title, 'Заглавие');
+    if (f.due_date !== undefined) f.due_date = reqDate(f.due_date, 'Срок', { required: false });
+    if (f.priority !== undefined && !['low', 'normal', 'high', 'urgent'].includes(f.priority)) throw bad('Невалиден приоритет');
+    if (f.assignee_id !== undefined) f.assignee_id = refId(db, 'users', f.assignee_id, 'Служител', { where: 'active = 1' });
+    if (f.assignee_dept != null && !db.prepare('SELECT 1 FROM departments WHERE code = ?').get(String(f.assignee_dept))) throw bad('Няма такъв отдел');
+    if (!Object.keys(f).length) return t;
+    updateRow(db, 'tasks', t.id, f);
+    const after = db.prepare('SELECT * FROM tasks WHERE id = ?').get(t.id);
+    record(db, user, { type: 'task.updated', project_id: t.project_id, entity_type: 'task', entity_id: t.id, action: 'update', before: pick(t, Object.keys(f)), after: f, module: 'tasks' });
+    if ((after.assignee_id !== t.assignee_id || after.assignee_dept !== t.assignee_dept) && (after.assignee_id || after.assignee_dept))
+      emit(db, user, { type: 'task.assigned', origin: 'tasks', project_id: t.project_id, entity_type: 'task', entity_id: t.id,
+        dedupe_key: `task.assigned:${t.id}:${after.row_version}`, next: { code: t.code, title: after.title, assignee_id: after.assignee_id, assignee_dept: after.assignee_dept },
+        affected: [after.assignee_dept].filter(Boolean) });
+    return after;
+  };
+  registerEditor(db, 'task', TASK_EDIT, editTask);
   app.post('/api/tasks/:id/:action', h(req => tx(db, () => {
     need(req.user, 'tasks', 'write');
     const t = db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(req.params.id));

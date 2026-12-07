@@ -31,7 +31,10 @@ export const EVENT_LABEL = {
   'accommodation.updated': 'Променено настаняване',
   'project.site_changed': 'Променени данни на обекта (адрес, достъп, разтоварване)', 'project.on_hold': 'Обектът е на пауза', 'project.resumed': 'Обектът продължава',
   'project.urgency_set': 'Управителят смени спешността на обекта', 'project.archived': 'Обектът е архивиран', 'project.unarchived': 'Обектът е изваден от архива',
-  'task.done': 'Задачата е изпълнена', 'task.reopened': 'Задачата е отворена отново', 'issue.updated': 'Променен проблем',
+  'task.done': 'Задачата е изпълнена', 'task.reopened': 'Задачата е отворена отново', 'task.updated': 'Променена задача',
+  'proforma.updated': 'Променена проформа', 'payment_request.updated': 'Променена заявка за плащане', 'stage.updated': 'Променен срок или бележка на етап',
+  'attendance.updated': 'Коригирано присъствие', 'document.updated': 'Преименуван документ', 'material_request.updated': 'Променена заявка за материали',
+  'project_line.updated': 'Променен ред от КС', 'issue.updated': 'Променен проблем',
   'delivery.updated': 'Променена доставка', 'asset.created': 'Нова техника', 'asset.updated': 'Променена техника',
   'asset_allocation.updated': 'Променено разпределение на техника', 'supplier_order.updated': 'Променена поръчка към доставчик',
 };

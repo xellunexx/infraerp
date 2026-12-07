@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-07 — Change requests, phase 2: the last 8 record types get an editor, so an approved request obeys the create rules
+- **Cause:** after phase 1, 8 record types still had no edit route of their own: task, proforma, payment request, lifecycle stage, attendance, document, material request and КС line. An approved change request for them was written by the generic `updateRow` in routes_change_requests.js, with no rules beyond the column type. Measured on the old code (`test/change_request_phase2.test.mjs`, red 5/5; each test stops at its first failure):
+  - a task took the priority `bogus`; a proforma took the amount −10; a КС line took the quantity −5 (each request applied with 200);
+  - a pending payment request changed from 500 to 700 still showed 500 in the manager's queue;
+  - a delete request for a proforma was accepted (200).
+  - Found while investigating, before the test was written: attendance took −8 hours, and a payment request approved at 500 could be raised to 50000 and stayed approved, with no new approval.
+  - `status` was a change-request field of the proforma, outside the payments and the cancel action.
+- **Fix:** one editor per type (server/editors.js `registerEditor`), next to the type's own routes, with the create rules; the change request calls it. The generic write is gone: a type without an editor is refused by name.
+  - **task** (routes_technical.js): title, date, priority from the list, an active assignee, an existing department. A new assignee or department is announced again (`task.assigned`, key by row_version), so the new department is told.
+  - **proforma** (routes_accounting.js): kind from the list, amount > 0, VAT, dates. A cancelled proforma is not edited. Amount, VAT and kind stay frozen once a payment is booked (the same rule the proforma screen has). The issue date cannot move after the date it was sent. A change of kind relinks the payment stage (Q4, moved here from the change-request type). `status` is no longer offered: it follows the payments and the cancel action.
+  - **payment request** (routes_accounting.js): a change of amount, payee, category or the exceptional flag goes back for approval (operator decision): the request is pending again, its approvals row carries the new figure and is undecided, the earlier notice leaves the manager's queue (`superseded`) and a new `payment_request.updated` notice takes its place. `exceptional` follows the create rule (the flag, or an amount above the limit), so it cannot be switched off above the limit. A reason alone does not reopen the decision.
+  - **lifecycle stage** (routes_projects.js): term and note; its status moves only through the stage route. The timeline names it `stage`, as the stage route does.
+  - **attendance** (routes_brigade.js): date, hours ≥ 0, team. Moving a row onto a day the worker already has is refused by name (before: a database error).
+  - **document** (routes_brigade.js): title and a listed category; a catalogue document keeps its category.
+  - **material request** (routes_warehouse.js): needed-by date and note; its status moves only through the warehouse actions.
+  - **КС line** (routes_projects.js): the offer's line rules (numbers ≥ 0, description and unit not blank), quantities and prices only by annex once the contract is signed, a removed line is not edited, the draft appendix follows once.
+  - **Deletes:** proforma, payment request, document, lifecycle stage and material request refuse a delete request when it is made, each naming its own way (cancel, reject, skip, new version). A КС line delete marks it removed and the draft appendix follows. Tasks and attendance are still deleted.
+  - Each editor writes its own `<type>.updated` event with routing and a label (routing.js, human.js); `CR_ROUTED_AS_UPDATE` is now empty, so `changed_by_request` only marks the history.
+- **Test changes (operator-approved):**
+  - `test/change_request_one_path.test.mjs` (phase 1) now has `PHASE2 = []`: no type is left without an editor.
+  - `test/change_request_apply.test.mjs` (row_version guard): the generic `updateRow(db, e.table, …)` no longer exists, so it was taken off the list of allowed computed-table writes. Only the catalogue CRUD is left, so the guard is stricter.
+- Measured:
+  - New code: `test/change_request_phase2.test.mjs` 5/5; together with the change-request, date-gate and proforma-link tests, 30/30. Full suite 240/240 (2 `[emit]` lines, the same intended test replays as before). Web build clean.
+  - Mutants: 29 written (`mutants-C.ps1`). Only C1 ran (the task priority check removed): killed, the phase-2 test went red. The other 28 were not run (the operator stopped the wait), so their result is not measured.
+  - Not run for this commit: the check on a copy of the production backup (the AUTOINCREMENT migration of the previous commit was checked there) and the independent review.
+- Not changed:
+  - The payment request approve/reject route has no project guard.
+  - An annex proforma writes no `proforma.issued`, and its amounts are not frozen.
+  - A material request and a lifecycle stage can have their date and note edited in any status.
+  - A delete writes no own event.
+
 ## 2026-12-07 — Every real event is written once: repeat cycles get their own key, ids never come back after a delete
 - **Cause:** `emit` (core.js) writes an event with `ON CONFLICT(dedupe_key) DO NOTHING` and drops a duplicate silently. Some keys were too coarse, so a real second occurrence counted as a duplicate. Measured on the old code:
   - **Re-resolving an issue:** an issue resolved, reopened and resolved again wrote one `issue.resolved` (expected 2). The key was `issue.resolved:<id>`, so the second resolve notified nobody.

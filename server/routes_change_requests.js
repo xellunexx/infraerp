@@ -1,10 +1,9 @@
 // Заявки за промяна: всеки потребител може да заяви редакция или изтриване на запис;
 // само администратор решава и заявката се прилага в една транзакция с пълен одит.
-import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, updateRow, emit, HttpError, bad } from './core.js';
+import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, emit, HttpError, bad } from './core.js';
 import { h, reqStr, reqDate, bool } from './app.js';
 import { tx, nextCode } from './db.js';
 import { advancePct, linesChanged } from './domain.js';
-import { stageForProforma } from './payments.js';
 import { editorOf } from './editors.js';
 
 // ---- колони с числови стойности (по име — общ механизъм, не по конкретен запис)
@@ -81,7 +80,13 @@ const ENT = {
     cols: ['code', 'description', 'unit', 'qty', 'unit_price', 'unit_cost', 'tech_note'],
     picker: db => db.prepare(`SELECT l.id, l.code, l.description, p.code AS pcode FROM project_lines l JOIN projects p ON p.id = l.project_id
       WHERE l.removed = 0 ORDER BY l.id DESC LIMIT 200`).all(),
-    softDelete: db => db.prepare('UPDATE project_lines SET removed = 1 WHERE id = ?') },
+    // a КС line is never erased (progress, schedule and materials point to it): it is marked removed and the draft appendix follows
+    remove: (db, id, user) => {
+      const l = db.prepare('SELECT project_id FROM project_lines WHERE id = ?').get(id);
+      db.prepare('UPDATE project_lines SET removed = 1, row_version = row_version + 1 WHERE id = ?').run(id);
+      linesChanged(db, user, l.project_id);
+      return { removed: true };
+    } },
   contract: { table: 'contracts', resource: 'contracts', label: 'Договор', labelOf: r => r.code,
     cols: ['template', 'special_terms', 'delivery_deadline', 'install_start', 'install_deadline', 'advance_pct', 'payment_terms_days'],
     picker: db => db.prepare('SELECT id, code, status FROM contracts ORDER BY id DESC LIMIT 200').all(),
@@ -93,19 +98,14 @@ const ENT = {
     cols: ['category', 'amount', 'status', 'tx_date', 'due_on', 'counterparty', 'document_ref', 'note'],
     picker: db => db.prepare('SELECT id, code, direction, amount, status FROM transactions ORDER BY id DESC LIMIT 200').all() },
   proforma: { table: 'proformas', resource: 'finance', label: 'Проформа', labelOf: r => `${r.code} — ${r.amount}`,
-    cols: ['kind', 'amount', 'vat_pct', 'issued_on', 'due_on', 'status', 'note'],
+    // the status follows the payments and the cancel action (routes_accounting.js), so it is not offered
+    cols: ['kind', 'amount', 'vat_pct', 'issued_on', 'due_on', 'note'],
     picker: db => db.prepare('SELECT id, code, kind, amount, status FROM proformas ORDER BY id DESC LIMIT 200').all(),
-    // Q4: a proforma of another kind no longer bills its old stage: it takes the next free stage of the new kind by the same rule
-    apply: (db, id, fields) => {
-      const was = db.prepare('SELECT kind FROM proformas WHERE id = ?').get(id).kind;
-      updateRow(db, 'proformas', id, fields);
-      const pf = db.prepare('SELECT * FROM proformas WHERE id = ?').get(id);
-      if (pf.kind !== was) db.prepare('UPDATE proformas SET contract_payment_id = ? WHERE id = ?').run(stageForProforma(db, pf).id, id);
-      return { fields: Object.keys(fields), contract_payment_id: db.prepare('SELECT contract_payment_id l FROM proformas WHERE id = ?').get(id).l };
-    } },
+    noDelete: 'Проформата не се изтрива — отменете я (Счетоводство → Проформи → Отмени).' },
   payment_request: { table: 'payment_requests', resource: 'finance', label: 'Заявка за плащане', labelOf: r => `${r.code} — ${r.payee}`,
     cols: ['category', 'amount', 'payee', 'reason', 'exceptional'],
-    picker: db => db.prepare('SELECT id, code, payee, amount, status FROM payment_requests ORDER BY id DESC LIMIT 200').all() },
+    picker: db => db.prepare('SELECT id, code, payee, amount, status FROM payment_requests ORDER BY id DESC LIMIT 200').all(),
+    noDelete: 'Заявката за плащане не се изтрива — Управителят я отхвърля; одобрението ѝ остава в историята.' },
   accommodation: { table: 'accommodations', resource: 'finance', label: 'Настаняване', labelOf: r => `${r.place} (${r.date_from || '—'} → ${r.date_to || '—'})`,
     cols: ['place', 'address', 'date_from', 'date_to', 'beds', 'cost_per_night', 'payment_method', 'parking', 'workers', 'note'],
     picker: db => db.prepare(`SELECT a.id, a.place, a.date_from, a.date_to, p.code AS pcode FROM accommodations a JOIN projects p ON p.id = a.project_id
@@ -136,17 +136,20 @@ const ENT = {
   project_stage: { table: 'project_stages', resource: 'projects', label: 'Етап от жизнен цикъл', labelOf: r => `${r.name} [${r.status}]`,
     cols: ['note', 'due_date'],
     picker: db => db.prepare(`SELECT s.id, s.name, s.status, s.due_date, p.code AS pcode FROM project_stages s JOIN projects p ON p.id = s.project_id
-      WHERE s.status = 'pending' ORDER BY s.id DESC LIMIT 200`).all() },
+      WHERE s.status = 'pending' ORDER BY s.id DESC LIMIT 200`).all(),
+    noDelete: 'Етапът от жизнения цикъл не се изтрива — пропуска се („skipped“) от картона на обекта.' },
   material_request: { table: 'material_requests', resource: 'warehouse', label: 'Заявка за материали', labelOf: r => `${r.code} — ${r.status}`,
     cols: ['needed_by', 'note'],
-    picker: db => db.prepare('SELECT id, code, status, needed_by FROM material_requests ORDER BY id DESC LIMIT 200').all() },
+    picker: db => db.prepare('SELECT id, code, status, needed_by FROM material_requests ORDER BY id DESC LIMIT 200').all(),
+    noDelete: 'Заявката за материали не се изтрива — отменете я от Склад (резервите се освобождават).' },
   attendance: { table: 'attendance', resource: 'progress', label: 'Присъствие', labelOf: r => `${r.worker} — ${r.work_date} (${r.hours}ч)`,
     cols: ['work_date', 'hours', 'team'],
     picker: db => db.prepare(`SELECT a.id, a.worker, a.work_date, a.hours, p.code AS pcode FROM attendance a JOIN projects p ON p.id = a.project_id
       ORDER BY a.id DESC LIMIT 200`).all() },
   document: { table: 'documents', resource: 'documents', label: 'Документ', labelOf: r => `${r.title} (v${r.current_version || 1})`,
     cols: ['title', 'category'],
-    picker: db => db.prepare('SELECT id, title, category FROM documents ORDER BY id DESC LIMIT 200').all() },
+    picker: db => db.prepare('SELECT id, title, category FROM documents ORDER BY id DESC LIMIT 200').all(),
+    noDelete: 'Документът не се изтрива — версиите му са история; качете нова версия.' },
 };
 export const ENTITY_TYPES = ENT;
 
@@ -191,12 +194,8 @@ function applyEdit(db, type, id, payload, user) {
       entity_type: type, entity_id: id, prev: Object.fromEntries(Object.keys(fields).map(k => [k, before[k]])), next: fields });
     return { before, after: entRow(db, type, id), result: { fields: Object.keys(fields) } };
   }
-  // the types without an own edit route yet (phase 2: routing.js CR_ROUTED_AS_UPDATE) keep the generic write
-  const result = e.apply ? e.apply(db, id, fields, user) : updateRow(db, e.table, id, fields);
-  const after = entRow(db, type, id);
-  emit(db, user, { type: `${type}.changed_by_request`, origin: 'change_requests', project_id: after?.project_id ?? (type === 'project' ? id : null),
-    entity_type: type, entity_id: id, prev: Object.fromEntries(Object.keys(fields).map(k => [k, before[k]])), next: fields });
-  return { before, after, result };
+  // every type has an editor (test/change_request_one_path.test.mjs keeps it so): there is no second, generic write
+  throw bad(`За ${e.label} няма правила за промяна`);
 }
 function applyDelete(db, type, id, user) {
   const e = ENT[type];
@@ -205,6 +204,7 @@ function applyDelete(db, type, id, user) {
   // корекциите са одитируеми, никога разрушителни: физическо изтриване, когато е безопасно;
   // при свързани записи типът с надгробен флаг се архивира/деактивира вместо заявката да виси с FK грешка
   if (e.noDelete) throw bad(e.noDelete);
+  if (e.remove) return { before, result: e.remove(db, id, user) };
   if (e.softDelete) {
     try { db.prepare(`DELETE FROM ${e.table} WHERE id = ?`).run(id); return { before }; }
     catch { e.softDelete(db).run(id); return { before, result: { archived: true } }; }
@@ -313,7 +313,6 @@ export default function mountChangeRequests(app, db) {
             result = Object.keys(p).length ? applyEdit(db, r.entity_type, r.entity_id, p, req.user) : { manual: true };
           }
         } catch (err) { if (err instanceof HttpError) throw err; throw bad(`Неуспешно прилагане: ${err.message}`); }
-        if (r.entity_type === 'project_line') { const pl = db.prepare('SELECT project_id FROM project_lines WHERE id = ?').get(r.entity_id); if (pl) linesChanged(db, req.user, pl.project_id); }
         audit(db, req.user, { entity_type: 'change_request', entity_id: id, action: 'applied', after: { kind: r.kind, entity_type: r.entity_type, entity_id: r.entity_id, result: result.result ?? null }, module: 'governance' });
       }
       db.prepare(`UPDATE change_requests SET status = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ?,

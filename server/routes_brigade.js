@@ -58,6 +58,24 @@ export default function mountBrigade(app, db) {
     return db.prepare(`${attView} WHERE a.project_id = ?${date ? ' AND a.work_date = ?' : ''} ORDER BY a.work_date DESC, a.id DESC LIMIT 200`)
       .all(...(date ? [pid, date] : [pid]));
   }));
+  // one write path (server/editors.js): an approved change request edits an attendance row through editAttendance — the
+  // create rules; one row per worker and day, so moving a row onto a day the worker already has is refused by name
+  const ATT_EDIT = ['work_date', 'hours', 'team'];
+  const editAttendance = (user, rawId, body) => {
+    const r = db.prepare('SELECT * FROM attendance WHERE id = ?').get(Number(rawId));
+    if (!r) throw new HttpError(404, 'Няма такъв запис за присъствие');
+    const f = pick(body || {}, ATT_EDIT);
+    if (f.work_date !== undefined) f.work_date = reqDate(f.work_date, 'Дата');
+    if (f.hours !== undefined) f.hours = num(f.hours, 'Часове', { min: 0 });
+    if (f.work_date !== undefined && f.work_date !== r.work_date
+      && db.prepare('SELECT 1 FROM attendance WHERE project_id = ? AND work_date = ? AND worker = ? AND id != ?').get(r.project_id, f.work_date, r.worker, r.id))
+      throw bad(`За ${r.worker} вече има присъствие на ${f.work_date}`);
+    if (!Object.keys(f).length) return r;
+    updateRow(db, 'attendance', r.id, f);
+    record(db, user, { type: 'attendance.updated', project_id: r.project_id, entity_type: 'attendance', entity_id: r.id, action: 'update', before: pick(r, Object.keys(f)), after: f, module: 'brigade' });
+    return db.prepare(`${attView} WHERE a.id = ?`).get(r.id);
+  };
+  registerEditor(db, 'attendance', ATT_EDIT, editAttendance);
   app.post('/api/attendance', h(req => tx(db, () => {
     const pid = Number(req.body?.project_id);
     if (!pid) throw bad('Обектът е задължителен');
@@ -202,6 +220,24 @@ export default function mountBrigade(app, db) {
     return db.prepare(`${docView} WHERE d.project_id = ? ORDER BY d.shared_with_brigade DESC, d.id DESC`).all(Number(req.params.pid))
       .map(d => { const versions = docVersions(d.id); return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name }; });
   }));
+  // one write path: an approved change request renames or re-files a document through editDocument — a title, a listed
+  // category; a catalogue document keeps its category (the catalogue finds its pictures by it)
+  const DOC_EDIT = ['title', 'category'];
+  const editDocument = (user, rawId, body) => {
+    const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(rawId));
+    if (!d) throw new HttpError(404, 'Няма такъв документ');
+    const f = pick(body || {}, DOC_EDIT);
+    if (f.title !== undefined) f.title = reqStr(f.title, 'Заглавие');
+    if (f.category !== undefined && f.category !== d.category) {
+      if (d.category === 'catalog') throw bad('Документ от каталога — видът не се променя');
+      if (!DOC_CATEGORIES.includes(f.category)) throw bad('Невалиден вид документ');
+    }
+    if (!Object.keys(f).length) return d;
+    updateRow(db, 'documents', d.id, f);
+    record(db, user, { type: 'document.updated', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'update', before: pick(d, Object.keys(f)), after: f, module: 'documents' });
+    return db.prepare('SELECT * FROM documents WHERE id = ?').get(d.id);
+  };
+  registerEditor(db, 'document', DOC_EDIT, editDocument);
   app.post('/api/projects/:pid/documents', upload.single('file'), h(req => {
     needField(req, Number(req.params.pid), { resource: 'documents', action: 'write' });
     const pid = Number(req.params.pid);

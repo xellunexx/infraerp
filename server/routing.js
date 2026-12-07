@@ -15,6 +15,11 @@ const contractOf = (db, projectId) => db.prepare('SELECT status FROM contracts W
 const SITE = ['technical', 'brigadier'];
 const ALL_PROJECT = ['technical', 'brigadier', 'logistics', 'warehouse', 'accounting', 'management'];
 const to = (departments = [], users = []) => ({ departments, users });
+/** The task's author and whoever does it (its person, or its department when it has no person). */
+const taskPeople = (db, ev) => {
+  const t = db.prepare('SELECT created_by, assignee_id, assignee_dept FROM tasks WHERE id = ?').get(ev.entity_id) || {};
+  return to(t.assignee_id ? [] : [t.assignee_dept].filter(Boolean), [t.created_by, t.assignee_id]);
+};
 
 export const ROUTING = {
   // ---- only in the timeline (catalogue, templates, sales pipeline, daily facts)
@@ -23,7 +28,7 @@ export const ROUTING = {
   'offer_template.created': FEED, 'offer_template.updated': FEED, 'catalog.attached': FEED,
   'inquiry.created': FEED, 'inquiry.updated': FEED, 'offer.created': FEED, 'offer.updated': FEED,
   'accountable_person.created': FEED, 'accountable_person.updated': FEED, 'cost_center.created': FEED, 'cost_center.updated': FEED,
-  'attendance.recorded': FEED,
+  'attendance.recorded': FEED, 'attendance.updated': FEED, 'document.updated': FEED,
   'message.created': FEED, // Д3 adds @mentions and the unread count
 
   // ---- control without approval: the Manager knows (operator, 26.11)
@@ -58,6 +63,9 @@ export const ROUTING = {
   'project.on_hold': () => to(ALL_PROJECT), 'project.resumed': () => to(ALL_PROJECT),
   'project.archived': () => to(ALL_PROJECT), 'project.unarchived': () => to(ALL_PROJECT),
   'project.urgency_set': () => to(ALL_PROJECT),
+  'proforma.updated': () => to(['accounting', 'management']),
+  // a change of what is approved goes back to the Manager; a reason alone is Accounting's
+  'payment_request.updated': (db, ev) => to(ev.next?.approval ? ['management', 'accounting'] : ['accounting']),
   // the next stage's owner learns that it is their turn (handler-less type: the stage's own department + the next one)
   'stage.changed': (db, ev) => {
     const s = db.prepare('SELECT department, sort, project_id FROM project_stages WHERE id = ?').get(ev.entity_id);
@@ -65,12 +73,13 @@ export const ROUTING = {
     return to([...new Set([s?.department, next?.department].filter(Boolean))]);
   },
 
+  'stage.updated': (db, ev) => to([db.prepare('SELECT department FROM project_stages WHERE id = ?').get(ev.entity_id)?.department].filter(Boolean)),
+  'project_line.updated': () => to(['contracts', 'technical']),
+
   // ---- tasks and issues
   'task.done': (db, ev) => to([], people(db, 'SELECT created_by FROM tasks WHERE id = ?', ev.entity_id)),
-  'task.reopened': (db, ev) => {
-    const t = db.prepare('SELECT created_by, assignee_id, assignee_dept FROM tasks WHERE id = ?').get(ev.entity_id) || {};
-    return to(t.assignee_id ? [] : [t.assignee_dept].filter(Boolean), [t.created_by, t.assignee_id]);
-  },
+  'task.reopened': (db, ev) => taskPeople(db, ev),
+  'task.updated': (db, ev) => taskPeople(db, ev),
   'issue.updated': (db, ev) => {
     const i = db.prepare('SELECT assigned_dept, reported_by FROM issues WHERE id = ?').get(ev.entity_id) || {};
     return to([i.assigned_dept].filter(Boolean), [i.reported_by]);
@@ -83,6 +92,7 @@ export const ROUTING = {
 
   // ---- materials, deliveries, equipment, orders
   'material_request.approved': () => to([...SITE, 'logistics']),
+  'material_request.updated': (db, ev) => to(['warehouse'], people(db, 'SELECT requested_by FROM material_requests WHERE id = ?', ev.entity_id)),
   'material_request.fulfilled': () => to([...SITE, 'logistics']),
   'delivery.updated': () => to(['warehouse', ...SITE]),
   'schedule.changed': () => to(['warehouse']),
@@ -112,12 +122,11 @@ export const EXEMPT = {
   'POST /api/events/:id/retry': 'техническо: повтаря вече записано събитие',
 };
 
-/** The record types whose approved change request is still written by the generic change-request write (no own edit route
- *  yet — phase 2). Their `<type>.changed_by_request` is the only event of the change, so it routes like `<type>.updated`
- *  — none of them has such an entry today, so it lands in the timeline. Every other type is edited through its own route's
- *  editor (server/editors.js), whose own events notify; its `changed_by_request` only marks the history (timeline), or the
- *  same people would be told twice (issue.updated, for one, does notify). */
-export const CR_ROUTED_AS_UPDATE = new Set(['task', 'proforma', 'payment_request', 'project_stage', 'attendance', 'document', 'material_request', 'project_line']);
+/** The record types whose approved change request would be written without an editor, so that its `<type>.changed_by_request`
+ *  is the change's only event and routes like `<type>.updated`. Empty: every type is edited through its editor
+ *  (server/editors.js), whose own events notify; `changed_by_request` only marks the history (timeline), or the same people
+ *  would be told twice. */
+export const CR_ROUTED_AS_UPDATE = new Set();
 
 /** @returns {{departments: string[], users: number[]} | {feed: true} | null} null = no spec for this type */
 export function recipientsOf(db, ev) {

@@ -53,8 +53,9 @@ test('an approved edit is applied for every change-request record type', async (
 
 /** Every table whose row_version the server bumps: the change-request types, the generic catalogue CRUD, each updateRow
  *  call that names its table, and each raw `UPDATE <table> SET … row_version = row_version + 1`. An updateRow call whose
- *  table is not a string literal must be one of the two known ones (both covered above), or this list cannot be trusted. */
-const KNOWN_DYNAMIC = ['app.js: updateRow(db, table,', 'routes_change_requests.js: updateRow(db, e.table,'];
+ *  table is not a string literal must be the known one (the catalogue CRUD, covered above), or this list cannot be trusted.
+ *  The change request's generic write is gone (phase 2): every type is written by its editor, under a literal table. */
+const KNOWN_DYNAMIC = ['app.js: updateRow(db, table,'];
 function updateRowTables() {
   const dir = path.resolve('server'), out = new Set(Object.values(ENTITY_TYPES).map(e => e.table)), dynamic = [];
   for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.js'))) {

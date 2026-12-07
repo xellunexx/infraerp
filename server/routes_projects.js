@@ -2,9 +2,9 @@
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, on, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
 import { milestones, grossOf, localToday, stageStatus } from './payments.js';
-import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus } from './domain.js';
+import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
-import { h, pick, reqDate, typed, refId } from './app.js';
+import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
 import { recordLink } from './links.js';
 import { humanAudit, humanEvent } from './human.js';
@@ -502,6 +502,39 @@ export default function mountProjects(app, db) {
   });
 
   /** Lifecycle is configurable per project: complete, skip, reopen, or add an extra step. */
+  // one write path (server/editors.js): an approved change request edits a lifecycle stage's term and note through editStage
+  // (its status moves only through the stage route above); the timeline names it 'stage', as the stage route does
+  const STAGE_EDIT = ['note', 'due_date'];
+  const editStage = (user, rawId, body) => {
+    const st = db.prepare('SELECT * FROM project_stages WHERE id = ?').get(Number(rawId));
+    if (!st) throw new HttpError(404, 'Няма такъв етап');
+    const f = pick(body || {}, STAGE_EDIT);
+    if (f.due_date !== undefined) f.due_date = reqDate(f.due_date, 'Срок', { required: false });
+    if (!Object.keys(f).length) return st;
+    updateRow(db, 'project_stages', st.id, f);
+    record(db, user, { type: 'stage.updated', project_id: st.project_id, entity_type: 'stage', entity_id: st.id, action: 'update', before: pick(st, Object.keys(f)), after: f, module: 'projects' });
+    return db.prepare('SELECT * FROM project_stages WHERE id = ?').get(st.id);
+  };
+  registerEditor(db, 'project_stage', STAGE_EDIT, editStage);
+  // one write path: an approved change request edits a КС line through editProjectLine — the offer's line rules, the
+  // signed-contract rule (quantities and prices only by annex), then the draft appendix follows (linesChanged, once)
+  const LINE_EDIT = ['code', 'description', 'unit', 'qty', 'unit_price', 'unit_cost', 'tech_note'];
+  const editProjectLine = (user, rawId, body) => {
+    const l = db.prepare('SELECT * FROM project_lines WHERE id = ?').get(Number(rawId));
+    if (!l) throw new HttpError(404, 'Няма такъв ред');
+    if (l.removed) throw bad('Редът е премахнат от КС');
+    const f = typed(pick(body || {}, LINE_EDIT), [['qty', 'Количество', 'num'], ['unit_price', 'Ед. цена', 'num'], ['unit_cost', 'Себестойност', 'num']]);
+    if (f.description !== undefined) f.description = reqStr(f.description, 'Описание');
+    if (f.unit !== undefined) f.unit = reqStr(f.unit, 'Мярка');
+    if ((f.qty !== undefined || f.unit_price !== undefined) && db.prepare("SELECT 1 FROM contracts WHERE project_id = ? AND status = 'signed'").get(l.project_id))
+      throw bad('Договорът е подписан — количества и цени се менят само с анекс');
+    if (!Object.keys(f).length) return l;
+    updateRow(db, 'project_lines', l.id, f);
+    record(db, user, { type: 'project_line.updated', project_id: l.project_id, entity_type: 'project_line', entity_id: l.id, action: 'update', before: pick(l, Object.keys(f)), after: f, module: 'projects' });
+    linesChanged(db, user, l.project_id);
+    return db.prepare('SELECT * FROM project_lines WHERE id = ?').get(l.id);
+  };
+  registerEditor(db, 'project_line', LINE_EDIT, editProjectLine);
   app.post('/api/projects/:id/stages', h(req => tx(db, () => {
     need(req.user, 'projects', 'write'); needProject(db, req.user, req.params.id);
     const id = Number(req.params.id), b = req.body || {};
