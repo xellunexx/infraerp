@@ -12,6 +12,7 @@ import { lineMaterials } from './materials.js';
 import { amendmentsOf, decideExtraWork } from './amendments.js';
 import { contractCalendar } from './calendar.js';
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
+import { registerEditor } from './editors.js';
 
 export default function mountProjects(app, db) {
   // Етапи, управлявани изцяло от домейн действия върху договора — никога ръчни отметки.
@@ -118,13 +119,15 @@ export default function mountProjects(app, db) {
     if (!v) throw new HttpError(404, 'Няма такава версия');
     needProject(db, req.user, db.prepare('SELECT project_id FROM contracts WHERE id = ?').get(v.contract_id).project_id);
     return { ...v, snapshot: JSON.parse(v.snapshot), appendices: db.prepare('SELECT * FROM contract_appendices WHERE contract_id = ? AND contract_version = ? ORDER BY number').all(v.contract_id, v.version) }; }));
-  app.patch('/api/projects/:pid/contract', h(req => tx(db, () => {
-    need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
-    const pid = Number(req.params.pid), c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
+  // one write path (server/editors.js): this route and an approved change request both edit a contract through editContract
+  const CONTRACT_EDIT = ['template', 'special_terms', 'delivery_deadline', 'install_start', 'install_deadline', 'advance_pct', 'payment_terms_days',
+    'contract_kind', 'prod_delivery_days', 'install_days', 'days_unit', 'subject_kind', 'internal_prod_days', 'internal_delivery_days', 'final_payment_days',
+    'readiness_letter_required'];
+  const editContract = (user, id, body) => {
+    const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(Number(id));
     if (!c) throw new HttpError(404, 'Няма договор');
-    const f = pick(req.body || {}, ['template', 'special_terms', 'delivery_deadline', 'install_start', 'install_deadline', 'advance_pct', 'payment_terms_days',
-      'contract_kind', 'prod_delivery_days', 'install_days', 'days_unit', 'subject_kind', 'internal_prod_days', 'internal_delivery_days', 'final_payment_days',
-      'readiness_letter_required']);
+    const pid = c.project_id;
+    const f = pick(body || {}, CONTRACT_EDIT);
     // R-C1: the unit of the terms changes only on a contract nobody has signed or paid; a signed one is converted by its own step (later)
     if (f.days_unit === c.days_unit) delete f.days_unit;
     if (f.days_unit !== undefined) {
@@ -153,9 +156,16 @@ export default function mountProjects(app, db) {
     if (f.advance_pct !== undefined) { if (f.advance_pct === null) f.advance_set = 0; else f.advance_set = 1; f.advance_pct = f.advance_pct === null ? 0 : advancePct(f.advance_pct); }
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
-    updateRow(db, 'contracts', c.id, f, req.body?.row_version);
-    record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
+    updateRow(db, 'contracts', c.id, f, body?.row_version);
+    record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
     return contractView(pid);
+  };
+  registerEditor(db, 'contract', CONTRACT_EDIT, editContract);
+  app.patch('/api/projects/:pid/contract', h(req => tx(db, () => {
+    need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
+    const c = db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(Number(req.params.pid));
+    if (!c) throw new HttpError(404, 'Няма договор');
+    return editContract(req.user, c.id, req.body);
   })));
   // DESIGN §5.3: the readiness letter date typed on the contract (no file read yet: document_id NULL). A correction is a new
   // confirmed row, the latest counts and the earlier ones stay as history. The engine reads it on every view.
@@ -432,11 +442,13 @@ export default function mountProjects(app, db) {
       members: db.prepare('SELECT m.user_id, m.role, u.full_name, u.department FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ?').all(id),
       reopen_request: db.prepare("SELECT a.*, u.full_name AS requested_by_name FROM approvals a LEFT JOIN users u ON u.id = a.requested_by WHERE a.entity_type = 'project' AND a.entity_id = ? AND a.kind = 'project_reopen' AND a.status = 'pending'").get(id) || null };
   }));
-  app.patch('/api/projects/:id', h(req => tx(db, () => {
-    need(req.user, 'projects', 'write'); needProject(db, req.user, req.params.id);
-    const id = Number(req.params.id), before = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
+  // one write path (server/editors.js): this route and an approved change request both edit a project through editProject
+  const PROJECT_EDIT = ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office',
+    'courier_pallets', 'payment_urgency', 'site_questionnaire', 'customer_questionnaire', 'latitude', 'longitude', 'status'];
+  const editProject = (user, rawId, body) => {
+    const id = Number(rawId), before = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
     if (!before) throw new HttpError(404, 'Обектът не е намерен');
-    const b = req.body || {};
+    const b = body || {};
     const f = pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency']);
     for (const k of ['site_questionnaire', 'customer_questionnaire']) if (b[k]) f[k] = JSON.stringify(b[k]);
     // site location: coordinates typed by hand win; a changed address without coordinates is geocoded again on the next weather refresh
@@ -447,14 +459,14 @@ export default function mountProjects(app, db) {
     } else if (f.site_address !== undefined && f.site_address !== before.site_address && before.geo_source !== 'manual') Object.assign(f, { latitude: null, longitude: null, geo_source: null, geo_label: null });
     if (f.latitude !== undefined && (f.latitude !== before.latitude || f.longitude !== before.longitude)) db.prepare('DELETE FROM weather_forecasts WHERE project_id = ?').run(id);
     updateRow(db, 'projects', id, f, b.row_version);
-    audit(db, req.user, { project_id: id, entity_type: 'project', entity_id: id, action: 'update', before: pick(before, Object.keys(f)), after: f, module: 'projects' });
+    audit(db, user, { project_id: id, entity_type: 'project', entity_id: id, action: 'update', before: pick(before, Object.keys(f)), after: f, module: 'projects' });
     if (f.name || f.site_address) { const a = db.prepare('SELECT p.code, p.name, p.site_address, c.name AS cn FROM projects p JOIN customers c ON c.id = p.customer_id WHERE p.id = ?').get(id); reindex(db, 'project', id, a.code, a.name, `${a.cn} ${a.site_address || ''}`); }
     const SITE_FIELDS = ['site_address', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'site_questionnaire'];
     const siteChanged = SITE_FIELDS.filter(k => f[k] !== undefined && f[k] !== before[k]);
-    if (siteChanged.length) emit(db, req.user, { type: 'project.site_changed', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id,
+    if (siteChanged.length) emit(db, user, { type: 'project.site_changed', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id,
       prev: pick(before, siteChanged.filter(k => k !== 'site_questionnaire')), next: pick(f, siteChanged.filter(k => k !== 'site_questionnaire')) });
     for (const k of ['technical_id', 'brigadier_id']) if (f[k] !== undefined && f[k] !== before[k])
-      emit(db, req.user, { type: 'project.assigned', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id, prev: { [k]: before[k] }, next: { [k]: f[k] }, affected: [k === 'technical_id' ? 'technical' : 'brigadier'] });
+      emit(db, user, { type: 'project.assigned', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id, prev: { [k]: before[k] }, next: { [k]: f[k] }, affected: [k === 'technical_id' ? 'technical' : 'brigadier'] });
     // coarse status is stage-derived; the only manual writes are on_hold (pause) and resume (re-derive)
     if (b.status !== undefined) {
       if (b.status !== 'on_hold' && b.status !== 'resume') throw bad('Статусът следва етапите — възможни са само „on_hold“ (пауза) и „resume“ (възобновяване)');
@@ -463,10 +475,15 @@ export default function mountProjects(app, db) {
       else if (b.status === 'resume' && before.status === 'on_hold') next = deriveProjectStatus(db, id);
       if (next !== before.status) {
         db.prepare('UPDATE projects SET status = ?, row_version = row_version + 1 WHERE id = ?').run(next, id);
-        record(db, req.user, { type: next === 'on_hold' ? 'project.on_hold' : 'project.resumed', project_id: id, entity_type: 'project', entity_id: id, action: 'status', before: { status: before.status }, after: { status: next }, module: 'projects' });
+        record(db, user, { type: next === 'on_hold' ? 'project.on_hold' : 'project.resumed', project_id: id, entity_type: 'project', entity_id: id, action: 'status', before: { status: before.status }, after: { status: next }, module: 'projects' });
       }
     }
     return { ok: true };
+  };
+  registerEditor(db, 'project', PROJECT_EDIT, editProject);
+  app.patch('/api/projects/:id', h(req => tx(db, () => {
+    need(req.user, 'projects', 'write'); needProject(db, req.user, req.params.id);
+    return editProject(req.user, req.params.id, req.body);
   })));
   // ---- weather at the project site (several independent sources, refreshed in the background and on demand)
   app.get('/api/projects/:id/weather', h(req => { need(req.user, 'projects'); needProject(db, req.user, req.params.id);

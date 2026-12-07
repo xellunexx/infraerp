@@ -7,6 +7,7 @@ import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, on } from './core.js';
 import { progressSummary } from './calc.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
+import { registerEditor } from './editors.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const ISSUE_KINDS = ['problem', 'delay', 'material_shortage', 'damage', 'additional_work', 'other'];
@@ -119,12 +120,13 @@ export default function mountBrigade(app, db) {
       dedupe_key: `issue.reported:${id}`, next: { code, kind, severity, title: b.title, assigned_dept: assigned }, affected: [assigned] });
     return db.prepare(`${issueView} WHERE i.id = ?`).get(id);
   })));
-  app.patch('/api/issues/:id', h(req => tx(db, () => {
-    need(req.user, 'progress', 'write');
-    const i = db.prepare('SELECT * FROM issues WHERE id = ?').get(Number(req.params.id));
+  // one write path (server/editors.js): this route and an approved change request both edit an issue through editIssue
+  const ISSUE_EDIT = ['title', 'description', 'kind', 'severity', 'assigned_dept', 'resolution', 'product_id', 'project_line_id', 'status'];
+  const editIssue = (user, id, body, { guard } = {}) => {
+    const i = db.prepare('SELECT * FROM issues WHERE id = ?').get(Number(id));
     if (!i) throw new HttpError(404, 'Няма такъв проблем');
-    needField(req, i.project_id, { action: 'write' });
-    const b = req.body || {};
+    guard?.(i);
+    const b = body || {};
     const f = pick(b, ['title', 'description', 'kind', 'severity', 'assigned_dept', 'resolution', 'product_id', 'project_line_id']);
     if (f.title !== undefined) f.title = reqStr(f.title, 'Заглавие');
     if (f.kind !== undefined && !ISSUE_KINDS.includes(f.kind)) throw bad('Невалиден вид проблем');
@@ -141,14 +143,19 @@ export default function mountBrigade(app, db) {
       } else if (i.status === 'resolved') { f.resolved_at = null; f.resolution = null; }
     }
     updateRow(db, 'issues', i.id, f, b.row_version);
-    audit(db, req.user, { project_id: i.project_id, entity_type: 'issue', entity_id: i.id, action: b.status && b.status !== i.status ? 'status' : 'update',
+    audit(db, user, { project_id: i.project_id, entity_type: 'issue', entity_id: i.id, action: b.status && b.status !== i.status ? 'status' : 'update',
       before: pick(i, Object.keys(f)), after: f, module: 'brigade' });
     if (f.status !== 'resolved' && Object.keys(f).length)
-      emit(db, req.user, { type: 'issue.updated', origin: 'brigade', project_id: i.project_id, entity_type: 'issue', entity_id: i.id, prev: pick(i, Object.keys(f)), next: f });
+      emit(db, user, { type: 'issue.updated', origin: 'brigade', project_id: i.project_id, entity_type: 'issue', entity_id: i.id, prev: pick(i, Object.keys(f)), next: f });
     if (f.status === 'resolved')
-      emit(db, req.user, { type: 'issue.resolved', origin: 'brigade', project_id: i.project_id, entity_type: 'issue', entity_id: i.id,
+      emit(db, user, { type: 'issue.resolved', origin: 'brigade', project_id: i.project_id, entity_type: 'issue', entity_id: i.id,
         dedupe_key: `issue.resolved:${i.id}`, prev: { status: i.status }, next: { status: 'resolved', resolution: f.resolution }, affected: ['brigadier', 'technical'] });
     return db.prepare(`${issueView} WHERE i.id = ?`).get(i.id);
+  };
+  registerEditor(db, 'issue', ISSUE_EDIT, editIssue);
+  app.patch('/api/issues/:id', h(req => tx(db, () => {
+    need(req.user, 'progress', 'write');
+    return editIssue(req.user, req.params.id, req.body, { guard: i => needField(req, i.project_id, { action: 'write' }) });
   })));
 
   // ---- Съобщения по обекта

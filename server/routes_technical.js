@@ -7,6 +7,7 @@ import { h, pick, num, reqStr, reqDate } from './app.js';
 import { setStage } from './domain.js';
 import { setLineMaterials, lineMaterials, cleanMaterials } from './materials.js';
 import { requestExtraWork } from './amendments.js';
+import { registerEditor } from './editors.js';
 
 
 export default function mountTechnical(app, db) {
@@ -129,12 +130,13 @@ export default function mountTechnical(app, db) {
       next: { name, start_date: start, end_date: end, added: true }, affected: ['brigadier', 'logistics'] });
     return { id };
   })));
-  app.patch('/api/schedule-items/:id', h(req => tx(db, () => {
-    need(req.user, 'technical', 'write');
-    const s = db.prepare('SELECT * FROM schedule_items WHERE id = ?').get(Number(req.params.id));
+  // one write path (server/editors.js): this route and an approved change request both edit a schedule item through editScheduleItem
+  const SCHEDULE_EDIT = ['name', 'start_date', 'end_date', 'depends_on', 'crew', 'sort'];
+  const editScheduleItem = (user, id, body, { guard } = {}) => {
+    const s = db.prepare('SELECT * FROM schedule_items WHERE id = ?').get(Number(id));
     if (!s) throw new HttpError(404, 'Няма такава дейност');
-    needProject(db, req.user, s.project_id);
-    const b = req.body || {};
+    guard?.(s);
+    const b = body || {};
     const f = pick(b, ['name', 'start_date', 'end_date', 'depends_on', 'crew']);
     for (const k of ['start_date', 'end_date']) if (f[k] !== undefined && f[k] !== null) f[k] = reqDate(f[k], k === 'start_date' ? 'Начало' : 'Край');
     const start = f.start_date !== undefined ? f.start_date : s.start_date, end = f.end_date !== undefined ? f.end_date : s.end_date;
@@ -145,11 +147,16 @@ export default function mountTechnical(app, db) {
     }
     if (b.sort !== undefined) f.sort = num(b.sort, 'Ред');
     updateRow(db, 'schedule_items', s.id, f, b.row_version);
-    audit(db, req.user, { project_id: s.project_id, entity_type: 'schedule_item', entity_id: s.id, action: 'update', before: pick(s, Object.keys(f)), after: f, module: 'technical' });
-    emit(db, req.user, { type: 'schedule.changed', origin: 'technical', project_id: s.project_id, entity_type: 'schedule_item', entity_id: s.id,
+    audit(db, user, { project_id: s.project_id, entity_type: 'schedule_item', entity_id: s.id, action: 'update', before: pick(s, Object.keys(f)), after: f, module: 'technical' });
+    emit(db, user, { type: 'schedule.changed', origin: 'technical', project_id: s.project_id, entity_type: 'schedule_item', entity_id: s.id,
       prev: { name: s.name, start_date: s.start_date, end_date: s.end_date }, next: { name: f.name ?? s.name, start_date: start, end_date: end },
       affected: ['brigadier', 'logistics'] });
     return { ok: true };
+  };
+  registerEditor(db, 'schedule_item', SCHEDULE_EDIT, editScheduleItem);
+  app.patch('/api/schedule-items/:id', h(req => tx(db, () => {
+    need(req.user, 'technical', 'write');
+    return editScheduleItem(req.user, req.params.id, req.body, { guard: s => needProject(db, req.user, s.project_id) });
   })));
 
   // ---- Дневен прогрес (въвежда Техник; полевият екран на Бригадир е отделна фаза)

@@ -1,11 +1,11 @@
 // Заявки за промяна: всеки потребител може да заяви редакция или изтриване на запис;
 // само администратор решава и заявката се прилага в една транзакция с пълен одит.
-import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, updateRow, reindex, emit, HttpError, bad } from './core.js';
-import { h, pick, reqStr, reqDate } from './app.js';
+import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, updateRow, emit, HttpError, bad } from './core.js';
+import { h, reqStr, reqDate } from './app.js';
 import { tx, nextCode } from './db.js';
 import { advancePct, linesChanged } from './domain.js';
-import { settleRow } from './ledger_rules.js';
 import { stageForProforma } from './payments.js';
+import { editorOf } from './editors.js';
 
 // ---- колони с числови стойности (по име — общ механизъм, не по конкретен запис)
 const NUM_RE = /(^|_)(qty|amount|price|cost|pct|percent|days|hours|beds|pallets|sort|version|latitude|longitude|norm|min_stock|pallet_qty|terms_days|pallets|advance|vat|discount|prelim|validity|labour)/;
@@ -49,42 +49,31 @@ const COL_LABEL = { name: 'Име', code: 'Код', title: 'Заглавие', d
 const colMeta = cols => cols.map(key => ({ key, label: COL_LABEL[key] || key.replace(/_/g, ' ') }));
 
 // ---- регистър на покритите записи: таблица + бели списъци + пикър + незадължителен custom apply
+// (a type with its own edit route is applied through that route's editor — applyEdit; its cols must be fields the editor takes)
 const ENT = {
   customer: { table: 'customers', resource: 'customers', label: 'Клиент', labelOf: r => `${r.code} — ${r.name}`,
     cols: ['name', 'kind', 'vat_no', 'contact_person', 'phone', 'email', 'address', 'notes'],
-    picker: db => db.prepare('SELECT id, code, name, phone FROM customers ORDER BY id DESC LIMIT 200').all(),
-    reindex: (db, r) => reindex(db, 'customer', r.id, r.code, r.name, [r.contact_person, r.address, r.email, r.phone, r.description, r.vat_no].filter(Boolean).join(' ')) },
+    picker: db => db.prepare('SELECT id, code, name, phone FROM customers ORDER BY id DESC LIMIT 200').all() },
   product: { table: 'products', resource: 'catalog', label: 'Продукт', labelOf: r => `${r.code} — ${r.name}`,
     cols: ['name', 'kind', 'unit', 'unit_cost', 'unit_price', 'description', 'min_stock', 'pallet_qty', 'active'],
     picker: db => db.prepare('SELECT id, code, name, unit FROM products WHERE active = 1 ORDER BY id DESC LIMIT 200').all(),
-    softDelete: db => db.prepare('UPDATE products SET active = 0 WHERE id = ?'),
-    reindex: (db, r) => reindex(db, 'product', r.id, r.code, r.name, [r.description].filter(Boolean).join(' ')) },
+    softDelete: db => db.prepare('UPDATE products SET active = 0 WHERE id = ?') },
   smr: { table: 'smr_types', resource: 'catalog', label: 'СМР вид', labelOf: r => `${r.code} — ${r.name}`,
     cols: ['name', 'unit', 'labour_norm_h', 'description', 'active'],
     picker: db => db.prepare('SELECT id, code, name, unit FROM smr_types WHERE active = 1 ORDER BY id DESC LIMIT 200').all(),
-    softDelete: db => db.prepare('UPDATE smr_types SET active = 0 WHERE id = ?'),
-    reindex: (db, r) => reindex(db, 'smr', r.id, r.code, r.name, [r.description].filter(Boolean).join(' ')) },
+    softDelete: db => db.prepare('UPDATE smr_types SET active = 0 WHERE id = ?') },
   inquiry: { table: 'inquiries', resource: 'offers', label: 'Запитване', labelOf: r => `${r.code} — ${r.title}`,
     cols: ['title', 'site_address', 'description', 'status', 'received_on'],
     picker: db => db.prepare('SELECT id, code, title, status FROM inquiries ORDER BY id DESC LIMIT 200').all() },
   offer: { table: 'offers', resource: 'offers', label: 'Оферта', labelOf: r => `${r.code} — ${r.title}`,
     cols: ['title', 'site_address', 'readiness_note', 'notes', 'execution_logic', 'prelim_days', 'crew_size', 'attention_to', 'offer_date', 'validity_months', 'discount_pct'],
     versionCols: ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'attention_to', 'offer_date', 'validity_months', 'discount_pct'],
-    picker: db => db.prepare('SELECT id, code, title, status FROM offers ORDER BY id DESC LIMIT 200').all(),
-    // offering header fields go to offers; version fields go to the current offer_versions row (same split as PUT /api/offers/:id)
-    apply: (db, id, fields, user) => {
-      const head = pick(fields, ['title', 'site_address', 'readiness_note']);
-      const vf = pick(fields, ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'attention_to', 'offer_date', 'validity_months', 'discount_pct']);
-      const o = db.prepare('SELECT current_version FROM offers WHERE id = ?').get(id);
-      const v = db.prepare('SELECT * FROM offer_versions WHERE offer_id = ? AND version = ?').get(id, o.current_version);
-      if (v?.locked && Object.keys(vf).length) throw bad('Текущата версия е заключена — полетата на версията не могат да се променят');
-      if (Object.keys(head).length) updateRow(db, 'offers', id, head);
-      if (Object.keys(vf).length) db.prepare(`UPDATE offer_versions SET ${Object.keys(vf).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(vf), v.id);
-      return { head: Object.keys(head), version: Object.keys(vf) };
-    } },
+    picker: db => db.prepare('SELECT id, code, title, status FROM offers ORDER BY id DESC LIMIT 200').all() },
+  // the planned/actual dates follow the schedule and the stages, and the geo label follows the coordinates: none of them is
+  // typed on the project (PATCH /api/projects/:id), so none of them is offered here either
   project: { table: 'projects', resource: 'projects', label: 'Обект', labelOf: r => `${r.code} — ${r.name}`,
     cols: ['name', 'site_address', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets',
-      'payment_urgency', 'planned_start', 'planned_end', 'actual_start', 'actual_end', 'latitude', 'longitude', 'geo_label'],
+      'payment_urgency', 'latitude', 'longitude'],
     picker: db => db.prepare('SELECT id, code, name, status FROM projects WHERE archived = 0 ORDER BY id DESC LIMIT 200').all(),
     // обектът не може да изчезне физически (десетки свързани записи) — одобрено „изтриване“ = архивиране, както /api/projects/:id/archive
     softDelete: db => db.prepare(`UPDATE projects SET archived = 1, status = 'closed', row_version = row_version + 1 WHERE id = ?`) },
@@ -99,8 +88,9 @@ const ENT = {
     // договорът носи версии/приложения/плащания още от чернова — заявка за изтриване винаги ще се провали на FK;
     // отказваме я при подаване и сочим истинските пътища (анекс за промени, архив за обекта)
     noDelete: 'Договорът е юридически документ и не се изтрива. Промените се правят с анекс; обектът се затваря чрез архивиране.' },
+  // the direction of a transaction is fixed when it is recorded (PATCH /api/transactions/:id does not take it)
   transaction: { table: 'transactions', resource: 'finance', label: 'Транзакция', labelOf: r => `${r.code} — ${r.amount}`,
-    cols: ['direction', 'category', 'amount', 'status', 'tx_date', 'due_on', 'counterparty', 'document_ref', 'note'],
+    cols: ['category', 'amount', 'status', 'tx_date', 'due_on', 'counterparty', 'document_ref', 'note'],
     picker: db => db.prepare('SELECT id, code, direction, amount, status FROM transactions ORDER BY id DESC LIMIT 200').all() },
   proforma: { table: 'proformas', resource: 'finance', label: 'Проформа', labelOf: r => `${r.code} — ${r.amount}`,
     cols: ['kind', 'amount', 'vat_pct', 'issued_on', 'due_on', 'status', 'note'],
@@ -182,19 +172,28 @@ const entityLabel = (db, type, id) => { const r = entRow(db, type, id); return r
 
 function applyEdit(db, type, id, payload, user) {
   const e = ENT[type];
-  const fields = {};
-  for (const [k, v] of Object.entries(payload)) {
-    if (!e.cols.includes(k)) throw bad(`Полето „${k}“ не може да се променя за ${e.label}`);
-    fields[k] = coerce(k, v);
-  }
-  if (!Object.keys(fields).length) throw bad('Няма предложени промени');
+  for (const k of Object.keys(payload)) if (!e.cols.includes(k)) throw bad(`Полето „${k}“ не може да се променя за ${e.label}`);
+  if (!Object.keys(payload).length) throw bad('Няма предложени промени');
   const before = entRow(db, type, id);
   if (!before) throw new HttpError(404, 'Записът не е намерен');
-  if (type === 'contract' && fields.advance_pct !== undefined) fields.advance_set = 1;
+  // the request form sends yes/no as true/false and numbers as typed: read them as the kind the column holds first
+  // (node:sqlite binds no true/false; a number field takes no text) — coerce decodes the form, it decides nothing
+  const fields = {};
+  for (const [k, v] of Object.entries(payload)) fields[k] = coerce(k, v);
+  // one write path: a type with its own edit route is edited through that route's editor (server/editors.js) — the same
+  // refusals, the same write, the same events and side effects. The `changed_by_request` entry below only marks in the
+  // history that the change came by request; it notifies nobody for these types (routing.js CR_ROUTED_AS_UPDATE),
+  // because the editor's own events already did.
+  const editor = editorOf(db, type);
+  if (editor) {
+    editor.fn(user, id, fields);
+    emit(db, user, { type: `${type}.changed_by_request`, origin: 'change_requests', project_id: projectOf(type, before),
+      entity_type: type, entity_id: id, prev: Object.fromEntries(Object.keys(fields).map(k => [k, before[k]])), next: fields });
+    return { before, after: entRow(db, type, id), result: { fields: Object.keys(fields) } };
+  }
+  // the types without an own edit route yet (phase 2: routing.js CR_ROUTED_AS_UPDATE) keep the generic write
   const result = e.apply ? e.apply(db, id, fields, user) : updateRow(db, e.table, id, fields);
   const after = entRow(db, type, id);
-  if (type === 'transaction') settleRow(db, id, { before, separate: true });
-  e.reindex?.(db, after);
   emit(db, user, { type: `${type}.changed_by_request`, origin: 'change_requests', project_id: after?.project_id ?? (type === 'project' ? id : null),
     entity_type: type, entity_id: id, prev: Object.fromEntries(Object.keys(fields).map(k => [k, before[k]])), next: fields });
   return { before, after, result };

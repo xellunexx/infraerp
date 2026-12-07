@@ -7,6 +7,7 @@ import { tx, nextCode } from './db.js';
 import { bootstrap, HttpError, bad, hashPassword, verifyPassword, createSession, userFromToken, need, needAdmin, audit, record, updateRow, reindex, ROLES, RESOURCES } from './core.js';
 import './domain.js';
 import { calendarDay } from './calc.js';
+import { registerEditor } from './editors.js';
 
 export const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k] === '' ? null : o[k]]));
 export const reqStr = (v, label) => { if (typeof v !== 'string' || !v.trim()) throw bad(`Полето „${label}“ е задължително`); return v.trim(); };
@@ -176,21 +177,26 @@ export function createApp(db, routeModules = []) {
       record(db, req.user, { type: `${kind}.created`, entity_type: kind, entity_id: id, action: 'create', after: f, module: resource });
       return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
     })));
-    app.patch(`/api/${route}/:id`, h(req => tx(db, () => {
-      need(req.user, resource, 'write');
-      const id = Number(req.params.id), before = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
+    // one write path (server/editors.js): this route and an approved change request both edit the record through edit()
+    const edit = (user, rawId, body) => {
+      const id = Number(rawId), before = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       if (!before) throw new HttpError(404, 'Записът не е намерен');
-      const f = pick(req.body || {}, cols.filter(c => c !== 'code'));
+      const f = pick(body || {}, cols.filter(c => c !== 'code'));
       // Тъмния 3 т.12: the code is a label — every link is by id, so a new code shows everywhere; documents keep their own copy
-      if (codeEditable && req.body?.code !== undefined && String(req.body.code).trim() !== before.code) {
-        f.code = reqStr(String(req.body.code), 'Код');
+      if (codeEditable && body?.code !== undefined && String(body.code).trim() !== before.code) {
+        f.code = reqStr(String(body.code), 'Код');
         if (db.prepare(`SELECT 1 FROM ${table} WHERE code = ? AND id != ?`).get(f.code, id)) throw bad(`Код ${f.code} вече съществува`);
       }
-      updateRow(db, table, id, f, req.body?.row_version);
+      updateRow(db, table, id, f, body?.row_version);
       const after = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       reindex(db, kind, id, after.code, after.name, text(after));
-      record(db, req.user, { type: `${kind}.updated`, entity_type: kind, entity_id: id, action: 'update', before, after, module: resource });
+      record(db, user, { type: `${kind}.updated`, entity_type: kind, entity_id: id, action: 'update', before, after, module: resource });
       return after;
+    };
+    registerEditor(db, kind, codeEditable ? cols : cols.filter(c => c !== 'code'), edit);
+    app.patch(`/api/${route}/:id`, h(req => tx(db, () => {
+      need(req.user, resource, 'write');
+      return edit(req.user, req.params.id, req.body);
     })));
   }
   crud('customers', 'customers', 'customers', 'customer', ['name', 'kind', 'vat_no', 'contact_person', 'phone', 'email', 'address', 'notes'], [['name', 'Име']], 'CUS');

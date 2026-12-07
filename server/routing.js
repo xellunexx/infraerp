@@ -112,10 +112,17 @@ export const EXEMPT = {
   'POST /api/events/:id/retry': 'техническо: повтаря вече записано събитие',
 };
 
+/** The record types whose approved change request is still written by the generic change-request write (no own edit route
+ *  yet — phase 2). Their `<type>.changed_by_request` is the only event of the change, so it routes like `<type>.updated`
+ *  — none of them has such an entry today, so it lands in the timeline. Every other type is edited through its own route's
+ *  editor (server/editors.js), whose own events notify; its `changed_by_request` only marks the history (timeline), or the
+ *  same people would be told twice (issue.updated, for one, does notify). */
+export const CR_ROUTED_AS_UPDATE = new Set(['task', 'proforma', 'payment_request', 'project_stage', 'attendance', 'document', 'material_request', 'project_line']);
+
 /** @returns {{departments: string[], users: number[]} | {feed: true} | null} null = no spec for this type */
 export function recipientsOf(db, ev) {
-  // a change approved through a change request reaches the same people as an edit of that kind of record (timeline only if none)
-  const spec = ROUTING[ev.type] ?? (ev.type?.endsWith('.changed_by_request') ? ROUTING[ev.type.replace('.changed_by_request', '.updated')] ?? FEED : undefined);
+  const crType = ev.type?.endsWith('.changed_by_request') ? ev.type.slice(0, -'.changed_by_request'.length) : null;
+  const spec = ROUTING[ev.type] ?? (crType != null ? (CR_ROUTED_AS_UPDATE.has(crType) ? ROUTING[`${crType}.updated`] : undefined) ?? FEED : undefined);
   if (!spec) return null;
   if (spec === FEED) return FEED;
   const r = spec(db, ev) || {};

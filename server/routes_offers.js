@@ -5,6 +5,7 @@ import { offerTotals, confirmOffer } from './domain.js';
 import { h, pick, reqStr, num, reqDate } from './app.js';
 import { priceLine } from './pricing.js';
 import { cleanMaterials, parseMaterials } from './materials.js';
+import { registerEditor } from './editors.js';
 
 const BREAKDOWN = ['material_cost', 'delivery_cost', 'labour_days', 'day_rate', 'install_cost'];
 const optNum = (v, label) => v === undefined || v === null || v === '' ? null : num(v, label);
@@ -50,15 +51,21 @@ export default function mountOffers(app, db) {
     record(db, req.user, { type: 'inquiry.created', entity_type: 'inquiry', entity_id: id, action: 'create', after: b, module: 'offers' });
     return { id, code };
   })));
+  // one write path (server/editors.js): this route and an approved change request both edit an inquiry through editInquiry
+  const INQUIRY_EDIT = ['title', 'site_address', 'description', 'status', 'received_on'];
+  const editInquiry = (user, rawId, body) => {
+    const id = Number(rawId), before = db.prepare('SELECT * FROM inquiries WHERE id = ?').get(id);
+    if (!before) throw new HttpError(404, 'Запитването не е намерено');
+    const f = pick(body || {}, INQUIRY_EDIT);
+    if (f.received_on !== undefined) f.received_on = reqDate(f.received_on, 'Получено на', { required: false });
+    updateRow(db, 'inquiries', id, f, body?.row_version);
+    record(db, user, { type: 'inquiry.updated', entity_type: 'inquiry', entity_id: id, action: 'update', before, after: f, module: 'offers' });
+    return { ok: true };
+  };
+  registerEditor(db, 'inquiry', INQUIRY_EDIT, editInquiry);
   app.patch('/api/inquiries/:id', h(req => tx(db, () => {
     need(req.user, 'offers', 'write');
-    const id = Number(req.params.id), before = db.prepare('SELECT * FROM inquiries WHERE id = ?').get(id);
-    if (!before) throw new HttpError(404, 'Запитването не е намерено');
-    const f = pick(req.body || {}, ['title', 'site_address', 'description', 'status', 'received_on']);
-    if (f.received_on !== undefined) f.received_on = reqDate(f.received_on, 'Получено на', { required: false });
-    updateRow(db, 'inquiries', id, f, req.body?.row_version);
-    record(db, req.user, { type: 'inquiry.updated', entity_type: 'inquiry', entity_id: id, action: 'update', before, after: f, module: 'offers' });
-    return { ok: true };
+    return editInquiry(req.user, req.params.id, req.body);
   })));
 
   const offerView = id => {
@@ -110,9 +117,11 @@ export default function mountOffers(app, db) {
   })));
 
   /** Save header + current version. Sent/confirmed versions are locked: create a revision instead. */
-  app.put('/api/offers/:id', h(req => tx(db, () => {
-    need(req.user, 'offers', 'write');
-    const id = Number(req.params.id), b = req.body || {};
+  // one write path (server/editors.js): this route and an approved change request both edit an offer through editOffer
+  const OFFER_EDIT = ['title', 'site_address', 'readiness_note', 'questionnaire', 'notes', 'execution_logic', 'prelim_days', 'crew_size', 'discount_pct',
+    'attention_to', 'offer_date', 'validity_months', 'labour_calc', 'lines', 'sections'];
+  const editOffer = (user, rawId, body) => {
+    const id = Number(rawId), b = body || {};
     const o = db.prepare('SELECT * FROM offers WHERE id = ?').get(id);
     if (!o) throw new HttpError(404, 'Офертата не е намерена');
     const v = db.prepare('SELECT * FROM offer_versions WHERE offer_id = ? AND version = ?').get(id, o.current_version);
@@ -157,11 +166,16 @@ export default function mountOffers(app, db) {
           l.tech_note || null, l.planned_days ? Math.round(num(l.planned_days, 'Дни')) : null, row.material_cost, row.delivery_cost, row.labour_days, row.day_rate, row.install_cost,
           row.overhead_pct, row.profit_pct, row.tax_pct, row.manual_price, l.image_document_id || null, JSON.stringify(cleanMaterials(db, l.materials, `Ред ${i + 1}: `)));
       });
-      record(db, req.user, { type: 'offer.updated', entity_type: 'offer', entity_id: id, action: 'save_lines', before: { lines: before }, after: { version: v.version, lines: b.lines.length }, module: 'offers' });
+      record(db, user, { type: 'offer.updated', entity_type: 'offer', entity_id: id, action: 'save_lines', before: { lines: before }, after: { version: v.version, lines: b.lines.length }, module: 'offers' });
     }
     const t = db.prepare('SELECT title, site_address FROM offers WHERE id = ?').get(id);
     reindex(db, 'offer', id, o.code, t.title, t.site_address || '');
     return offerView(id);
+  };
+  registerEditor(db, 'offer', OFFER_EDIT, editOffer);
+  app.put('/api/offers/:id', h(req => tx(db, () => {
+    need(req.user, 'offers', 'write');
+    return editOffer(req.user, req.params.id, req.body);
   })));
 
   /** Material requirement and cost of an offer version, from the recipes of its СМР lines. */

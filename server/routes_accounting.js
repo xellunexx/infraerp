@@ -9,6 +9,7 @@ import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2 } from './calc.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
+import { registerEditor } from './editors.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const PROFORMA_KINDS = ['advance', 'interim', 'final', 'other'];
@@ -267,12 +268,15 @@ export default function mountAccounting(app, db) {
       dedupe_key: `transaction.recorded:${id}`, next: { code: f.code, direction, amount, category }, affected: ['accounting'] });
     return withOpen(db.prepare(`${txView} WHERE t.id = ?`).get(id));
   })));
-  app.patch('/api/transactions/:id', h(req => tx(db, () => {
-    need(req.user, 'finance', 'write');
-    const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(Number(req.params.id));
+  // one write path (server/editors.js): this route and an approved change request both edit a transaction through editTransaction
+  const TX_EDIT = ['category', 'amount', 'tx_date', 'due_on', 'counterparty', 'document_ref', 'proforma_id', 'status', 'note',
+    'tx_kind', 'method', 'company', 'pko_no', 'rko_no', 'has_vat', 'vat_amount', 'labour_worker', 'labour_days', 'labour_rate',
+    'person_id', 'cost_center_id', 'asset_id', 'document_id', 'separate'];
+  const editTransaction = (user, id, body, { guard } = {}) => {
+    const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(Number(id));
     if (!t) throw new HttpError(404, 'Няма такава транзакция');
-    needProjectGuard(req.user, t.project_id);
-    const b = req.body || {};
+    guard?.(t);
+    const b = body || {};
     if (t.status === 'reported') throw bad('Докладвано плащане се решава само с потвърждение или отхвърляне');
     const f = pick(b, ['category', 'amount', 'tx_date', 'due_on', 'counterparty', 'document_ref', 'proforma_id', 'status', 'note']);
     if (f.category !== undefined) f.category = reqStr(f.category, 'Категория');
@@ -285,12 +289,17 @@ export default function mountAccounting(app, db) {
       if (t.project_id != null && pf.project_id !== t.project_id) throw bad('Проформата е за друг обект');
       f.proforma_id = pf.id;
     }
-    Object.assign(f, txFields(req, b, t.project_id, t.direction));
+    Object.assign(f, txFields(null, b, t.project_id, t.direction));
     if (f.document_id === t.id) throw bad('Плащането не може да сочи към самия документ');
     updateRow(db, 'transactions', t.id, f, b.row_version);
     settleRow(db, t.id, { before: t, separate: b.separate === true });
-    record(db, req.user, { type: 'transaction.corrected', project_id: t.project_id, entity_type: 'transaction', entity_id: t.id, action: 'update', before: pick(t, Object.keys(f)), after: f, next: { ...f, supplier_order_id: t.supplier_order_id ?? null }, module: 'accounting' });
+    record(db, user, { type: 'transaction.corrected', project_id: t.project_id, entity_type: 'transaction', entity_id: t.id, action: 'update', before: pick(t, Object.keys(f)), after: f, next: { ...f, supplier_order_id: t.supplier_order_id ?? null }, module: 'accounting' });
     return withOpen(db.prepare(`${txView} WHERE t.id = ?`).get(t.id));
+  };
+  registerEditor(db, 'transaction', TX_EDIT, editTransaction);
+  app.patch('/api/transactions/:id', h(req => tx(db, () => {
+    need(req.user, 'finance', 'write');
+    return editTransaction(req.user, req.params.id, req.body, { guard: t => needProjectGuard(req.user, t.project_id) });
   })));
 
   // ---- Заявки за плащане -> одобрение от Управител (парите се въвеждат ръчно като транзакция)
@@ -366,15 +375,21 @@ export default function mountAccounting(app, db) {
       dedupe_key: `accommodation.recorded:${id}`, next: { place: f.place }, affected: ['accounting'] });
     return db.prepare(`${accoView} WHERE a.id = ?`).get(id);
   })));
+  // one write path (server/editors.js): this route and an approved change request both edit an accommodation through editAccommodation
+  const ACCO_EDIT = ['place', 'address', 'payment_method', 'parking', 'workers', 'note', 'date_from', 'date_to', 'beds', 'cost_per_night'];
+  const editAccommodation = (user, id, body, { guard } = {}) => {
+    const a = db.prepare('SELECT * FROM accommodations WHERE id = ?').get(Number(id));
+    if (!a) throw new HttpError(404, 'Няма такъв запис');
+    guard?.(a);
+    const f = accoFields(body || {});
+    updateRow(db, 'accommodations', a.id, f, body?.row_version);
+    record(db, user, { type: 'accommodation.updated', project_id: a.project_id, entity_type: 'accommodation', entity_id: a.id, action: 'update', before: pick(a, Object.keys(f)), after: f, module: 'accounting' });
+    return db.prepare(`${accoView} WHERE a.id = ?`).get(a.id);
+  };
+  registerEditor(db, 'accommodation', ACCO_EDIT, editAccommodation);
   app.patch('/api/accommodations/:id', h(req => tx(db, () => {
     need(req.user, 'finance', 'write');
-    const a = db.prepare('SELECT * FROM accommodations WHERE id = ?').get(Number(req.params.id));
-    if (!a) throw new HttpError(404, 'Няма такъв запис');
-    needProjectGuard(req.user, a.project_id);
-    const f = accoFields(req.body || {});
-    updateRow(db, 'accommodations', a.id, f, req.body?.row_version);
-    record(db, req.user, { type: 'accommodation.updated', project_id: a.project_id, entity_type: 'accommodation', entity_id: a.id, action: 'update', before: pick(a, Object.keys(f)), after: f, module: 'accounting' });
-    return db.prepare(`${accoView} WHERE a.id = ?`).get(a.id);
+    return editAccommodation(req.user, req.params.id, req.body, { guard: a => needProjectGuard(req.user, a.project_id) });
   })));
 
   // ---- Подотчетни лица (§14.2): the card is a view over the ledger, never a copy

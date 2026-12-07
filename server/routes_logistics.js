@@ -4,6 +4,7 @@ import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record,
 import { withLinks } from './links.js';
 import { fulfilRequest } from './routes_warehouse.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
+import { registerEditor } from './editors.js';
 
 const DELIVERY_KINDS = ['to_site', 'return', 'other'];
 const DELIVERY_STATUSES = ['planned', 'in_transit', 'delivered', 'cancelled'];
@@ -134,12 +135,13 @@ export default function mountLogistics(app, db) {
       dedupe_key: `delivery.created:${id}`, next: { code: f.code }, affected: ['warehouse', 'technical', 'brigadier', 'logistics'] });
     return { ...db.prepare(`${delivView} WHERE d.id = ?`).get(id), items: deliveryItems(id) };
   })));
-  app.patch('/api/deliveries/:id', h(req => tx(db, () => {
-    need(req.user, 'logistics', 'write');
-    const d = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(Number(req.params.id));
+  // one write path (server/editors.js): this route and an approved change request both edit a delivery through editDelivery
+  const DELIVERY_EDIT = ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id', 'status', 'items'];
+  const editDelivery = (user, id, body, { guard } = {}) => {
+    const d = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(Number(id));
     if (!d) throw new HttpError(404, 'Няма такава доставка');
-    needLog(req, d.project_id, 'write');
-    const b = req.body || {};
+    guard?.(d);
+    const b = body || {};
     const f = pick(b, ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id']);
     if (f.kind !== undefined && !DELIVERY_KINDS.includes(f.kind)) throw bad('Невалиден вид доставка');
     if (f.planned_date !== undefined) f.planned_date = reqDate(f.planned_date, 'Планирана дата', { required: false });
@@ -158,24 +160,29 @@ export default function mountLogistics(app, db) {
       insertItems(d.id, b.items);
     }
     updateRow(db, 'deliveries', d.id, f, b.row_version);
-    audit(db, req.user, { project_id: d.project_id, entity_type: 'delivery', entity_id: d.id, action: f.status ? 'status' : 'update',
+    audit(db, user, { project_id: d.project_id, entity_type: 'delivery', entity_id: d.id, action: f.status ? 'status' : 'update',
       before: pick(d, Object.keys(f).filter(k => k !== 'status')), after: f, module: 'logistics' });
     // the delivery is the physical move: an approved request linked to it is issued to the site now (one fact, not two)
     if (f.status === 'delivered' && d.request_id) {
       const m = db.prepare('SELECT status FROM material_requests WHERE id = ?').get(d.request_id);
-      if (m?.status === 'approved') fulfilRequest(db, req.user, d.request_id);
+      if (m?.status === 'approved') fulfilRequest(db, user, d.request_id);
     }
     const moved = Object.keys(f).filter(k => k !== 'status').length || b.items !== undefined || f.status === 'in_transit';
     if (moved && !['delivered', 'cancelled'].includes(f.status))
-      emit(db, req.user, { type: 'delivery.updated', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
+      emit(db, user, { type: 'delivery.updated', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
         prev: pick(d, Object.keys(f)), next: { ...f, ...(b.items !== undefined ? { items: b.items } : {}) } });
     if (f.status === 'delivered')
-      emit(db, req.user, { type: 'delivery.delivered', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
+      emit(db, user, { type: 'delivery.delivered', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
         dedupe_key: `delivery.delivered:${d.id}`, prev: { status: d.status }, next: { status: 'delivered' }, affected: ['brigadier', 'technical', 'logistics'] });
     if (f.status === 'cancelled')
-      emit(db, req.user, { type: 'delivery.cancelled', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
+      emit(db, user, { type: 'delivery.cancelled', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
         dedupe_key: `delivery.cancelled:${d.id}`, prev: { status: d.status }, next: { status: 'cancelled' }, affected: ['warehouse', 'logistics'] });
     return { ...db.prepare(`${delivView} WHERE d.id = ?`).get(d.id), items: deliveryItems(d.id) };
+  };
+  registerEditor(db, 'delivery', DELIVERY_EDIT, editDelivery);
+  app.patch('/api/deliveries/:id', h(req => tx(db, () => {
+    need(req.user, 'logistics', 'write');
+    return editDelivery(req.user, req.params.id, req.body, { guard: d => needLog(req, d.project_id, 'write') });
   })));
 
   // ---- Техника (активи)
@@ -192,18 +199,23 @@ export default function mountLogistics(app, db) {
     record(db, req.user, { type: 'asset.created', entity_type: 'asset', entity_id: id, action: 'create', after: { code: f.code, name: f.name, kind: f.kind }, module: 'logistics' });
     return db.prepare(`${assetView} WHERE s.id = ?`).get(id);
   })));
-  app.patch('/api/assets/:id', h(req => tx(db, () => {
-    need(req.user, 'logistics', 'write');
-    const a = db.prepare('SELECT * FROM assets WHERE id = ?').get(Number(req.params.id));
+  const ASSET_EDIT = ['name', 'kind', 'plate', 'status', 'location', 'notes'];
+  const editAsset = (user, id, body) => {
+    const a = db.prepare('SELECT * FROM assets WHERE id = ?').get(Number(id));
     if (!a) throw new HttpError(404, 'Няма такава техника');
-    const b = req.body || {};
+    const b = body || {};
     const f = pick(b, ['name', 'kind', 'plate', 'status', 'location', 'notes']);
     if (f.name !== undefined) f.name = reqStr(f.name, 'Име');
     if (f.kind !== undefined) f.kind = reqStr(f.kind, 'Вид');
     if (f.status !== undefined && !ASSET_STATUSES.includes(f.status)) throw bad('Невалиден статус');
     updateRow(db, 'assets', a.id, f, b.row_version);
-    record(db, req.user, { type: 'asset.updated', entity_type: 'asset', entity_id: a.id, action: 'update', before: pick(a, Object.keys(f)), after: f, module: 'logistics' });
+    record(db, user, { type: 'asset.updated', entity_type: 'asset', entity_id: a.id, action: 'update', before: pick(a, Object.keys(f)), after: f, module: 'logistics' });
     return db.prepare(`${assetView} WHERE s.id = ?`).get(a.id);
+  };
+  registerEditor(db, 'asset', ASSET_EDIT, editAsset);
+  app.patch('/api/assets/:id', h(req => tx(db, () => {
+    need(req.user, 'logistics', 'write');
+    return editAsset(req.user, req.params.id, req.body);
   })));
 
   // ---- Разпределение на техниката по обекти
@@ -236,12 +248,12 @@ export default function mountLogistics(app, db) {
       dedupe_key: `asset.allocated:${id}`, next: { asset_id: aid, date_from: df, date_to: dt }, affected: ['technical', 'logistics'] });
     return db.prepare(`${allocView} WHERE a.id = ?`).get(id);
   })));
-  app.patch('/api/asset-allocations/:id', h(req => tx(db, () => {
-    need(req.user, 'logistics', 'write');
-    const a = db.prepare('SELECT * FROM asset_allocations WHERE id = ?').get(Number(req.params.id));
+  const ALLOC_EDIT = ['date_from', 'date_to', 'status', 'note'];
+  const editAllocation = (user, id, body, { guard } = {}) => {
+    const a = db.prepare('SELECT * FROM asset_allocations WHERE id = ?').get(Number(id));
     if (!a) throw new HttpError(404, 'Няма такова разпределение');
-    needLog(req, a.project_id, 'write');
-    const b = req.body || {};
+    guard?.(a);
+    const b = body || {};
     const f = pick(b, ['date_from', 'date_to', 'status', 'note']);
     if (f.date_from !== undefined) f.date_from = reqDate(f.date_from, 'От дата');
     if (f.date_to !== undefined) f.date_to = reqDate(f.date_to, 'До дата');
@@ -252,8 +264,13 @@ export default function mountLogistics(app, db) {
     if (['planned', 'active'].includes(ns) && (f.date_from !== undefined || f.date_to !== undefined || f.status !== undefined) && overlap(a.asset_id, ndf, ndt, a.id))
       throw bad('Техниката вече е разпределена за този период');
     updateRow(db, 'asset_allocations', a.id, f, b.row_version);
-    record(db, req.user, { type: 'asset_allocation.updated', project_id: a.project_id, entity_type: 'asset_allocation', entity_id: a.id, action: 'update', before: pick(a, Object.keys(f)), after: f, module: 'logistics' });
+    record(db, user, { type: 'asset_allocation.updated', project_id: a.project_id, entity_type: 'asset_allocation', entity_id: a.id, action: 'update', before: pick(a, Object.keys(f)), after: f, module: 'logistics' });
     return db.prepare(`${allocView} WHERE a.id = ?`).get(a.id);
+  };
+  registerEditor(db, 'asset_allocation', ALLOC_EDIT, editAllocation);
+  app.patch('/api/asset-allocations/:id', h(req => tx(db, () => {
+    need(req.user, 'logistics', 'write');
+    return editAllocation(req.user, req.params.id, req.body, { guard: a => needLog(req, a.project_id, 'write') });
   })));
 }
 
