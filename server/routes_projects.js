@@ -373,9 +373,10 @@ export default function mountProjects(app, db) {
         VALUES (?,?,?,?,?,?,?,?,?)`).run(nextCode(db, 'APR'), id, 'project_reopen', 'project', id,
           `Връщане на обект ${p.code} към етап „${stage_code}“`, 'pending', req.user.id, reason).lastInsertRowid);
     }
+    // the approval row is reused for every cycle (one per project and kind): the key is this request's own audit row
+    const step = audit(db, req.user, { project_id: id, entity_type: 'project', entity_id: id, action: 'reopen_request', after: { stage_code, reason }, module: 'projects' });
     const ev = emit(db, req.user, { type: 'project.reopen_requested', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id,
-      dedupe_key: `project.reopen_requested:${id}:${aid}`, next: { stage_code, reason }, approval_status: 'pending', affected: ['management'] });
-    audit(db, req.user, { project_id: id, entity_type: 'project', entity_id: id, action: 'reopen_request', after: { stage_code, reason }, module: 'projects' });
+      dedupe_key: `project.reopen_requested:${id}:${step}`, next: { stage_code, reason }, approval_status: 'pending', affected: ['management'] });
     return { ok: true, approval_id: aid, event_id: ev };
   })));
   app.post('/api/projects/:id/reopen-decide', h(req => tx(db, () => {
@@ -389,10 +390,11 @@ export default function mountProjects(app, db) {
     if (!['approve', 'reject'].includes(action)) throw bad('Непозната операция');
     db.prepare("UPDATE approvals SET status = ?, decided_by = ?, decision_note = ?, decided_at = datetime('now') WHERE id = ?")
       .run(action === 'approve' ? 'approved' : 'rejected', req.user.id, b.note || null, a.id);
-    audit(db, req.user, { project_id: id, entity_type: 'project', entity_id: id, action: `reopen_${action}`, after: { note: b.note || null }, module: 'projects' });
+    resolveApproval(db, 'project', id, action === 'approve' ? 'approved' : 'rejected'); // the request leaves the manager's queue, as contracts and payment requests do
+    const step = audit(db, req.user, { project_id: id, entity_type: 'project', entity_id: id, action: `reopen_${action}`, after: { note: b.note || null }, module: 'projects' });
     if (action === 'reject') {
       emit(db, req.user, { type: 'project.reopen_decided', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id,
-        dedupe_key: `project.reopen_decided:${id}:${a.id}`, next: { status: 'rejected', note: b.note || null }, affected: ['management'] });
+        dedupe_key: `project.reopen_decided:${id}:${step}`, next: { status: 'rejected', note: b.note || null }, affected: ['management'] });
       return { ok: true, status: 'rejected' };
     }
     const stage_code = (a.title.match(/„(\w+)“/) || [])[1] || 'execution';
@@ -404,7 +406,7 @@ export default function mountProjects(app, db) {
     db.prepare("UPDATE projects SET archived = 0, row_version = row_version + 1 WHERE id = ?").run(id);
     syncProjectStatus(db, id);
     emit(db, req.user, { type: 'project.reopened', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id,
-      dedupe_key: `project.reopened:${id}:${a.id}`, prev: { status: p.status }, next: { stage_code, decided_by: req.user.id },
+      dedupe_key: `project.reopened:${id}:${step}`, prev: { status: p.status }, next: { stage_code, decided_by: req.user.id },
       affected: ['technical', 'brigadier', 'accounting', 'logistics', 'warehouse', 'management'] });
     return { ok: true, status: 'reopened', stage_code };
   })));

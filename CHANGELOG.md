@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-12-07 — Every real event is written once: repeat cycles get their own key, ids never come back after a delete
+- **Cause:** `emit` (core.js) writes an event with `ON CONFLICT(dedupe_key) DO NOTHING` and drops a duplicate silently. Some keys were too coarse, so a real second occurrence counted as a duplicate. Measured on the old code:
+  - **Re-resolving an issue:** an issue resolved, reopened and resolved again wrote one `issue.resolved` (expected 2). The key was `issue.resolved:<id>`, so the second resolve notified nobody.
+  - **Reopening a project:** four reopen requests wrote one `project.reopen_requested` (expected 4). The keys of the request, the rejection and the reopening used the approval row's id, and that row is reused for every cycle (one per project and kind).
+  - **A record created after a delete:** the tables had no AUTOINCREMENT, so SQLite gave the deleted newest row's id to the next new record. The new issue got id 1 again, and with it the deleted record's history and keys (its `issue.reported` collides once a key names it).
+- **Fix:**
+  - `issue.resolved` key: `issue.resolved:<id>:<row_version before the resolve>`. Every resolve goes through `updateRow`, which bumps the version.
+  - `project.reopen_requested`, `project.reopen_decided` and `project.reopened` keys: the id of the step's own audit row. `audit()` now returns its id, and the reopen request writes its audit row before the event. `row_version` cannot be used here: neither the request nor the rejection bumps the project row.
+  - `payment_request.decided` key: `payment_request.decided:<id>:<row_version>`, so a request decided again after it went back for approval (the next commit) is announced.
+  - `emit` writes `[emit] <type>: dedupe_key … already used — event not written` to the log when it drops an event. The full suite shows 2 such lines, both intended replays in tests (a repeated payment submit and a repeated offer confirm).
+  - **AUTOINCREMENT** on the 19 tables whose records can be deleted (by a change request, the annex rejection or the stage-delete route): customers, products, smr_types, inquiries, offers, projects, transactions, proformas, payment_requests, accommodations, deliveries, assets, asset_allocations, tasks, issues, schedule_items, attendance, material_requests, contract_payments.
+  - Existing databases are rebuilt once on start by `rebuildFromSchema` (db.js). It generalises the earlier `rebuildForNewUnique`: it rebuilds when the uniqueness rule or AUTOINCREMENT differs from SCHEMA. Every row and id is kept, only the columns both tables have are copied, and it runs in one transaction. The SCHEMA runs again afterwards, so indexes come back.
+  - When AUTOINCREMENT is added, the id counter starts above every id the history (audit_log, events) already names for that record type. A record deleted before this change would otherwise still give its id and its history to the next new record.
+  - If a table's rows do not fit the definition, it is left as it is with one `[db]` line in the log, and the server still starts.
+- **Found on the way, fixed because this change made it worse:** deciding a project reopen never took the request out of the manager's queue: its event stayed `approval_status = 'pending'`. With one event per cycle, every cycle would have left one more stale entry. `reopen-decide` now calls `resolveApproval`, as contracts and payment requests already do.
+- **Guards** (`test/event_keys.test.mjs`, 6 tests):
+  - Two resolves give 2 events, and the second is processed.
+  - 4 reopen requests, 2 rejections and 2 reopenings each give their own event, and none stays pending in the queue.
+  - A delete followed by a new record gives a new id, its own `issue.reported` and its own history.
+  - A dropped duplicate is logged once; an event without a key never collides.
+  - Migration of an old-shape database with all 19 tables: rows, ids and a column that only production has are kept; the counter starts above the history's id 9; a second start changes nothing; no foreign-key violations.
+  - A table whose rows do not fit is left as it is and logged, and the other tables are still rebuilt.
+- Measured:
+  - Red run on the old code (first version of the tests: three reopen requests, no legacy column): the first 5 tests fail for the reasons above. The rejected-rows test was added later; on the old code it fails because nothing is rebuilt or logged, and mutant B10 kills it.
+  - New code: 6/6 pass. Full suite 235/235, existing tests unchanged.
+  - 11 mutants, all killed: the old keys (×4), a silent drop, issues without AUTOINCREMENT, a rebuild that ignores AUTOINCREMENT, no counter seed, the queue entry left pending, copying columns the new table lacks, and a failed rebuild that stops the start. The first run had B11 (old key for the rejection) surviving, because the test had only one rejection; a second rejection was added and B11 is now killed.
+  - Copy of the production backup `synchro-auto-2026-12-07` (read-only download, deleted afterwards):
+    - all 19 tables were rebuilt with AUTOINCREMENT, rows and ids unchanged (counts, max and sum of ids compared per table);
+    - 0 foreign-key violations before and after; integrity check ok; no half-built table; no `[db]` error; start time 153 ms; a second start is a no-op;
+    - production had one asset id (1) in its history with no row left (deleted). Its counter now starts at 1, so the next asset is 2 and does not inherit that history;
+    - all 12 numeric settings in production hold numbers, so the new settings gate (previous entry) refuses no stored value.
+- Not changed: keys built from `Date.now()` (`contract.lines_changed`, `project_line.materials_changed`) are left; two separate requests in the same millisecond is the only way they collide.
+
 ## 2026-12-07 — One type gate for request input: numbers, yes/no and links are checked, never stored as text
 - **Cause:** several routes copied request values straight into the database. `pick()` (app.js) copies raw values, and SQLite stores a non-numeric string as TEXT even in a REAL or INTEGER column. Measured on the old code:
   - `PATCH /api/products/:id {min_stock:'abc'}` stored the text. `unit_cost: 'abc'` on create was stored too.

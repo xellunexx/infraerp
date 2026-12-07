@@ -342,7 +342,7 @@ export default function mountAccounting(app, db) {
       .run(status, req.user.id, req.body?.note || null, r.approval_id);
     audit(db, req.user, { project_id: r.project_id, entity_type: 'payment_request', entity_id: r.id, action, before: { status: 'pending' }, after: { status, note: req.body?.note || null }, module: 'accounting' });
     emit(db, req.user, { type: 'payment_request.decided', origin: 'accounting', project_id: r.project_id, entity_type: 'payment_request', entity_id: r.id,
-      dedupe_key: `payment_request.decided:${r.id}`, prev: { status: 'pending' }, next: { status, note: req.body?.note || null }, affected: ['accounting', 'management'] });
+      dedupe_key: `payment_request.decided:${r.id}:${r.row_version}`, prev: { status: 'pending' }, next: { status, note: req.body?.note || null }, affected: ['accounting', 'management'] });
     return db.prepare(`${prView} WHERE r.id = ?`).get(r.id);
   })));
 

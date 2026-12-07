@@ -25,11 +25,11 @@ CREATE TABLE IF NOT EXISTS stage_templates (id INTEGER PRIMARY KEY, code TEXT NO
   department TEXT, sort INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS customers (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'company',
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'company',
   vat_no TEXT, contact_person TEXT, phone TEXT, email TEXT, address TEXT, notes TEXT,
   created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS products (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'material',
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'material',
   unit TEXT NOT NULL, unit_cost REAL NOT NULL DEFAULT 0, unit_price REAL NOT NULL DEFAULT 0, description TEXT,
   min_stock REAL NOT NULL DEFAULT 0, pallet_qty REAL, active INTEGER NOT NULL DEFAULT 1, row_version INTEGER NOT NULL DEFAULT 1,
   supplier TEXT, origin_city TEXT, origin_country TEXT, origin_address TEXT);
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS catalog_items (
   images TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'isport', active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS smr_types (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, unit TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, unit TEXT NOT NULL,
   labour_norm_h REAL NOT NULL DEFAULT 0, description TEXT, active INTEGER NOT NULL DEFAULT 1, row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS recipe_items (
   id INTEGER PRIMARY KEY, smr_type_id INTEGER NOT NULL REFERENCES smr_types(id) ON DELETE CASCADE,
@@ -46,11 +46,11 @@ CREATE TABLE IF NOT EXISTS recipe_items (
   UNIQUE (smr_type_id, product_id));
 
 CREATE TABLE IF NOT EXISTS inquiries (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, customer_id INTEGER NOT NULL REFERENCES customers(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, customer_id INTEGER NOT NULL REFERENCES customers(id),
   title TEXT NOT NULL, site_address TEXT, description TEXT, status TEXT NOT NULL DEFAULT 'open', received_on TEXT,
   owner_id INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS offers (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, inquiry_id INTEGER REFERENCES inquiries(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, inquiry_id INTEGER REFERENCES inquiries(id),
   customer_id INTEGER NOT NULL REFERENCES customers(id), title TEXT NOT NULL, site_address TEXT,
   status TEXT NOT NULL DEFAULT 'draft', current_version INTEGER NOT NULL DEFAULT 1, confirmed_version INTEGER,
   owner_id INTEGER REFERENCES users(id), project_id INTEGER REFERENCES projects(id),
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS offer_templates (
   catalog_slug TEXT);
 
 CREATE TABLE IF NOT EXISTS projects (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, customer_id INTEGER NOT NULL REFERENCES customers(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, customer_id INTEGER NOT NULL REFERENCES customers(id),
   offer_id INTEGER REFERENCES offers(id), site_address TEXT, status TEXT NOT NULL DEFAULT 'contract_pending',
   technical_id INTEGER REFERENCES users(id), brigadier_id INTEGER REFERENCES users(id),
   planned_start TEXT, planned_end TEXT, actual_start TEXT, actual_end TEXT, baseline_version INTEGER,
@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS amendments (
   amount REAL, unit_price REAL, schedule_item_id INTEGER, first_approved_by INTEGER REFERENCES users(id), decided_by INTEGER REFERENCES users(id), decision_note TEXT);
 
 CREATE TABLE IF NOT EXISTS schedule_items (
-  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), project_line_id INTEGER REFERENCES project_lines(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), project_line_id INTEGER REFERENCES project_lines(id),
   name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, baseline_start TEXT, baseline_end TEXT, start_date TEXT, end_date TEXT,
   depends_on INTEGER REFERENCES schedule_items(id), crew TEXT, row_version INTEGER NOT NULL DEFAULT 1,
   unit TEXT, qty REAL, note TEXT, materials TEXT, outside_contract INTEGER NOT NULL DEFAULT 0, amendment_id INTEGER);
@@ -135,24 +135,24 @@ CREATE TABLE IF NOT EXISTS progress_entries (
   id INTEGER PRIMARY KEY, uid TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id),
   project_line_id INTEGER NOT NULL REFERENCES project_lines(id), work_date TEXT NOT NULL, qty REAL NOT NULL, note TEXT,
   reported_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), voided INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS attendance (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), work_date TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS attendance (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), work_date TEXT NOT NULL,
   worker TEXT NOT NULL, hours REAL NOT NULL DEFAULT 8, team TEXT, recorded_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, UNIQUE (project_id, work_date, worker));
 CREATE TABLE IF NOT EXISTS issues (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
   severity TEXT NOT NULL DEFAULT 'medium', title TEXT NOT NULL, description TEXT, product_id INTEGER REFERENCES products(id),
   project_line_id INTEGER REFERENCES project_lines(id), status TEXT NOT NULL DEFAULT 'open', reported_by INTEGER REFERENCES users(id),
   assigned_dept TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT, resolution TEXT,
   row_version INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS assets (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL, plate TEXT, status TEXT NOT NULL DEFAULT 'available',
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL, plate TEXT, status TEXT NOT NULL DEFAULT 'available',
   location TEXT, notes TEXT, row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS asset_allocations (
-  id INTEGER PRIMARY KEY, asset_id INTEGER NOT NULL REFERENCES assets(id), project_id INTEGER NOT NULL REFERENCES projects(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL REFERENCES assets(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   date_from TEXT NOT NULL, date_to TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'planned', note TEXT, created_by INTEGER REFERENCES users(id),
   row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS material_requests (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), origin TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), origin TEXT NOT NULL,
   needed_by TEXT, status TEXT NOT NULL DEFAULT 'submitted', note TEXT, requested_by INTEGER REFERENCES users(id),
   needs_approval INTEGER NOT NULL DEFAULT 0, approval_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS request_items (
@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   request_item_id INTEGER REFERENCES request_items(id), qty REAL NOT NULL, status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS deliveries (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), request_id INTEGER REFERENCES material_requests(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), request_id INTEGER REFERENCES material_requests(id),
   kind TEXT NOT NULL DEFAULT 'to_site', planned_date TEXT, status TEXT NOT NULL DEFAULT 'planned', carrier TEXT, courier_office TEXT,
   pallets INTEGER, palletized INTEGER NOT NULL DEFAULT 1, vehicle_asset_id INTEGER REFERENCES assets(id), unloading TEXT, address TEXT,
   access_notes TEXT, note TEXT, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -178,12 +178,12 @@ CREATE TABLE IF NOT EXISTS delivery_items (id INTEGER PRIMARY KEY, delivery_id I
   product_id INTEGER NOT NULL REFERENCES products(id), qty REAL NOT NULL);
 
 CREATE TABLE IF NOT EXISTS proformas (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL DEFAULT 'advance',
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL DEFAULT 'advance',
   amount REAL NOT NULL, vat_pct REAL NOT NULL, issued_on TEXT NOT NULL, due_on TEXT, status TEXT NOT NULL DEFAULT 'issued', note TEXT,
   created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, amendment_id INTEGER, sent_at TEXT,
   contract_payment_id INTEGER REFERENCES contract_payments(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS transactions (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, uid TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id),
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, uid TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id),
   direction TEXT NOT NULL CHECK (direction IN ('in','out')), category TEXT NOT NULL, amount REAL NOT NULL CHECK (amount > 0),
   status TEXT NOT NULL DEFAULT 'paid', tx_date TEXT NOT NULL, due_on TEXT, counterparty TEXT, document_ref TEXT, proforma_id INTEGER REFERENCES proformas(id),
   payment_request_id INTEGER, note TEXT, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1,
@@ -193,11 +193,11 @@ CREATE TABLE IF NOT EXISTS transactions (
   labour_worker TEXT, labour_days REAL, labour_rate REAL,
   contract_payment_id INTEGER REFERENCES contract_payments(id), supplier_order_id INTEGER REFERENCES supplier_orders(id), order_stage TEXT);
 CREATE TABLE IF NOT EXISTS payment_requests (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id), category TEXT NOT NULL, amount REAL NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id), category TEXT NOT NULL, amount REAL NOT NULL,
   payee TEXT NOT NULL, reason TEXT, exceptional INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', approval_id INTEGER,
   requested_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS accommodations (
-  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), place TEXT NOT NULL, address TEXT, date_from TEXT, date_to TEXT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), place TEXT NOT NULL, address TEXT, date_from TEXT, date_to TEXT,
   beds INTEGER, cost_per_night REAL NOT NULL DEFAULT 0, payment_method TEXT, parking TEXT, workers TEXT, note TEXT,
   created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1);
 
@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS accountable_persons (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
   user_id INTEGER REFERENCES users(id), note TEXT, active INTEGER NOT NULL DEFAULT 1, row_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS contract_payments (
-  id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id), kind TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER NOT NULL REFERENCES contracts(id), kind TEXT NOT NULL,
   pct REAL, amount REAL, paid_at TEXT, note TEXT, vat_pct REAL, gross REAL, updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   seq INTEGER NOT NULL DEFAULT 1, label TEXT, due_on TEXT, due_note TEXT,
   UNIQUE (contract_id, kind, seq));
@@ -237,7 +237,7 @@ CREATE TABLE IF NOT EXISTS approvals (
   decided_by INTEGER REFERENCES users(id), decision_note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), decided_at TEXT,
   UNIQUE (entity_type, entity_id, kind));
 CREATE TABLE IF NOT EXISTS tasks (
-  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id), title TEXT NOT NULL, description TEXT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER REFERENCES projects(id), title TEXT NOT NULL, description TEXT,
   assignee_id INTEGER REFERENCES users(id), assignee_dept TEXT, due_date TEXT, priority TEXT NOT NULL DEFAULT 'normal',
   status TEXT NOT NULL DEFAULT 'open', source_message_id INTEGER, source_event_id INTEGER, dedupe_key TEXT UNIQUE,
   created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), done_at TEXT, row_version INTEGER NOT NULL DEFAULT 1);
@@ -309,7 +309,8 @@ export function openDb(file) {
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
   db.exec(SCHEMA);
   migrateColumns(db);
-  rebuildForNewUnique(db, 'contract_payments');
+  // a rebuilt table loses its indexes and triggers: the SCHEMA (all IF NOT EXISTS) puts them back
+  if (SCHEMA_TABLES.filter(t => rebuildFromSchema(db, t)).length) db.exec(SCHEMA);
   ensureProformaStageBackfill(db);
   return db;
 }
@@ -345,27 +346,56 @@ export function ensureProformaStageBackfill(db) {
   });
 }
 
-/** A uniqueness rule that changed (e.g. one payment per kind → one per kind and stage) cannot be altered in SQLite:
- *  the table is rebuilt from its SCHEMA definition, every row and id kept, in one transaction. */
-export function rebuildForNewUnique(db, table) {
+const defOf = table => SCHEMA.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([^]*?)\\);`))?.[1];
+/** Tables rebuilt when their definition changed in a way SQLite cannot ALTER: every table whose SCHEMA id is AUTOINCREMENT,
+ *  and contract_payments (its uniqueness rule changed). */
+const SCHEMA_TABLES = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS (\w+) \(/g)].map(m => m[1])
+  .filter(t => t === 'contract_payments' || /\bid INTEGER PRIMARY KEY AUTOINCREMENT\b/.test(defOf(t) || ''));
+/** The name the history (audit_log, events) gives a record of each AUTOINCREMENT table. */
+const ENTITY_OF = { customers: 'customer', products: 'product', smr_types: 'smr', inquiries: 'inquiry', offers: 'offer', projects: 'project',
+  transactions: 'transaction', proformas: 'proforma', payment_requests: 'payment_request', accommodations: 'accommodation', deliveries: 'delivery',
+  assets: 'asset', asset_allocations: 'asset_allocation', tasks: 'task', issues: 'issue', schedule_items: 'schedule_item', attendance: 'attendance',
+  material_requests: 'material_request', contract_payments: 'contract_payment' };
+/** Rebuild a table from its SCHEMA definition, every row and id kept, in one transaction, when what SQLite cannot ALTER changed:
+ *  - a uniqueness rule (e.g. one payment per kind → one per kind and stage);
+ *  - AUTOINCREMENT: an id freed by a delete must never come back. Events, their dedupe keys, the history and notification
+ *    links name records by id; a reused id would inherit the deleted record's history and lose its own events as duplicates.
+ *  When AUTOINCREMENT is added, its counter starts above every id the history already names: a record deleted before this
+ *  change (the newest one) would otherwise give its id, and its history, to the next new record.
+ *  Only the columns both tables have are copied. A table whose rows do not fit the definition is left as it is and said in the
+ *  log (the server still starts); returns whether the table was rebuilt. */
+export function rebuildFromSchema(db, table) {
   const cur = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.sql || '';
-  const def = SCHEMA.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([^]*?)\\);`))?.[1];
-  if (!def) return false;
+  const def = defOf(table);
+  if (!def || !cur) return false;
   const norm = s => s.replace(/\s+/g, ' ').trim();
-  const want = [...def.matchAll(/UNIQUE \(([^)]*)\)/g)].map(m => norm(m[1]));
-  const have = [...cur.matchAll(/UNIQUE \(([^)]*)\)/g)].map(m => norm(m[1]));
-  if (JSON.stringify(want) === JSON.stringify(have)) return false;
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name).join(', ');
+  const uniques = sql => [...sql.matchAll(/UNIQUE \(([^)]*)\)/g)].map(m => norm(m[1]));
+  const autoinc = sql => /\bAUTOINCREMENT\b/i.test(sql);
+  if (JSON.stringify(uniques(def)) === JSON.stringify(uniques(cur)) && autoinc(def) === autoinc(cur)) return false;
   db.exec('PRAGMA foreign_keys = OFF');
   try {
     db.exec('BEGIN');
     db.exec(`CREATE TABLE ${table}__new (${def})`);
+    const keep = new Set(db.prepare(`PRAGMA table_info(${table}__new)`).all().map(c => c.name));
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name).filter(c => keep.has(c)).join(', ');
     db.exec(`INSERT INTO ${table}__new (${cols}) SELECT ${cols} FROM ${table}`);
     db.exec(`DROP TABLE ${table}`);
     db.exec(`ALTER TABLE ${table}__new RENAME TO ${table}`);
+    const et = ENTITY_OF[table];
+    if (et && autoinc(def)) {
+      const named = db.prepare(`SELECT MAX(m) m FROM (SELECT MAX(entity_id) m FROM audit_log WHERE entity_type = ? UNION ALL SELECT MAX(entity_id) FROM events WHERE entity_type = ?)`).get(et, et).m;
+      if (named != null) {
+        db.prepare('INSERT INTO sqlite_sequence(name, seq) SELECT ?, 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = ?)').run(table, table);
+        db.prepare('UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?').run(named, table);
+      }
+    }
     db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
-  return true;
+    return true;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    console.error(`[db] ${table}: not rebuilt from its definition, left as it is — ${e.message}`);
+    return false;
+  } finally { db.exec('PRAGMA foreign_keys = ON'); }
 }
 
 /** Additive migration: columns added to SCHEMA later are added to existing databases, so updates never need a rebuild or lose data. */

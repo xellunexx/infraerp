@@ -150,9 +150,10 @@ export default function mountBrigade(app, db) {
       before: pick(i, Object.keys(f)), after: f, module: 'brigade' });
     if (f.status !== 'resolved' && Object.keys(f).length)
       emit(db, user, { type: 'issue.updated', origin: 'brigade', project_id: i.project_id, entity_type: 'issue', entity_id: i.id, prev: pick(i, Object.keys(f)), next: f });
+    // every resolve is its own event: the key carries the row's version before it (a reopened issue resolved again is told again)
     if (f.status === 'resolved')
       emit(db, user, { type: 'issue.resolved', origin: 'brigade', project_id: i.project_id, entity_type: 'issue', entity_id: i.id,
-        dedupe_key: `issue.resolved:${i.id}`, prev: { status: i.status }, next: { status: 'resolved', resolution: f.resolution }, affected: ['brigadier', 'technical'] });
+        dedupe_key: `issue.resolved:${i.id}:${i.row_version}`, prev: { status: i.status }, next: { status: 'resolved', resolution: f.resolution }, affected: ['brigadier', 'technical'] });
     return db.prepare(`${issueView} WHERE i.id = ?`).get(i.id);
   };
   registerEditor(db, 'issue', ISSUE_EDIT, editIssue);

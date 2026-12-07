@@ -159,9 +159,10 @@ export function resolveApproval(db, entityType, entityId, status) {
   db.prepare("UPDATE events SET approval_status = ? WHERE entity_type = ? AND entity_id = ? AND approval_status = 'pending'").run(status, entityType, entityId);
 }
 
+/** One audit row; returns its id (a once-per-step value: a repeated cycle of the same record builds its dedupe key from it). */
 export function audit(db, user, { project_id = null, entity_type, entity_id = null, action, before = null, after = null, module = null }) {
-  db.prepare('INSERT INTO audit_log(user_id, project_id, entity_type, entity_id, action, before, after, module) VALUES (?,?,?,?,?,?,?,?)')
-    .run(user?.id ?? null, project_id, entity_type, entity_id, action, before == null ? null : JSON.stringify(before), after == null ? null : JSON.stringify(after), module);
+  return Number(db.prepare('INSERT INTO audit_log(user_id, project_id, entity_type, entity_id, action, before, after, module) VALUES (?,?,?,?,?,?,?,?)')
+    .run(user?.id ?? null, project_id, entity_type, entity_id, action, before == null ? null : JSON.stringify(before), after == null ? null : JSON.stringify(after), module).lastInsertRowid);
 }
 
 /** Optimistic concurrency: update only when the caller saw the latest row_version. */
@@ -229,13 +230,16 @@ export function clearOverride(db, user, { project_id = null, entity_type, entity
   });
 }
 
-/** Record a structured event in the same transaction as the business change. Returns null if the dedupe key already exists. */
+/** Record a structured event in the same transaction as the business change. Returns null if the dedupe key already exists —
+ *  said in the log: a key must name one real occurrence (a repeated cycle needs its own key), so a drop is either an intended
+ *  replay or a key that is too coarse, and the second must be visible. */
 export function emit(db, user, e) {
   const uid = crypto.randomUUID();
   const r = db.prepare(`INSERT INTO events(uid, dedupe_key, project_id, type, origin_module, user_id, entity_type, entity_id, prev_value, new_value, approval_status, affected_modules)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING`).run(uid, e.dedupe_key || uid, e.project_id ?? null, e.type, e.origin, user?.id ?? null,
     e.entity_type ?? null, e.entity_id ?? null, e.prev == null ? null : JSON.stringify(e.prev), e.next == null ? null : JSON.stringify(e.next),
     e.approval_status ?? null, JSON.stringify(e.affected || []));
+  if (!r.changes) console.warn(`[emit] ${e.type}: dedupe_key ${e.dedupe_key} already used — event not written`);
   return r.changes ? Number(r.lastInsertRowid) : null;
 }
 
