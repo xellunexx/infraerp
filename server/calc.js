@@ -311,3 +311,59 @@ function pauseOf(c, ms, facts, prodEnd, d0, add, proformaOf) {
 export function workCalendar(db) {
   return makeWorkCalendar(db.prepare('SELECT day, kind FROM holiday_adjustments').all());
 }
+
+/** Logistics canonical status names (DESIGN §4): one machine for the module, the object tab and the contract calendar. */
+export const ORDER_PHASE_LABELS = {
+  not_ordered: 'Не е поръчано', awaiting_advance: 'Очаква аванс', in_production: 'В производство',
+  ready_hold: 'Готово — чака плащане', seeking_transport: 'Търси се превоз / Бланки', in_transit: 'На път / В транзит',
+  delivered: 'Доставено на обект', late: 'Забавено / Просрочено', cancelled: 'Отменено', ordered: 'Не е поръчано',
+  technical: 'Поръчано от Технически' };
+
+/** Supplier-order terms (DESIGN §5.4). `o` is the order row plus the ledger dates (`advance_paid_at`, `final_paid_at`).
+ *  Nothing is stored: every read recomputes from the ledger and the active term_overrides rows. */
+export function orderTerms(o, ctx = {}) {
+  const cal = ctx.cal || plainCalendar, today = ctx.today || new Date().toISOString().slice(0, 10);
+  const work = o.days_unit === 'working';
+  const add = (iso, n) => iso == null || n == null ? null : work ? cal.addWorkdays(iso, n) : addDays(iso, n);
+  const rows = Array.isArray(ctx.overrides) ? ctx.overrides : [...(ctx.overrides instanceof Map ? ctx.overrides.values() : Object.values(ctx.overrides || {}))];
+  const active = rows.filter(r => !r.superseded_at).sort((a, b) => a.id - b.id);
+  const paidPin = active.filter(r => r.field === 'advance_paid_at').at(-1);
+  const advance_booked_at = paidPin?.value || o.advance_paid_at || null;
+  const anchor = advance_booked_at || o.ordered_on || null;
+  const formulaReady = anchor ? add(anchor, o.prod_days) : null;
+  const allDelays = rows.filter(r => r.field === 'ready_date' && r.kind === 'producer_delay').sort((a, b) => b.id - a.id);
+  const delay = active.filter(r => r.field === 'ready_date' && r.kind === 'producer_delay').at(-1) || null;
+  const delays = allDelays;
+  const ready_date = delay?.value || formulaReady;
+  const waiting = (o.advance_eur || 0) > 0 && !advance_booked_at;
+  const ready_forecast = waiting && o.prod_days != null ? add(today, o.prod_days) : null;
+  const road = active.filter(r => r.field === 'expected_arrival' && r.kind === 'road_delay').sort((a, b) => b.id - a.id)[0] || null;
+  const departure = ctx.departure_date || null;
+  const expected_arrival = road?.value || (departure ? add(departure, o.transport_days) : ready_date ? add(ready_date, o.transport_days) : null);
+  return {
+    advance_booked_at, ready_date, ready_signal_on: ready_date ? cal.addWorkdays(ready_date, -7) : null,
+    ready_forecast, expected_arrival, producer_delay: delay ? { value: delay.value, reason: delay.reason, at: delay.created_at } : null,
+    delay_history: delays.map(d => ({ id: d.id, value: d.value, reason: d.reason, at: d.created_at, by: d.created_by })),
+    at_risk: !!(ctx.contract_deadline && expected_arrival && expected_arrival > ctx.contract_deadline),
+    forecast: waiting };
+}
+
+/** One derived phase machine (DESIGN §4.2). Stored facts only decide it; the phase itself is never stored. */
+export function orderPhase(order, items = [], deliveries = [], terms = {}, today = new Date().toISOString().slice(0, 10)) {
+  if (order.status === 'cancelled') return { phase: 'cancelled', label: ORDER_PHASE_LABELS.cancelled, late: false };
+  const live = deliveries.filter(d => d.status !== 'cancelled');
+  const orderedQty = items.reduce((s, i) => s + Number(i.qty || 0), 0);
+  const deliveredQty = items.reduce((s, i) => s + Number(i.delivered_qty || 0), 0);
+  let phase;
+  if (orderedQty > 0 && deliveredQty >= orderedQty - 1e-9) phase = 'delivered';
+  else if (live.some(d => d.status === 'in_transit')) phase = 'in_transit';
+  else if (live.some(d => d.status === 'planned')) phase = 'seeking_transport';
+  else if (order.status === 'delivered') phase = 'delivered';
+  else if (order.ready_confirmed_at) phase = (order.release_condition === 'deferred' || order.final_paid_at) ? 'seeking_transport' : 'ready_hold';
+  else if ((order.advance_eur || 0) > 0 && !order.advance_paid_at) phase = 'awaiting_advance';
+  else phase = 'in_production';
+  const late = !!(terms.at_risk || (terms.ready_date && today > terms.ready_date && !['delivered', 'seeking_transport', 'in_transit'].includes(phase)));
+  let label = late ? ORDER_PHASE_LABELS.late : ORDER_PHASE_LABELS[phase];
+  if (order.owner_dept === 'technical' && ['awaiting_advance', 'in_production', 'ready_hold'].includes(phase) && !late) label = ORDER_PHASE_LABELS.technical;
+  return { phase, label, late };
+}

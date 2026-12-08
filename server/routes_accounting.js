@@ -1,13 +1,13 @@
 // Счетоводство: проформи, приходи/разходи, заявки за плащане с одобрение от Управител, настаняване, финансов преглед по обект и портфолио.
 import crypto from 'node:crypto';
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, setting, resolveApproval } from './core.js';
+import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, setting, resolveApproval, setOverride } from './core.js';
 import { withLinks } from './links.js';
 import { roleOf } from './roles.js';
 import { proformaState, orderDates, localToday, stageForProforma } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
-import { finance, personCard, supplierOrderView, round2 } from './calc.js';
+import { finance, personCard, supplierOrderView, round2, orderTerms, orderPhase, workCalendar } from './calc.js';
 import { h, pick, num, reqStr, reqDate, typed, bool } from './app.js';
 import { registerEditor } from './editors.js';
 
@@ -43,7 +43,18 @@ export default function mountAccounting(app, db) {
   const withOpen = t => t ? withOpenRaw({ ...t, paid_sum: (t.paid_sum || 0) + viaProforma(t) }) : t;
   const withOpenRaw = t => t ? { ...t, open_amount: roleOf(t) === 'stock' || t.document_id != null || t.status === 'voided' || t.status === 'reported' ? null : t.paid_sum ? round2(Math.max(0, t.amount - t.paid_sum)) : t.status === 'paid' ? 0 : t.amount } : t;
   const pfView = f => f ? { ...f, ...proformaState(db, f) } : f;
-  const soOut = o => supplierOrderView(o, orderDates(db, o));
+  const orderItems = orderId => db.prepare(`SELECT i.id, i.project_line_id, i.qty, l.code AS line_code, l.description, l.unit, l.qty AS contracted_qty
+    FROM supplier_order_items i JOIN project_lines l ON l.id = i.project_line_id WHERE i.order_id = ? ORDER BY i.id`).all(orderId);
+  const soOut = o => {
+    const dates = orderDates(db, o), items = orderItems(o.id);
+    const merged = { ...o, ...dates };
+    const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
+    const contract = db.prepare('SELECT install_deadline FROM contracts WHERE project_id = ?').get(o.project_id);
+    const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today: localToday(), contract_deadline: contract?.install_deadline || null });
+    const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
+    const ph = orderPhase(merged, items, deliveries, terms, localToday());
+    return { ...supplierOrderView(o, dates), items, terms, phase: ph.phase, phase_label: ph.label, late: ph.late };
+  };
   const prView = `SELECT r.*, p.code AS project_code, p.name AS project_name, c.name AS customer_name, u.full_name AS requested_by_name,
       a.decided_by AS approval_decided_by, du.full_name AS decided_by_name, a.decision_note AS approval_note
     FROM payment_requests r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN customers c ON c.id = p.customer_id
@@ -517,15 +528,81 @@ export default function mountAccounting(app, db) {
     LEFT JOIN users u ON u.id = o.created_by`;
   const soFields = (req, b, { forCreate = false, row = null, pid = row?.project_id } = {}) => {
     const f = {};
-    if (forCreate || b.supplier !== undefined) f.supplier = reqStr(b.supplier, 'Доставчик');
-    for (const k of ['order_doc_no', 'note']) if (b[k] !== undefined) f[k] = b[k] || null;
+    if (b.supplier_id !== undefined) {
+      f.supplier_id = b.supplier_id == null || b.supplier_id === '' ? null : Number(b.supplier_id);
+      if (f.supplier_id != null) {
+        const s = db.prepare('SELECT * FROM suppliers WHERE id = ? AND active = 1').get(f.supplier_id);
+        if (!s) throw bad('Няма такъв доставчик');
+        f.supplier = s.name;
+      }
+    }
+    if ((forCreate && f.supplier == null) || b.supplier !== undefined) f.supplier = reqStr(b.supplier, 'Доставчик');
+    for (const k of ['order_doc_no', 'note', 'release_note', 'specifics', 'ordered_on']) if (b[k] !== undefined) f[k] = b[k] || null;
     for (const k of ['total_eur', 'advance_eur', 'prod_days', 'transport_days']) if (b[k] !== undefined)
       f[k] = b[k] == null || b[k] === '' ? (forCreate ? 0 : k.endsWith('_eur') ? (() => { throw bad('Стойността е задължителна'); })() : null) : num(b[k], k === 'total_eur' ? 'Обща стойност' : k === 'advance_eur' ? 'Аванс' : 'Дни', { min: 0 });
+    if (b.owner_dept !== undefined) { if (!['logistics', 'technical'].includes(b.owner_dept)) throw bad('Отговорникът е Логистика или Технически р-л'); f.owner_dept = b.owner_dept; }
+    if (b.days_unit !== undefined) { if (!['calendar', 'working'].includes(b.days_unit)) throw bad('Невалидна мярка на срока'); f.days_unit = b.days_unit; }
+    if (b.release_condition !== undefined) { if (!['final_payment', 'deferred'].includes(b.release_condition)) throw bad('Невалидно условие за експедиция'); f.release_condition = b.release_condition; }
     if (b.advance_paid_at || b.final_paid_at) throw bad('Датата идва от самото плащане — използвайте „Запиши плащане“ по поръчката');
     if (b.status !== undefined) { if (!SO_MANUAL_STATUSES.includes(b.status)) throw bad('Статусът се извежда сам; ръчно може само „delivered“, „cancelled“ или „ordered“ за връщане към автоматичен'); f.status = b.status; }
     if (b.project_line_id !== undefined) f.project_line_id = b.project_line_id == null || b.project_line_id === '' ? null : (db.prepare('SELECT id FROM project_lines WHERE id = ? AND project_id = ?').get(Number(b.project_line_id), pid) || (() => { throw bad('Няма такъв ред от КС'); })()).id;
     if ((f.advance_eur ?? row?.advance_eur ?? 0) > (f.total_eur ?? row?.total_eur ?? 0)) throw bad('Авансът не може да е над общата стойност');
     return f;
+  };
+  /** Validate one group of КС positions atomically inside the caller's transaction. Every line belongs to the project,
+   *  one order has one supplier, and a line never takes more than its live remainder (cancelled orders do not count). */
+  const checkOrderItems = (pid, supplierId, items, excludeOrderId = null) => {
+    if (!Array.isArray(items) || !items.length) throw bad('Изберете поне една позиция от количествената сметка');
+    const seen = new Set(), out = [];
+    for (const raw of items) {
+      const lineId = Number(raw.project_line_id), qty = num(raw.qty, 'Количество', { min: 0.000001 });
+      if (seen.has(lineId)) throw bad('Една позиция не може да се повтаря в поръчката');
+      seen.add(lineId);
+      const line = db.prepare('SELECT * FROM project_lines WHERE id = ? AND project_id = ? AND removed = 0').get(lineId, pid);
+      if (!line) throw bad('Няма такъв ред от КС');
+      const effSupplier = line.supplier_id ?? supplierId;
+      if (supplierId != null && line.supplier_id != null && line.supplier_id !== supplierId) throw bad('Груповата поръчка е само към един доставчик — избрани са различни доставчици');
+      const used = db.prepare(`SELECT COALESCE(SUM(i.qty), 0) q FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id
+        WHERE i.project_line_id = ? AND o.status != 'cancelled' AND (? IS NULL OR o.id != ?)`).get(lineId, excludeOrderId, excludeOrderId).q || 0;
+      const remaining = Math.max(0, line.qty - used);
+      if (qty > remaining + 1e-9) throw bad(`Позиция ${line.code || line.sort || line.id}: остава ${remaining}`);
+      out.push({ project_line_id: lineId, qty, supplier_id: effSupplier ?? null });
+    }
+    return out;
+  };
+  /** T12: a ready supplier order becomes exactly one live delivery only when its finance condition is met. */
+  const transformReadyOrder = (orderId, user = null) => {
+    const o = db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(orderId);
+    if (!o || !o.ready_confirmed_at || o.status === 'cancelled') return null;
+    const dates = orderDates(db, o);
+    if (!(o.release_condition === 'deferred' || dates.final_paid_at)) return null;
+    const existing = db.prepare("SELECT * FROM deliveries WHERE supplier_order_id = ? AND origin = 'transform' AND status != 'cancelled'").get(o.id);
+    if (existing) return { delivery: existing, deduped: true };
+    const items = db.prepare(`SELECT i.*, l.product_id FROM supplier_order_items i JOIN project_lines l ON l.id = i.project_line_id WHERE i.order_id = ? ORDER BY i.id`).all(o.id);
+    if (!items.length) return null;
+    const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(o.project_id);
+    const id = Number(db.prepare(`INSERT INTO deliveries(code, project_id, kind, planned_date, status, address, access_notes, unloading, courier_office, created_by,
+        supplier_order_id, origin, origin_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(nextCode(db, 'DLV'), o.project_id, 'to_site', dates.final_paid_at || o.ready_confirmed_at, 'planned', p?.site_address || null, p?.access_notes || null,
+        p?.unloading_notes || null, p?.courier_office || null, user?.id ?? null, o.id, 'transform', `Поръчка ${o.code}`).lastInsertRowid);
+    const ins = db.prepare('INSERT INTO delivery_items(delivery_id, product_id, qty, supplier_order_item_id, project_line_id) VALUES (?,?,?,?,?)');
+    for (const it of items) ins.run(id, it.product_id ?? null, it.qty, it.id, it.project_line_id);
+    // the delivery folder starts as the order folder: every version is carried by reference to the same stored bytes,
+    // so the archive is complete without copying files or breaking the version chain
+    const orderDocs = db.prepare("SELECT * FROM documents WHERE entity_type = 'supplier_order' AND entity_id = ?").all(o.id);
+    const insDoc = db.prepare(`INSERT INTO documents(project_id, entity_type, entity_id, category, title, current_version, created_by, created_at, shared_with_brigade, shared_at, shared_by, row_version)
+      VALUES (?, 'delivery', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insVer = db.prepare('INSERT INTO document_versions(document_id, version, filename, stored_name, mime, size, sha256, note, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    for (const doc of orderDocs) {
+      const copyId = Number(insDoc.run(doc.project_id, id, doc.category, doc.title, doc.current_version, doc.created_by, doc.created_at,
+        doc.shared_with_brigade, doc.shared_at, doc.shared_by, doc.row_version).lastInsertRowid);
+      for (const v of db.prepare('SELECT * FROM document_versions WHERE document_id = ? ORDER BY version').all(doc.id))
+        insVer.run(copyId, v.version, v.filename, v.stored_name, v.mime, v.size, v.sha256, v.note, v.uploaded_by, v.created_at);
+    }
+    audit(db, user, { project_id: o.project_id, entity_type: 'delivery', entity_id: id, action: 'create', after: { supplier_order_id: o.id, origin: 'transform', items: items.length, documents: orderDocs.length }, module: 'logistics' });
+    emit(db, user, { type: 'supplier_order.transformed', origin: 'logistics', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id,
+      dedupe_key: `supplier_order.transformed:${o.id}:${id}`, next: { delivery_id: id }, affected: ['logistics', 'technical', 'accounting'] });
+    return { delivery: db.prepare('SELECT * FROM deliveries WHERE id = ?').get(id), deduped: false };
   };
   app.get('/api/supplier-orders', h(req => {
     needSO(req.user);
@@ -541,14 +618,55 @@ export default function mountAccounting(app, db) {
     const pid = optProject(req, b.project_id);
     if (pid == null) throw bad('Обектът е задължителен');
     const f = soFields(req, b, { forCreate: true, pid });
+    let items = null;
+    if (b.items !== undefined) {
+      if (f.supplier_id == null) {
+        const ids = [...new Set((Array.isArray(b.items) ? b.items : []).map(x => db.prepare('SELECT supplier_id FROM project_lines WHERE id = ? AND project_id = ?').get(Number(x.project_line_id), pid)?.supplier_id).filter(Boolean))];
+        if (ids.length === 1) {
+          f.supplier_id = ids[0];
+          f.supplier = db.prepare('SELECT name FROM suppliers WHERE id = ?').get(ids[0])?.name || f.supplier;
+        }
+      }
+      items = checkOrderItems(pid, f.supplier_id ?? null, b.items);
+    }
+    const orderedOn = f.ordered_on ?? ((f.advance_eur ?? 0) === 0 ? today() : null);
     const id = Number(db.prepare(`INSERT INTO supplier_orders(code, project_id, project_line_id, supplier, order_doc_no, total_eur, advance_eur,
-      prod_days, transport_days, status, note, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      prod_days, transport_days, status, note, created_by, supplier_id, owner_dept, days_unit, release_condition, release_note, specifics, ordered_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(nextCode(db, 'SO'), pid, f.project_line_id ?? null, f.supplier, f.order_doc_no ?? null, f.total_eur ?? 0, f.advance_eur ?? 0,
-        f.prod_days ?? null, f.transport_days ?? null, 'ordered', f.note ?? null, req.user.id).lastInsertRowid);
-    audit(db, req.user, { project_id: pid, entity_type: 'supplier_order', entity_id: id, action: 'create', after: { supplier: f.supplier, total_eur: f.total_eur }, module: 'accounting' });
+        f.prod_days ?? null, f.transport_days ?? null, 'ordered', f.note ?? null, req.user.id, f.supplier_id ?? null, f.owner_dept ?? 'logistics',
+        f.days_unit ?? 'calendar', f.release_condition ?? 'final_payment', f.release_note ?? null, f.specifics ?? null, orderedOn).lastInsertRowid);
+    if (items) {
+      const ins = db.prepare('INSERT INTO supplier_order_items(order_id, project_line_id, qty) VALUES (?,?,?)');
+      for (const it of items) ins.run(id, it.project_line_id, it.qty);
+    }
+    audit(db, req.user, { project_id: pid, entity_type: 'supplier_order', entity_id: id, action: 'create', after: { supplier: f.supplier, total_eur: f.total_eur, items }, module: 'accounting' });
     emit(db, req.user, { type: 'supplier_order.created', origin: 'accounting', project_id: pid, entity_type: 'supplier_order', entity_id: id,
       dedupe_key: `supplier_order.created:${id}`, next: { supplier: f.supplier, total_eur: f.total_eur }, affected: ['accounting', 'logistics'] });
     return soOut(db.prepare(`${soView} WHERE o.id = ?`).get(id));
+  })));
+  app.post('/api/supplier-orders/:id/ready', h(req => tx(db, () => {
+    needSO(req.user, 'write');
+    const o = db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(Number(req.params.id));
+    if (!o) throw new HttpError(404, 'Няма такава поръчка');
+    needProjectGuard(req.user, o.project_id);
+    if (!o.ready_confirmed_at) {
+      updateRow(db, 'supplier_orders', o.id, { ready_confirmed_at: localToday(), ready_confirmed_by: req.user.id }, req.body?.row_version);
+      audit(db, req.user, { project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, action: 'ready', before: { ready_confirmed_at: null }, after: { ready_confirmed_at: localToday() }, module: 'logistics' });
+      emit(db, req.user, { type: 'supplier_order.ready_confirmed', origin: 'logistics', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id,
+        dedupe_key: `supplier_order.ready_confirmed:${o.id}`, next: { ready_confirmed_at: localToday() }, affected: ['logistics', 'technical', 'accounting'] });
+    }
+    transformReadyOrder(o.id, req.user);
+    return soOut(db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(o.id));
+  })));
+  app.post('/api/supplier-orders/:id/delay', h(req => tx(db, () => {
+    needSO(req.user, 'write');
+    const o = db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(Number(req.params.id));
+    if (!o) throw new HttpError(404, 'Няма такава поръчка');
+    needProjectGuard(req.user, o.project_id);
+    const newDate = reqDate(req.body?.new_date, 'Нова дата на готовност'), reason = reqStr(req.body?.reason, 'Причина');
+    setOverride(db, req.user, { project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, field: 'ready_date', value: newDate,
+      formula_value: soOut(o).terms.ready_date, kind: 'producer_delay', reason, type: 'supplier_order.ready_delayed', module: 'logistics' });
+    return soOut(db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(o.id));
   })));
   app.patch('/api/supplier-orders/:id', h(req => tx(db, () => {
     needSO(req.user, 'write');
@@ -562,6 +680,11 @@ export default function mountAccounting(app, db) {
     record(db, req.user, { type: 'supplier_order.updated', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, action: 'update', before: pick(o, Object.keys(f)), after: f, module: 'accounting' });
     return soOut(db.prepare(`${soView} WHERE o.id = ?`).get(o.id));
   })));
+  on('contract.payment_recorded', 'transform_ready_supplier_order', (db2, ev) => {
+    const t = db2.prepare('SELECT supplier_order_id FROM transactions WHERE id = ?').get(ev.entity_id);
+    if (!t?.supplier_order_id) return { skipped: true };
+    return transformReadyOrder(t.supplier_order_id, { id: ev.user_id }) || { skipped: 'finance condition or readiness not met' };
+  });
 }
 
 // Събития, които само уведомяват хора (парите не се пипат тук).

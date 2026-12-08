@@ -464,11 +464,18 @@ function ProgressTab({ prog, pid }: { prog: any; pid: number }) {
 
 function LogisticsTab({ logi, pid }: { logi: any; pid: number }) {
   const d = logi.data;
+  const prog = useLoad<any>(`/projects/${pid}/logistics-progress`);
   const lf: any = d?.logistics_fields || {};
   const notes = [['Достъп', lf.access_notes], ['Разтоварване', lf.unloading_notes], ['Съхранение', lf.storage_notes], ['Паркиране', lf.parking_notes], ['Куриерски офис', lf.courier_office]].filter(([, v]) => v);
   return <Loader state={logi}>
     {notes.length ? <Card title="Логистика на обекта" pad={false}><Table rows={notes.map(([k, v]) => ({ k, v }))} cols={[{ key: 'k', title: '', width: 170 }, { key: 'v', title: 'Бележка' }]} /></Card> : null}
-    <Card title="Доставки" pad={false} actions={<Link to={`/logistics?pid=${pid}`}>Управлявай в Логистика →</Link>}><Table rows={d?.deliveries || []} empty={<Empty title="Няма доставки" />} cols={deliveryCols(false)} /></Card>
+    <Card title="Напредък по доставчици (без цени)" pad={false} actions={<Link to={`/logistics?pid=${pid}`}>Управлявай в Логистика →</Link>}><Loader state={prog}><Table rows={prog.data?.rows || []} empty={<Empty title="Няма позиции" />} cols={[
+      { key: 'supplier', title: 'Доставчик' }, { key: 'line_code', title: 'КС позиция', render: (r: any) => <>{r.line_code || r.project_line_id}<div className="small muted">{r.description}</div></> },
+      { key: 'owner', title: 'Отговорник', render: (r: any) => r.owner === 'technical' ? 'Технически р-л' : 'Логистика' },
+      { key: 'status', title: 'Статус', render: (r: any) => <span className={r.late ? 'badge bad' : 'badge info'}>{r.status}</span> },
+      { key: 'expected_date', title: 'Очаквана', render: (r: any) => fmtDate(r.expected_date) }, { key: 'real_date', title: 'Реална', render: (r: any) => fmtDate(r.real_date) },
+    ]} /></Loader></Card>
+    <Card title="Доставки"><div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}><span className="muted">Превозвачи, навла, транспортни документи и ППП се управляват централно в модула Логистика, без да се показват тук като финансови и спедиторски детайли.</span><Link to={`/logistics?tab=deliveries&pid=${pid}`} className="btn sm">Отвори доставките →</Link></div></Card>
     <Card title="Механизация на обекта" pad={false}><Table rows={d?.allocations || []} empty={<Empty title="Няма разпределена техника" />} cols={[
       { key: 'asset', title: 'Техника', render: (r: any) => `${r.asset_code} — ${r.asset_name}${r.asset_plate ? ' (' + r.asset_plate + ')' : ''}` },
       { key: 'period', title: 'Период', render: (r: any) => `${fmtDate(r.date_from)} → ${fmtDate(r.date_to)}` },

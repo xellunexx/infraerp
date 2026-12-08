@@ -1,10 +1,12 @@
 // Логистика: доставки до обект с артикели, техника (активи) и разпределението й по обекти, портфолио и обеден изглед.
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, on } from './core.js';
+import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, on, setting } from './core.js';
 import { withLinks } from './links.js';
 import { fulfilRequest } from './routes_warehouse.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
 import { registerEditor } from './editors.js';
+import { orderTerms, orderPhase, workCalendar, ORDER_PHASE_LABELS } from './calc.js';
+import { orderDates, localToday } from './payments.js';
 
 const DELIVERY_KINDS = ['to_site', 'return', 'other'];
 const DELIVERY_STATUSES = ['planned', 'in_transit', 'delivered', 'cancelled'];
@@ -24,11 +26,69 @@ export default function mountLogistics(app, db) {
   };
   const optPid = (req, v) => { const pid = v == null || v === '' ? null : Number(v); if (pid != null) needLog(req, pid); return pid; };
 
+  // ---- доставчици и количествена сметка (DESIGN §7.1): производител, отговорник и броячът са един запис, броячът се извежда всеки път
+  const ownerLabel = owner => owner === 'technical' ? 'Технически р-л' : 'Логистика';
+  const procurementSql = `SELECT l.*, pr.supplier AS product_supplier, COALESCE(ls.name, ps.name) AS supplier_name, COALESCE(l.supplier_id, ps.id) AS supplier_ref_id,
+      COALESCE((SELECT SUM(i.qty) FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id WHERE i.project_line_id = l.id AND o.status != 'cancelled'), 0) AS ordered_now
+    FROM project_lines l LEFT JOIN products pr ON pr.id = l.product_id
+    LEFT JOIN suppliers ls ON ls.id = l.supplier_id LEFT JOIN suppliers ps ON ps.id IS NULL OR LOWER(ps.name) = LOWER(pr.supplier)
+    WHERE l.project_id = ? AND l.removed = 0 ORDER BY l.sort, l.id`;
+  const lineOut = r => ({ ...r, supplier_id: r.supplier_ref_id ?? null, order_owner_label: ownerLabel(r.order_owner),
+    counter: { contracted: r.qty, ordered: r.ordered_now || 0, remaining: Math.max(0, (r.qty || 0) - (r.ordered_now || 0)) },
+    status: (r.qty || 0) - (r.ordered_now || 0) > 0 ? 'not_ordered' : 'ordered', status_label: (r.qty || 0) - (r.ordered_now || 0) > 0 ? 'Не е поръчано' : 'Поръчано',
+    ordered_now: undefined, supplier_ref_id: undefined, product_supplier: undefined });
+
+  app.get('/api/suppliers', h(req => {
+    need(req.user, 'logistics');
+    return db.prepare('SELECT * FROM suppliers WHERE active = 1 ORDER BY name').all();
+  }));
+  app.post('/api/suppliers', h(req => tx(db, () => {
+    need(req.user, 'logistics', 'write');
+    const b = req.body || {}, name = reqStr(b.name, 'Доставчик');
+    if (db.prepare('SELECT 1 FROM suppliers WHERE LOWER(name) = LOWER(?)').get(name)) throw bad('Доставчик с това име вече има');
+    const id = Number(db.prepare('INSERT INTO suppliers(name, country, city, address, contact, email, phone, lang) VALUES (?,?,?,?,?,?,?,?)')
+      .run(name, b.country || null, b.city || null, b.address || null, b.contact || null, b.email || null, b.phone || null, b.lang === 'en' ? 'en' : 'bg').lastInsertRowid);
+    record(db, req.user, { type: 'supplier.created', entity_type: 'supplier', entity_id: id, action: 'create', after: { name }, module: 'logistics' });
+    return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id);
+  })));
+
+  app.get('/api/projects/:pid/procurement', h(req => {
+    needLog(req, Number(req.params.pid));
+    const rows = db.prepare(procurementSql).all(Number(req.params.pid)).map(lineOut);
+    return { project: pick(project(req.params.pid), ['id', 'code', 'name']), lines: rows,
+      suppliers: db.prepare('SELECT id, name, country, city, address, contact, email, phone, lang FROM suppliers WHERE active = 1 ORDER BY name').all() };
+  }));
+  app.patch('/api/project-lines/:id', h(req => tx(db, () => {
+    need(req.user, 'logistics', 'write');
+    const cur = db.prepare('SELECT * FROM project_lines WHERE id = ?').get(Number(req.params.id));
+    if (!cur) throw new HttpError(404, 'Няма такъв ред от количествената сметка');
+    needLog(req, cur.project_id, 'write');
+    const b = req.body || {}, f = {};
+    if (b.supplier_id !== undefined) {
+      f.supplier_id = b.supplier_id == null || b.supplier_id === '' ? null : Number(b.supplier_id);
+      if (f.supplier_id != null && !db.prepare('SELECT 1 FROM suppliers WHERE id = ? AND active = 1').get(f.supplier_id)) throw bad('Няма такъв доставчик');
+    }
+    if (b.order_owner !== undefined) {
+      if (!['logistics', 'technical'].includes(b.order_owner)) throw bad('Отговорникът е Логистика или Технически р-л');
+      f.order_owner = b.order_owner;
+    }
+    if (b.transport_by_logistics !== undefined) f.transport_by_logistics = b.transport_by_logistics ? 1 : 0;
+    updateRow(db, 'project_lines', cur.id, f, b.row_version);
+    const auditId = audit(db, req.user, { project_id: cur.project_id, entity_type: 'project_line', entity_id: cur.id, action: 'update', before: pick(cur, Object.keys(f)), after: f, module: 'logistics' });
+    if (f.supplier_id !== undefined && f.supplier_id !== cur.supplier_id)
+      emit(db, req.user, { type: 'project_line.supplier_changed', origin: 'logistics', project_id: cur.project_id, entity_type: 'project_line', entity_id: cur.id,
+        dedupe_key: `project_line.supplier_changed:${cur.id}:${auditId}`, prev: { supplier_id: cur.supplier_id }, next: { supplier_id: f.supplier_id }, affected: ['technical'] });
+    const row = db.prepare(procurementSql.replace('l.project_id = ?', 'l.id = ?')).get(cur.id);
+    return lineOut(row);
+  })));
+
   const delivView = `SELECT d.*, p.code AS project_code, p.name AS project_name, c.name AS customer_name,
       v.code AS vehicle_code, v.name AS vehicle_name, v.plate AS vehicle_plate, u.full_name AS created_by_name,
+      so.code AS supplier_order_code, so.supplier AS supplier_order_supplier, so.specifics AS supplier_order_specifics,
       (SELECT COUNT(*) FROM delivery_items i WHERE i.delivery_id = d.id) AS items_count,
-      (SELECT GROUP_CONCAT(pr.name || ' ×' || i.qty, char(10)) FROM delivery_items i JOIN products pr ON pr.id = i.product_id WHERE i.delivery_id = d.id) AS items_summary
+      (SELECT GROUP_CONCAT(pr.name || ' ×' || i.qty, char(10)) FROM delivery_items i LEFT JOIN products pr ON pr.id = i.product_id WHERE i.delivery_id = d.id) AS items_summary
     FROM deliveries d JOIN projects p ON p.id = d.project_id JOIN customers c ON c.id = p.customer_id
+    LEFT JOIN supplier_orders so ON so.id = d.supplier_order_id
     LEFT JOIN assets v ON v.id = d.vehicle_asset_id LEFT JOIN users u ON u.id = d.created_by`;
   const allocView = `SELECT a.*, s.code AS asset_code, s.name AS asset_name, s.kind AS asset_kind, s.plate AS asset_plate,
       p.code AS project_code, p.name AS project_name, u.full_name AS created_by_name
@@ -39,19 +99,29 @@ export default function mountLogistics(app, db) {
       (SELECT a.project_id FROM asset_allocations a JOIN projects p ON p.id = a.project_id
         WHERE a.asset_id = s.id AND a.status IN ${LIVE_ALLOC} ORDER BY a.id DESC LIMIT 1) AS allocated_project_id
     FROM assets s`;
-  const deliveryItems = (deliveryId) => db.prepare(`SELECT i.id, i.product_id, i.qty, pr.code AS product_code, pr.name AS product_name, pr.unit
-    FROM delivery_items i JOIN products pr ON pr.id = i.product_id WHERE i.delivery_id = ? ORDER BY i.id`).all(deliveryId);
+  const deliveryItems = (deliveryId) => db.prepare(`SELECT i.id, i.product_id, i.qty, i.supplier_order_item_id, i.project_line_id, pr.code AS product_code, pr.name AS product_name, pr.unit
+    FROM delivery_items i LEFT JOIN products pr ON pr.id = i.product_id WHERE i.delivery_id = ? ORDER BY i.id`).all(deliveryId);
 
-  const checkItems = items => {
+  const checkItems = (items, excludeDeliveryId = null) => {
     if (!Array.isArray(items) || !items.length) throw bad('Доставката трябва да има поне един артикул');
     for (const it of items) {
-      if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(Number(it.product_id))) throw bad('Невалиден продукт в доставката');
-      num(it.qty, 'Количество', { min: 0.000001 });
+      const qty = num(it.qty, 'Количество', { min: 0.000001 });
+      if (it.supplier_order_item_id != null) {
+        const soi = db.prepare('SELECT * FROM supplier_order_items WHERE id = ?').get(Number(it.supplier_order_item_id));
+        if (!soi) throw bad('Няма такава позиция от поръчка към доставчик');
+        const used = db.prepare(`SELECT COALESCE(SUM(i.qty),0) q FROM delivery_items i JOIN deliveries d ON d.id = i.delivery_id
+          WHERE i.supplier_order_item_id = ? AND d.status != 'cancelled' AND (? IS NULL OR d.id != ?)`).get(soi.id, excludeDeliveryId, excludeDeliveryId).q || 0;
+        const rest = soi.qty - used;
+        if (qty > rest + 1e-9) throw bad(`Позицията не може да надвишава остатъка за превоз — остава ${rest}`);
+      } else if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(Number(it.product_id))) throw bad('Невалиден продукт в доставката');
     }
   };
   const insertItems = (deliveryId, items) => {
-    const ins = db.prepare('INSERT INTO delivery_items(delivery_id, product_id, qty) VALUES (?,?,?)');
-    for (const it of items) ins.run(deliveryId, Number(it.product_id), Number(it.qty));
+    const ins = db.prepare('INSERT INTO delivery_items(delivery_id, product_id, qty, supplier_order_item_id, project_line_id) VALUES (?,?,?,?,?)');
+    for (const it of items) {
+      const soi = it.supplier_order_item_id != null ? db.prepare('SELECT * FROM supplier_order_items WHERE id = ?').get(Number(it.supplier_order_item_id)) : null;
+      ins.run(deliveryId, it.product_id == null || it.product_id === '' ? null : Number(it.product_id), Number(it.qty), soi?.id ?? null, it.project_line_id ?? soi?.project_line_id ?? null);
+    }
   };
   const checkVehicle = v => {
     if (v == null || v === '') return null;
@@ -101,6 +171,47 @@ export default function mountLogistics(app, db) {
       logistics_fields: pick(project(pid), ['access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets']) };
   }));
 
+  // ---- Единната 7-статусна машина и ценово-свободният таб на обекта (DESIGN §7.6)
+  app.get('/api/logistics/order-statuses', h(req => {
+    need(req.user, 'logistics');
+    return { labels: ORDER_PHASE_LABELS };
+  }));
+
+  app.get('/api/projects/:pid/logistics-progress', h(req => {
+    needLog(req, Number(req.params.pid));
+    const pid = Number(req.params.pid);
+    const lines = db.prepare(`SELECT l.id AS project_line_id, l.code, l.description, l.unit, l.qty, l.order_owner, l.transport_by_logistics,
+        COALESCE(s.name, pr.supplier) AS supplier_name, s.id AS supplier_id,
+        i.id AS supplier_order_item_id, i.qty AS ordered_qty, o.id AS order_id
+      FROM project_lines l LEFT JOIN suppliers s ON s.id = l.supplier_id LEFT JOIN products pr ON pr.id = l.product_id
+      LEFT JOIN supplier_order_items i ON i.project_line_id = l.id LEFT JOIN supplier_orders o ON o.id = i.order_id AND o.status != 'cancelled'
+      WHERE l.project_id = ? AND l.removed = 0 ORDER BY COALESCE(s.name, pr.supplier), l.sort, l.id`).all(pid);
+    const orders = [...new Set(lines.map(l => l.order_id).filter(Boolean))].map(id => db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(id));
+    const meta = new Map(orders.map(o => {
+      const merged = { ...o, ...orderDates(db, o) };
+      const items = db.prepare('SELECT * FROM supplier_order_items WHERE order_id = ?').all(o.id)
+        .map(i => ({ ...i, delivered_qty: db.prepare(`SELECT COALESCE(SUM(x.qty),0) q FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = ? AND dd.status = 'delivered'`).get(i.id).q || 0 }));
+      const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
+      const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today: localToday() });
+      const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
+      const ph = orderPhase(merged, items, deliveries, terms, localToday());
+      return [o.id, { order: o, terms, ph, deliveries }];
+    }));
+    const rows = lines.map(l => {
+      const m = l.order_id ? meta.get(l.order_id) : null;
+      const ds = m ? db.prepare('SELECT * FROM deliveries WHERE supplier_order_id = ? ORDER BY id DESC').all(l.order_id) : [];
+      const trip = ds.find(d => d.status === 'in_transit') || ds.find(d => d.status === 'delivered') || ds[0] || null;
+      return { project_line_id: l.project_line_id, line_code: l.code, description: l.description, unit: l.unit, qty: l.qty,
+        supplier_id: l.supplier_id, supplier: l.supplier_name || '—', owner: l.order_owner, transport_by_logistics: !!l.transport_by_logistics,
+        order_id: l.order_id || null, supplier_order_item_id: l.supplier_order_item_id || null, ordered_qty: l.ordered_qty || 0,
+        phase: m?.ph.phase || 'not_ordered', status: m?.ph.label || ORDER_PHASE_LABELS.not_ordered, late: !!m?.ph.late,
+        expected_date: trip?.expected_arrival || m?.terms.expected_arrival || m?.terms.ready_date || null,
+        real_date: trip?.delivered_on || m?.order.ready_confirmed_at || null };
+    });
+    const clean = rows.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !/eur|price|cost|amount|freight|driver_contact|carrier_contact/.test(k))));
+    return { rows: clean };
+  }));
+
   // ---- Доставки
   app.get('/api/deliveries', h(req => {
     need(req.user, 'logistics');
@@ -136,13 +247,14 @@ export default function mountLogistics(app, db) {
     return { ...db.prepare(`${delivView} WHERE d.id = ?`).get(id), items: deliveryItems(id) };
   })));
   // one write path (server/editors.js): this route and an approved change request both edit a delivery through editDelivery
-  const DELIVERY_EDIT = ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id', 'status', 'items'];
+  const DELIVERY_EDIT = ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id', 'status', 'items', 'freight_eur', 'freight_with_project', 'departure_date', 'expected_arrival', 'delivered_on', 'unloading_contact', 'driver_name', 'driver_contact', 'vehicle_plate_text', 'packaging', 'delivery_note'];
   const editDelivery = (user, id, body, { guard } = {}) => {
     const d = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(Number(id));
     if (!d) throw new HttpError(404, 'Няма такава доставка');
     guard?.(d);
     const b = body || {};
-    const f = pick(b, ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id']);
+    const f = pick(b, ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id', 'freight_eur', 'departure_date', 'expected_arrival', 'delivered_on', 'unloading_contact', 'driver_name', 'driver_contact', 'vehicle_plate_text', 'packaging', 'delivery_note']);
+    if (b.freight_with_project !== undefined) f.freight_with_project = b.freight_with_project ? 1 : 0;
     if (f.kind !== undefined && !DELIVERY_KINDS.includes(f.kind)) throw bad('Невалиден вид доставка');
     if (f.planned_date !== undefined) f.planned_date = reqDate(f.planned_date, 'Планирана дата', { required: false });
     if (f.pallets !== undefined) f.pallets = f.pallets === '' || f.pallets === null ? null : num(f.pallets, 'Палети', { min: 0 });
@@ -154,8 +266,19 @@ export default function mountLogistics(app, db) {
       if (!DELIVERY_FLOW[d.status]?.includes(b.status)) throw bad(`Статусът не може да мине от „${d.status}“ към „${b.status}“`);
       f.status = b.status;
     }
+    if (f.delivered_on) {
+      if (!['in_transit', 'delivered'].includes(f.status || d.status)) throw bad('Доставката трябва първо да е на път');
+      f.status = 'delivered';
+    }
+    if (d.supplier_order_id && (f.status || d.status) === 'in_transit' && d.status !== 'in_transit') {
+      const merged = { ...d, ...f }, today = new Date().toISOString().slice(0, 10);
+      if (!merged.carrier) throw bad('За тръгване въведете превозвач');
+      if (merged.freight_eur == null) throw bad('За тръгване въведете цена на превоза');
+      if (!merged.departure_date) throw bad('За тръгване въведете дата на тръгване');
+      if (merged.departure_date > today) throw bad('Доставката не е тръгнала — датата на тръгване е в бъдещето');
+    }
     if (b.items !== undefined) {
-      checkItems(b.items);
+      checkItems(b.items, d.id);
       db.prepare('DELETE FROM delivery_items WHERE delivery_id = ?').run(d.id);
       insertItems(d.id, b.items);
     }
@@ -184,6 +307,35 @@ export default function mountLogistics(app, db) {
     need(req.user, 'logistics', 'write');
     return editDelivery(req.user, req.params.id, req.body, { guard: d => needLog(req, d.project_id, 'write') });
   })));
+
+  // ---- Бланки (DESIGN §7.5): текстът е настройка, датите и списъците идват от записите; нищо не се пише в браузъра
+  app.get('/api/deliveries/:id/letters/:n', h(req => {
+    const d = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(Number(req.params.id));
+    if (!d) throw new HttpError(404, 'Няма такава доставка');
+    needLog(req, d.project_id);
+    const n = Number(req.params.n), lang = req.query.lang === 'en' ? 'en' : 'bg';
+    if (![1, 2, 3].includes(n)) throw bad('Бланката е 1, 2 или 3');
+    if (n !== 1 && lang !== 'bg') throw bad('Тази бланка е само на български');
+    const key = `letter_tpl_${n}_${lang}`;
+    let text = setting(db, key, null);
+    if (!text) throw bad('Липсва шаблон в настройките');
+    const p = project(d.project_id), o = d.supplier_order_id ? db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(d.supplier_order_id) : null;
+    const sup = o?.supplier_id ? db.prepare('SELECT * FROM suppliers WHERE id = ?').get(o.supplier_id) : null;
+    const items = deliveryItems(d.id).map(i => `${i.product_name || db.prepare('SELECT description FROM project_lines WHERE id = ?').get(i.project_line_id)?.description || 'позиция'} ×${i.qty}`).join('; ');
+    const vals = {
+      order_code: o?.code || '—', project_name: p?.name || '', project_address: d.address || p?.site_address || '',
+      supplier_address: sup ? [sup.address, sup.city, sup.country].filter(Boolean).join(', ') : (o?.supplier || ''),
+      loading_place: sup ? [sup.country, sup.city].filter(Boolean).join('/') : (o?.supplier || ''),
+      ready_date: o?.ready_confirmed_at || d.planned_date || '', expected_date: d.expected_arrival || d.planned_date || '',
+      cargo: [d.pallets ? `${d.pallets} палети` : '', d.packaging || ''].filter(Boolean).join(', ') || items,
+      unloading: d.unloading || p?.unloading_notes || '', carrier: d.carrier || '', vehicle_plate: d.vehicle_plate_text || d.vehicle_plate || '',
+      driver_contact: d.driver_contact || '', items };
+    for (const [k, v] of Object.entries(vals)) text = text.replaceAll(`{${k}}`, v ?? '');
+    if (/\{[a-z_]+\}/.test(text)) throw bad('В шаблона има непопълнен прочетен маркер');
+    const firstBreak = text.indexOf('\n'), head = firstBreak >= 0 ? text.slice(0, firstBreak) : text;
+    const hasSubject = /^(Тема|Subject):\s*/.test(head);
+    return { n, lang, subject: hasSubject ? head.replace(/^(Тема|Subject):\s*/, '') : '', body: hasSubject ? (firstBreak >= 0 ? text.slice(firstBreak + 1) : '') : text, text };
+  }));
 
   // ---- Техника (активи)
   app.get('/api/assets', h(req => { need(req.user, 'logistics'); return hideForeignProject(db, req.user, db.prepare(`${assetView} ORDER BY s.id DESC`).all()); }));

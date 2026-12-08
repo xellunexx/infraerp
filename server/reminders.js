@@ -2,7 +2,8 @@
 // отдел/потребител. Всяко изпращане се записва в reminders_log (дедупликация: 1/ден/случай)
 // — това е историческата основа, върху която отчетите мерят „изпратено ли е, Attention ли е обърнато“.
 import { audit } from './core.js';
-import { proformaOpenSql } from './payments.js';
+import { proformaOpenSql, orderDates, localToday } from './payments.js';
+import { orderTerms, workCalendar } from './calc.js';
 
 const HOUR_MS = 3600e3;
 const THRESHOLD_H = 12;
@@ -91,6 +92,34 @@ export function sweepReminders(db) {
       for (const d of departments) insNotif.run(d, null, projectId, `⏰ ${w.label}: ${r.code || r.name || r.title || r.entity_label || '#' + r.id}`, `Чака повече от ${THRESHOLD_H} часа.`, link, 'warn', w.entity, r.id);
       for (const u of users.filter(Boolean)) insNotif.run(null, u, projectId, `⏰ ${w.label}: ${r.code || r.name || r.title || '#' + r.id}`, `Чака повече от ${THRESHOLD_H} часа.`, link, 'warn', w.entity, r.id);
       sent.push({ kind: w.kind, entity: w.entity, id: r.id });
+    }
+  }
+  // Сигнали на поръчковия двигател (DESIGN §6): „веднъж“ означава веднъж изобщо, не веднъж дневно — затова bucket = 0.
+  const today = localToday();
+  const once = (entityType, entityId, kind, notified, title, body, link, projectId, severity = 'warn') => {
+    const lr = insLog.run(entityType, entityId, kind, 0, JSON.stringify(notified));
+    if (!lr.changes) return false;
+    for (const d of notified.departments || []) insNotif.run(d, null, projectId, title, body, link, severity, entityType, entityId);
+    for (const u of (notified.users || []).filter(Boolean)) insNotif.run(null, u, projectId, title, body, link, severity, entityType, entityId);
+    sent.push({ kind, entity: entityType, id: entityId });
+    return true;
+  };
+  const orders = db.prepare("SELECT * FROM supplier_orders WHERE status NOT IN ('cancelled','delivered')").all();
+  for (const o of orders) {
+    const merged = { ...o, ...orderDates(db, o) };
+    const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
+    const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today });
+    if (!o.ready_confirmed_at && terms.ready_signal_on && today >= terms.ready_signal_on) {
+      once('supplier_order', o.id, 'interim_payment_letter', { departments: ['accounting', 'logistics'], users: [] },
+        `Изпрати писмо за междинно плащане към клиента: ${o.code}`, `Готовност по поръчката е ${terms.ready_date}.`, '/accounting', o.project_id, 'info');
+    }
+    if (!o.ready_confirmed_at && terms.ready_date && today > terms.ready_date) {
+      once('supplier_order', o.id, 'supplier_order_overdue', { departments: ['logistics'], users: [] },
+        `Просрочена поръчка към доставчик: ${o.code}`, `Готовността беше за ${terms.ready_date}; причина и нова дата се изискват.`, '/logistics', o.project_id);
+    }
+    for (const d of overrides.filter(r => r.kind === 'producer_delay' && !r.superseded_at)) {
+      once('term_override', d.id, 'producer_delay_notice', { departments: ['logistics', 'technical'], users: [] },
+        `Забавяне от производител: ${o.code}`, `Нова готовност ${d.value}. Причина: ${d.reason || '—'}`, '/logistics', o.project_id);
     }
   }
   if (sent.length) audit(db, null, { entity_type: 'reminders', action: 'sweep', after: { sent: sent.length, items: sent.slice(0, 50) }, module: 'governance' });

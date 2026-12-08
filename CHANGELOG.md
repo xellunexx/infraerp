@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-12-08 — Central logistics desk, delivery documents and module persistence
+- **Cause:** the procurement/order engine existed only as API machinery: the central Логистика module did not expose Xel's working screens, order documents disappeared at transformation, and the object tab still leaked operational/commercial detail in the delivery table.
+- **Fix:** `/logistics` now works across all objects with the object filter and three operational tabs. „Количествена сметка" edits supplier, owner and transport flag directly on the КС record, derives the contracted–ordered–remaining counter, and opens one group-order modal only for selected positions of the same supplier. The order form carries working/calendar-day terms, deferred-release authorization, order-specific transport instructions and preselected КС positions. Orders expose readiness, payment and producer-delay actions; deliveries show supplier/order, positions, freight, departure, expected and ППП dates in the seven-name machine. The delivery card has blocks А–Д, the letters modal, and a real document folder. Transformation copies every order document version into the delivery folder by reference to the same stored bytes. The object Логистика tab keeps only the price-free progress view and links detailed transport work back to the module.
+- Measured: focused module regression (`order_transform`, `delivery_trip`, `project_logistics_tab`, `logistics_module_persist`, existing `logistics`) green 8/8; transformation document regression red before (`0 !== 1`) and green after; web build exit 0; isolated :4812 database seeded through the API and headless screenshots captured at 1440/390 including after reload.
+
+## 2026-12-08 — Once-only order signals
+- **Cause:** operational reminders were day-bucketed, so a logistics warning could return every day even though the signal had already been seen.
+- **Fix:** order-term signals use a permanent dedupe bucket: the 7-working-day interim-payment letter warning, the overdue-order warning and every producer-delay notice fire once per fact. Repeating the sweep does not repeat the notification.
+- Measured: `test/terms_signals.test.mjs` green 1/1.
+
+## 2026-12-08 — Price-free project logistics progress
+- **Cause:** the object team had no supplier-progress view without commercial values and carrier contacts.
+- **Fix:** `GET /api/projects/:pid/logistics-progress` derives supplier rows from КС positions, order ownership, the shared phase machine and trip dates. It contains no money keys or carrier contacts and remains inside project access scoping. `/api/logistics/order-statuses` exposes the canonical status names for sibling modules.
+- Measured: `test/project_logistics_tab.test.mjs` green 1/1.
+## 2026-12-08 — Logistics letters
+- **Cause:** logistics correspondence was hand-written, so order facts, addresses and item lists drifted from the records.
+- **Fix:** the three delivery letters are generated from the order, supplier, project and trip records: Packing List in Bulgarian and English, forwarder quote request and notice to the technical manager. Their wording is a settings seed and edits to the setting are reflected immediately.
+- Measured: `test/delivery_letters.test.mjs` green 1/1.
+## 2026-12-08 — Delivery trips and partial quantities
+- **Cause:** a delivery could be marked in transit without the operational facts (carrier, freight, real departure), and positions copied from a supplier order had no remainder guard for partial trips.
+- **Fix:** delivery rows carry the trip fields from the spec. `in_transit` requires carrier, freight and departure today or earlier; a future departure leaves the delivery planned. `delivered_on` is the ППП fact and completes the trip. Delivery items can trace a supplier-order item, and every write validates the live remainder across non-cancelled trips.
+- Measured: `test/delivery_trip.test.mjs` green 1/1.
+## 2026-12-08 — Ready orders transform into one delivery
+- **Cause:** after production readiness there was no automatic expedition step: Logistics had to retype positions into a delivery and nothing enforced the finance gate.
+- **Fix:** `POST /api/supplier-orders/:id/ready` stores the readiness confirmation. The transformation creates one `origin='transform'` delivery only when readiness is confirmed and either the final payment is booked in the ledger or the order carries the authorized deferred-release condition. Positions are copied with `supplier_order_item_id` traceability, project site data is inherited, and an existing live transform delivery is the duplicate guard. Payment events re-check the gate through the event drain.
+- Measured: `test/order_transform.test.mjs` green 1/1. Process note: the first implementation accidentally touched non-owned `server/routes_payments.js`; it was restored byte-for-byte and the logic was moved into owned `server/routes_accounting.js`, with transformation triggered by the existing payment event.
+## 2026-12-08 — Supplier-order working-day engine
+- **Cause:** supplier orders still computed production and delivery terms in calendar days and had no producer-delay history, rolling forecast or canonical logistics phase.
+- **Fix:** `orderTerms`/`orderPhase` in `server/calc.js`. Booked advance + production working days gives the ready date; the signal date is 7 working days before it; while the advance is missing the forecast rolls from today. Producer delays are `term_overrides` rows with mandatory reason, history preserved and the latest active delay winning. The seven Bulgarian status names are exposed through one derived machine.
+- Measured: `test/order_terms.test.mjs` red before the change (`phase` undefined), green after: 1/1. One hand-computed holiday expectation in the new test was corrected after the measured engine output showed the official non-working days; no existing assertion was touched.
+## 2026-12-08 — Group supplier orders from the КС lines
+- **Cause:** a supplier order could name only one legacy КС line, so Logistics could not order several positions from one producer in one document and the remaining quantity was not enforced.
+- **Fix:** `supplier_order_items` plus group-order creation. One order has one supplier; every line belongs to the project; quantities are validated against the live remainder inside the write transaction. Cancelling the order frees its lines because the counter is derived. Orders without item rows (legacy records) still list normally.
+- Measured: `test/supplier_order_items.test.mjs` red before the change (group creation rejected), green after: 1/1. One mistaken fixture in the new red test was corrected before acceptance (the second line was not actually fully ordered); no existing assertion was touched.
+
+## 2026-12-08 — Logistics procurement: suppliers and the КС counter
+- **Cause:** the КС lines had no supplier/producer, owner or transport flag, so the central Logistics desk could not group positions into supplier orders or show the contracted–ordered–remaining counter.
+- **Fix:** a supplier registry and three additive КС fields (`supplier_id`, `order_owner`, `transport_by_logistics`). `GET /api/projects/:pid/procurement` derives the counter from live supplier-order items every time — contracted, ordered and remaining are never stored. `PATCH /api/project-lines/:id` validates supplier and owner, audits the change and emits `project_line.supplier_changed` to Technical. A product's supplier text gives the default supplier when no explicit supplier is pinned.
+- Measured: `test/procurement.test.mjs` red before the change (404 on `/api/suppliers`), green after: 1/1.
+
 ## 2026-12-07 — Change requests, phase 2: the last 8 record types get an editor, so an approved request obeys the create rules
 - **Cause:** after phase 1, 8 record types still had no edit route of their own: task, proforma, payment request, lifecycle stage, attendance, document, material request and КС line. An approved change request for them was written by the generic `updateRow` in routes_change_requests.js, with no rules beyond the column type. Measured on the old code (`test/change_request_phase2.test.mjs`, red 5/5; each test stops at its first failure):
   - a task took the priority `bogus`; a proforma took the amount −10; a КС line took the quantity −5 (each request applied with 200);

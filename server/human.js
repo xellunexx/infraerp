@@ -37,6 +37,8 @@ export const EVENT_LABEL = {
   'project_line.updated': 'Променен ред от КС', 'issue.updated': 'Променен проблем',
   'delivery.updated': 'Променена доставка', 'asset.created': 'Нова техника', 'asset.updated': 'Променена техника',
   'asset_allocation.updated': 'Променено разпределение на техника', 'supplier_order.updated': 'Променена поръчка към доставчик',
+  'supplier.created': 'Нов доставчик', 'project_line.supplier_changed': 'Сменен доставчик по ред от КС',
+  'supplier_order.ready_confirmed': 'Потвърдена готовност на поръчка към доставчик', 'supplier_order.transformed': 'Поръчката към доставчик е превозена в доставка',
 };
 const ACTION = {
   create: 'създаде', add: 'добави', update: 'промени', write: 'промени', upsert: 'записа', replace: 'замени', save_lines: 'записа редовете на',

@@ -98,11 +98,22 @@ CREATE TABLE IF NOT EXISTS project_lines (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), sort INTEGER NOT NULL DEFAULT 0,
   source_offer_line_id INTEGER REFERENCES offer_lines(id), smr_type_id INTEGER REFERENCES smr_types(id), product_id INTEGER REFERENCES products(id),
   code TEXT, description TEXT NOT NULL, unit TEXT NOT NULL, qty REAL NOT NULL, unit_price REAL NOT NULL, unit_cost REAL NOT NULL DEFAULT 0,
-  tech_note TEXT, added_by_version INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0, row_version INTEGER NOT NULL DEFAULT 1, outside_contract INTEGER NOT NULL DEFAULT 0, amendment_id INTEGER);
+  tech_note TEXT, added_by_version INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0, row_version INTEGER NOT NULL DEFAULT 1, outside_contract INTEGER NOT NULL DEFAULT 0, amendment_id INTEGER,
+  supplier_id INTEGER REFERENCES suppliers(id), order_owner TEXT NOT NULL DEFAULT 'logistics', transport_by_logistics INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS project_line_recipe (
   id INTEGER PRIMARY KEY, project_line_id INTEGER NOT NULL REFERENCES project_lines(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id), norm_per_unit REAL NOT NULL, waste_pct REAL NOT NULL DEFAULT 0,
   adjustment_note TEXT, UNIQUE (project_line_id, product_id));
+
+-- module logistics (t3)
+CREATE TABLE IF NOT EXISTS suppliers (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, country TEXT, city TEXT, address TEXT,
+  contact TEXT, email TEXT, phone TEXT, lang TEXT NOT NULL DEFAULT 'bg', active INTEGER NOT NULL DEFAULT 1,
+  row_version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS supplier_order_items (
+  id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES supplier_orders(id) ON DELETE CASCADE,
+  project_line_id INTEGER NOT NULL REFERENCES project_lines(id), qty REAL NOT NULL CHECK (qty > 0),
+  UNIQUE (order_id, project_line_id));
 
 CREATE TABLE IF NOT EXISTS contracts (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL UNIQUE REFERENCES projects(id),
@@ -173,9 +184,13 @@ CREATE TABLE IF NOT EXISTS deliveries (
   kind TEXT NOT NULL DEFAULT 'to_site', planned_date TEXT, status TEXT NOT NULL DEFAULT 'planned', carrier TEXT, courier_office TEXT,
   pallets INTEGER, palletized INTEGER NOT NULL DEFAULT 1, vehicle_asset_id INTEGER REFERENCES assets(id), unloading TEXT, address TEXT,
   access_notes TEXT, note TEXT, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  row_version INTEGER NOT NULL DEFAULT 1);
+  row_version INTEGER NOT NULL DEFAULT 1,
+  supplier_order_id INTEGER REFERENCES supplier_orders(id), origin TEXT NOT NULL DEFAULT 'manual', origin_note TEXT,
+  freight_eur REAL, freight_with_project INTEGER, departure_date TEXT, expected_arrival TEXT, delivered_on TEXT,
+  unloading_contact TEXT, driver_name TEXT, driver_contact TEXT, vehicle_plate_text TEXT, packaging TEXT, delivery_note TEXT);
 CREATE TABLE IF NOT EXISTS delivery_items (id INTEGER PRIMARY KEY, delivery_id INTEGER NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
-  product_id INTEGER NOT NULL REFERENCES products(id), qty REAL NOT NULL);
+  product_id INTEGER REFERENCES products(id), qty REAL NOT NULL,
+  supplier_order_item_id INTEGER REFERENCES supplier_order_items(id), project_line_id INTEGER REFERENCES project_lines(id));
 
 CREATE TABLE IF NOT EXISTS proformas (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), kind TEXT NOT NULL DEFAULT 'advance',
@@ -219,7 +234,10 @@ CREATE TABLE IF NOT EXISTS supplier_orders (
   total_eur REAL NOT NULL DEFAULT 0, advance_eur REAL NOT NULL DEFAULT 0, advance_paid_at TEXT,
   prod_days REAL, final_paid_at TEXT, transport_days REAL, status TEXT NOT NULL DEFAULT 'ordered',
   note TEXT, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  row_version INTEGER NOT NULL DEFAULT 1);
+  row_version INTEGER NOT NULL DEFAULT 1,
+  supplier_id INTEGER REFERENCES suppliers(id), owner_dept TEXT NOT NULL DEFAULT 'logistics', days_unit TEXT NOT NULL DEFAULT 'calendar',
+  release_condition TEXT NOT NULL DEFAULT 'final_payment', release_note TEXT, specifics TEXT,
+  ready_confirmed_at TEXT, ready_confirmed_by INTEGER REFERENCES users(id), ordered_on TEXT);
 
 CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id), entity_type TEXT, entity_id INTEGER, category TEXT NOT NULL,
