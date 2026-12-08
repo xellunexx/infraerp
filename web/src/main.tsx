@@ -7,6 +7,7 @@ import { Customers } from './pages/Customers';
 import { Catalog } from './pages/Catalog';
 import { Offers, OfferEditor } from './pages/Offers';
 import { Contracts } from './pages/Contracts';
+import { ContractScreen } from './pages/contract/ContractScreen';
 import { Projects } from './pages/Projects';
 import { ProjectCard } from './pages/ProjectCard';
 import { Notifications, Settings } from './pages/Admin';
@@ -57,6 +58,7 @@ function Shell() {
   else if (seg[1] === 'projects') page = <Projects />;
   else if (seg[1] === 'offers' && seg[2]) page = <OfferEditor id={Number(seg[2])} />;
   else if (seg[1] === 'offers') page = <Offers />;
+  else if (seg[1] === 'contracts' && seg[2]) page = <ContractScreen id={Number(seg[2])} />;
   else if (seg[1] === 'contracts') page = <Contracts />;
   else if (seg[1] === 'technical' && seg[2]) page = <TechnicalProject id={Number(seg[2])} />;
   else if (seg[1] === 'technical') page = <Technical />;

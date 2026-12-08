@@ -1,0 +1,225 @@
+import React, { useState } from 'react';
+import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
+import { Card, Empty, Field, Kpi, Link, Loader, Modal, Progress, Status, useAction, useAuth, useCan, useCurrency, useLoad } from '../../ui';
+import { PaymentSchedule } from './PaymentSchedule';
+import { ContractCalendar } from '../../Calendar';
+
+// R-M1/R-M2: one screen per contract in the „Договори“ module. Every value comes from
+// GET /api/contracts/:id (the same view the project card reads) and every edit writes to the
+// database through the existing APIs — nothing is kept only in the browser. Computed dates and
+// sums render the engine's answer (contractTerms, milestones) as-is; they are never recomputed here.
+// T8a — zones 1 and 2. Zones 3 (T8b) and 4 (T8c) land in their own slices.
+
+const KIND_LABEL: Record<string, string> = { standard: 'Образец Инфра Концепт', client_template: 'Образец клиент/Обществена поръчка' };
+const SUBJECT_LABEL: Record<string, string> = { supply_install: 'Доставка и монтаж', supply_only: 'Само доставка', service_only: 'Само услуга', other: 'Друго' };
+
+function Trace({ o }: { o: any }) {
+  if (!o) return null;
+  if (o.kind === 'annex') return <div className="trace small muted">{o.annex_text || `Актуализирано по Анекс №${o.amendment ?? '—'}`} · {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
+  return <div className="trace small muted">по формула {fmtDate(o.formula_value)} · ръчно от {o.by_name || '—'} на {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
+}
+
+// An engine date with its trace and — for a contracts writer on a working-day contract — the pin editor.
+function TermDate({ label, term, field, editable, onPin, onClear, busy }: {
+  label: string; term: any; field: string; editable: boolean; busy: boolean;
+  onPin: (field: string, term: any) => void; onClear: (field: string) => void;
+}) {
+  return <div className="term">
+    <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
+      <span className="muted small" style={{ minWidth: 170 }}>{label}</span>
+      <b>{term?.value ? fmtDate(term.value) : '—'}</b>
+      {editable && <>
+        <button className="ghost sm" title="Задай ръчно (следи се кой, кога и защо)" disabled={busy} onClick={() => onPin(field, term)}>✎</button>
+        {term?.override && <button className="ghost sm" title="Върни към формулата" disabled={busy} onClick={() => onClear(field)}>✕</button>}
+      </>}
+    </div>
+    <Trace o={term?.override} />
+  </div>;
+}
+
+export function ContractScreen({ id }: { id: number }) {
+  const c = useLoad<any>(`/contracts/${id}`);
+  const cur = useCurrency();
+  const can = useCan();
+  const { state } = useAuth();
+  const { run, busy } = useAction();
+  const [pin, setPin] = useState<{ field: string; value: string; reason: string } | null>(null);
+  const d = c.data;
+  if (!d) return <>
+    <div className="page-head"><h1>Договор</h1><span className="spacer" /><Link to="/contracts" className="muted">← Всички договори</Link></div>
+    <Loader state={c}><Empty title="Няма такъв договор" /></Loader>
+  </>;
+
+  const pid = d.project_id;
+  const write = can('contracts', 'write');
+  const writeProject = can('projects', 'write');
+  const draft = d.status === 'draft' && write;
+  const working = d.days_unit === 'working';
+  const t = d.terms || {};
+  const vatPct = Number(state.settings.vat_pct ?? 20);
+  const gross = d.total == null ? null : Math.round(d.total * (1 + vatPct / 100) * 100) / 100;
+
+  const patchContract = (body: any, ok = 'Записано') => run(async () => {
+    await api.patch(`/projects/${pid}/contract`, { ...body, row_version: d.row_version }); await c.reload();
+  }, ok);
+  const patchProject = (body: any, ok = 'Записано') => run(async () => {
+    await api.patch(`/projects/${pid}`, { ...body, row_version: undefined }); await c.reload();
+  }, ok);
+  const num = (v: string) => v === '' ? null : Number(v);
+  const dayInput = (field: string, label: string, editable: boolean) => (
+    <Field label={label}>
+      <input type="number" min="0" step="1" disabled={!editable || busy} defaultValue={d[field] ?? ''} key={field + String(d[field]) + String(d.row_version)}
+        onBlur={e => { const v = e.target.value; if (String(v) !== String(d[field] ?? '')) patchContract({ [field]: v === '' ? null : num(v) }); }} />
+    </Field>
+  );
+  const pinable = working && write;
+  const openPin = (field: string, term: any) => setPin({ field, value: term?.override?.value || term?.value || '', reason: '' });
+  const clearPin = (field: string) => run(async () => { await api.del(`/projects/${pid}/contract/terms/${field}`); await c.reload(); }, 'Срокът е върнат към формулата');
+
+  const supplyOnly = d.subject_kind === 'supply_only';
+  const serviceOnly = d.subject_kind === 'service_only';
+
+  return <>
+    <div className="page-head">
+      <h1>Договор {d.code}</h1>
+      <span className="spacer" />
+      <Link to="/contracts" className="muted">← Всички договори</Link>
+    </div>
+    <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
+      <span><b>Обект:</b> <Link to={`/projects/${pid}`}>{d.project_code} — {d.project_name}</Link></span>
+      <span><b>Клиент:</b> {d.customer_name}</span>
+      <span><b>Статус:</b> <Status value={d.status} /></span>
+    </div>
+
+    {/* Зона 1 — петте карти и двете бележки, в размера и с имената от заданието */}
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 14 }}>
+      <div className="kpi"><div className="label">ИЗПЪЛНЕНИЕ</div>
+        <div className="value">{d.progress_pct ?? 0}%</div>
+        <Progress pct={d.progress_pct ?? 0} />
+      </div>
+      <div className="kpi"><div className="label">СТОЙНОСТ НА ДОГОВОРА</div>
+        <div className="value">{fmtMoney(d.total, cur)}</div>
+        <div className="sub">без ДДС · {fmtMoney(gross, cur)} с ДДС</div>
+      </div>
+      <div className="kpi"><div className="label">ДОГОВОР №</div>
+        <div className="value">{d.code}</div>
+        <div className="sub">{d.subject_text || SUBJECT_LABEL[d.subject_kind] || '—'}</div>
+      </div>
+      <div className="kpi"><div className="label">СРОК НА ДОГОВОРА</div>
+        {working && t.card4?.from
+          ? <>
+            <div className="value" style={{ fontSize: 15 }}>{fmtDate(t.card4.from)} — {fmtDate(t.card4.to)}</div>
+            {t.card4.shift_wd ? <div className="sub">изместен с {t.card4.shift_wd} р.д.</div> : <div className="sub">в работни дни</div>}
+          </>
+          : <div className="value" style={{ fontSize: 15 }}>{d.final_deadline ? `до ${fmtDate(d.final_deadline)}` : '—'}</div>}
+      </div>
+      <div className="kpi"><div className="label">ОТГОВОРНИЦИ</div>
+        <div className="sub" style={{ marginTop: 4 }}><b>Техник:</b> {d.technical_name || '—'}</div>
+        <div className="sub"><b>Бригадир:</b> {d.brigadier_name || '—'}</div>
+      </div>
+    </div>
+
+    <div className="grid g2" style={{ marginBottom: 14 }}>
+      <Card title="СПЕЦИФИКА ПО ИЗПЪЛНЕНИЕТО НА ОБЕКТА">
+        <textarea rows={4} style={{ width: '100%' }} disabled={!writeProject || busy} defaultValue={d.execution_notes || ''} key={'ex' + String(d.row_version) + String(d.execution_notes)}
+          placeholder="Уточнения по изпълнението на обекта — спешност, достъп, последователност…"
+          onBlur={e => { if ((e.target.value || '') !== (d.execution_notes || '')) patchProject({ execution_notes: e.target.value || null }, 'Спецификата е записана'); }} />
+        {!writeProject && <div className="small muted">Само за четене — нямате право на запис по обекта.</div>}
+      </Card>
+      <Card title="СПЕЦИАЛНИ УСЛОВИЯ / ДОПЪЛНИТЕЛНИ ДОГОВОРКИ">
+        <textarea rows={4} style={{ width: '100%' }} disabled={!write || busy} defaultValue={d.special_terms || ''} key={'st' + String(d.row_version)}
+          placeholder="Специални условия и допълнителни договорки към договора…"
+          onBlur={e => { if ((e.target.value || '') !== (d.special_terms || '')) patchContract({ special_terms: e.target.value || null }, 'Условията са записани'); }} />
+      </Card>
+    </div>
+
+    {/* Зона 2 — уточнението на договора: ред 1 образец/предмет/дата, ред 2 базова дата/окончателно плащане/писмо, ред 3 срокове */}
+    <Card title="Уточнение на договора">
+      {d.status !== 'draft' && <div className="alert">Договорените клаузи са заключени — промени се правят с анекс. Дневните срокове се уточняват и след подпис, а всяка ръчна дата носи следа кой, кога и защо я е задал.</div>}
+      <div className="form c3">
+        <Field label="Източник на образец">
+          <select disabled={!draft || busy} value={d.contract_kind || 'standard'} onChange={e => patchContract({ contract_kind: e.target.value })}>
+            {Object.entries(KIND_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="Предмет">
+          <select disabled={!draft || busy} value={d.subject_kind || 'supply_install'} onChange={e => patchContract({ subject_kind: e.target.value })}>
+            {Object.entries(SUBJECT_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="Дата на сключване">
+          <input type="date" value={d.signed_on || ''} disabled title="Записва се при подписване или при потвърден документ в Секция А" readOnly />
+        </Field>
+        {(d.subject_kind === 'other' || d.subject_text) && <Field label="Предмет (свободен текст)" full>
+          <input disabled={!write || busy} defaultValue={d.subject_text || ''} key={'subj' + String(d.row_version)}
+            onBlur={e => { if ((e.target.value || '') !== (d.subject_text || '')) patchContract({ subject_text: e.target.value || null }); }} />
+        </Field>}
+      </div>
+
+      <div className="form c3" style={{ marginTop: 8 }}>
+        <div className="term-block">
+          <TermDate label="Базова дата (Ден 0)" term={t.base_date} field="base_date" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} />
+        </div>
+        <Field label="Срок за окончателно плащане, р.д.">
+          <input type="number" min="0" step="1" disabled={!draft || busy} defaultValue={d.final_payment_days ?? ''} key={'fp' + String(d.row_version)}
+            onBlur={e => { const v = e.target.value; if (String(v) !== String(d.final_payment_days ?? '')) patchContract({ final_payment_days: v === '' ? null : num(v) }); }} />
+        </Field>
+        <div className="term-block">
+          <Field label="Изисква писмо за готовност">
+            <select disabled={!draft || busy} value={d.readiness_letter_required ? '1' : '0'} onChange={e => patchContract({ readiness_letter_required: e.target.value === '1' ? 1 : 0 })}>
+              <option value="0">Не</option><option value="1">Да</option>
+            </select>
+          </Field>
+          {!!d.readiness_letter_required && <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
+            <span className="muted small">Дата на писмото:</span>
+            <b>{d.readiness_date ? fmtDate(d.readiness_date) : '—'}</b>
+            {write && <button className="ghost sm" disabled={busy} title="Въведи датата на полученото писмо"
+              onClick={() => { const v = window.prompt('Дата на писмото за готовност (ГГГГ-ММ-ДД):', d.readiness_date || ''); if (v) run(async () => { await api.put(`/projects/${pid}/contract/facts/readiness_date`, { value: v }); await c.reload(); }, 'Датата на писмото е записана'); }}>✎</button>}
+          </div>}
+        </div>
+      </div>
+
+      {!supplyOnly && !serviceOnly && <h4 style={{ margin: '14px 0 4px' }}>Производство и доставка</h4>}
+      {!supplyOnly && !serviceOnly && <div className="form c3">
+        {dayInput('prod_delivery_days', 'Договорен срок към клиент: производство и доставка, р.д.', write)}
+        {dayInput('internal_prod_days', 'Вътрешен срок за производство, р.д.', write)}
+        {dayInput('internal_delivery_days', 'Вътрешен срок за доставка, р.д.', write)}
+        <div className="term-block"><TermDate label="Крайна дата за производство" term={t.prod_end} field="prod_end" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
+        <div className="term-block">
+          <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
+            <span className="muted small" style={{ minWidth: 170 }}>ПАУЗА</span>
+            {t.pause?.active ? <span className="badge bad">ПАУЗА от {fmtDate(t.pause.from)}</span> : <span>—</span>}
+          </div>
+          {t.pause?.active && <div className="small muted">ПАУЗА: {(t.pause.reasons || []).map((r: string) => ({ payment: 'Очаква междинно плащане', readiness: 'Очаква писмо за готовност' } as Record<string, string>)[r] || r).join(' / ')}</div>}
+        </div>
+        <div className="term-block"><TermDate label="Краен срок за доставка" term={t.delivery_deadline} field="delivery_deadline" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
+      </div>}
+
+      {!supplyOnly && <h4 style={{ margin: '14px 0 4px' }}>Монтаж</h4>}
+      {!supplyOnly && <div className="form c3">
+        {dayInput('install_days', 'Срок за монтаж, р.д.', write)}
+        <div className="term-block"><TermDate label="Начало на монтажа" term={t.install_start} field="install_start" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
+        <div className="term-block"><TermDate label="Краен срок за монтаж" term={t.install_end} field="install_end" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
+      </div>}
+      {!working && <div className="small muted" style={{ marginTop: 8 }}>Договорът се брои в календарни дни — автоматичните срокове в работни дни и ръчните пинове се включват при превключване на единицата.</div>}
+    </Card>
+
+    <PaymentSchedule d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} />
+
+    <ContractCalendar pid={d.project_id} reload={d} />
+
+    {pin && <Modal title="Ръчен срок" onClose={() => setPin(null)}>
+      <p className="muted">Ръчната дата печели пред формулата и носи следа — кой, кога и защо я е задал. Зависимите срокове се пресмятат наново, освен ако и те не са заключени ръчно.</p>
+      <div className="form c2">
+        <Field label="Дата"><input type="date" value={pin.value} onChange={e => setPin({ ...pin, value: e.target.value })} /></Field>
+        <Field label="Причина"><input value={pin.reason} onChange={e => setPin({ ...pin, reason: e.target.value })} placeholder="напр. Договорено с клиента" /></Field>
+      </div>
+      <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <button className="primary" disabled={busy || !pin.value} onClick={() => run(async () => {
+          await api.put(`/projects/${pid}/contract/terms/${pin.field}`, { value: pin.value, reason: pin.reason || undefined });
+          setPin(null); await c.reload();
+        }, 'Срокът е зададен ръчно')}>Запиши</button>
+      </div>
+    </Modal>}
+  </>;
+}
