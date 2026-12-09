@@ -14,75 +14,34 @@ const PLANNED = ['Технически спецификации', 'Склад'];
 // Етапите на договора са огледало на домейн факти — сървърът отказва ръчни отметки по тях.
 const DOMAIN_STAGES = new Set(['project_card', 'contract_generation', 'contract_approval']);
 
+// R-M3: the object page stays light. The contract's home is the „Договори" module — this tab is a short read-only
+// summary (number, value, period, payment status) with a link into it; the annex regions of the project stay here.
+// Nothing is deleted on the server — the same endpoints simply have their editing screens in the module now.
 function ContractTab({ pid, onChange }: { pid: number; onChange: () => void }) {
   const c = useLoad<any>(`/projects/${pid}/contract`);
   const can = useCan();
   const cur = useCurrency();
-  const { run, busy } = useAction();
-  const f = useForm<any>({});
-  const [ver, setVer] = useState<any | null>(null);
-  const [signF, setSignF] = useState<any | null>(null);
-  useEffect(() => { if (c.data) f.setV({ template: c.data.template, special_terms: c.data.special_terms || '', delivery_deadline: c.data.delivery_deadline || '', install_start: c.data.install_start || '',
-    install_deadline: c.data.install_deadline || '', advance_pct: c.data.advance_set ? c.data.advance_pct : '', payment_terms_days: c.data.payment_terms_days,
-    contract_kind: c.data.contract_kind || 'standard', prod_delivery_days: c.data.prod_delivery_days ?? '', install_days: c.data.install_days ?? '' }); }, [c.data?.row_version]);
   const docs = useLoad<any[]>(`/projects/${pid}/documents`);
   const d = c.data;
   if (!d) return <Loader state={c}><Empty title="Няма договор за този обект" /></Loader>;
-  const write = can('contracts', 'write'), draft = d.status === 'draft' && write;
-  const daysDirty = !draft && write && (String(f.v.prod_delivery_days ?? '') !== String(d.prod_delivery_days ?? '') || String(f.v.install_days ?? '') !== String(d.install_days ?? ''));
-  const saveContract = () => run(async () => {
-    const body = draft ? { ...f.v } : { prod_delivery_days: f.v.prod_delivery_days === '' ? null : f.v.prod_delivery_days, install_days: f.v.install_days === '' ? null : f.v.install_days };
-    await api.patch(`/projects/${pid}/contract`, { ...body, row_version: d.row_version }); await c.reload();
-  }, 'Договорът е записан');
-  const special = d.template !== 'standard' || !!d.special_terms;
-  const act = (name: string, body: any = {}, ok?: string) => run(async () => { await api.post(`/projects/${pid}/contract/${name}`, body); await c.reload(); onChange(); }, ok);
+  const write = can('contracts', 'write');
+  const agreed = d.versions?.find((v: any) => v.version === d.active_version)?.total_value ?? d.total ?? null;
+  const planned = (d.payments || []).reduce((s: number, p: any) => s + (p.gross || 0), 0);
+  const paid = (d.payments || []).reduce((s: number, p: any) => s + (p.paid || 0), 0);
+  const overdue = (d.payments || []).filter((p: any) => p.status === 'overdue').length;
+  const endDate = d.final_deadline || d.install_deadline || d.delivery_deadline || null;
   return <>
-    <Card title={<span>Договор {d.code} <Status value={d.status} /> {d.active_version ? <span className="badge">версия {d.active_version}</span> : null} {d.total != null && <span className="badge" title="Стойност по договора — сумата от КС">Стойност {fmtMoney(d.total, cur)} без ДДС</span>}</span>} actions={<>
-      {(draft || daysDirty) && <button disabled={busy} onClick={saveContract}>Запис</button>}
-      {draft && <button className="primary" disabled={busy} onClick={() => act('submit', f.v.advance_pct === '' ? {} : { advance_pct: Number(f.v.advance_pct) }, 'Изпратен за одобрение')}>Изпрати за одобрение</button>}
-      {d.status === 'review' && write && <button disabled={busy} onClick={() => act('return', { note: window.prompt('Причина за връщане:') || '' }, 'Върнат за корекция')}>Върни за корекция</button>}
-      {d.status === 'review' && can('approvals', 'approve') && <button className="primary" disabled={busy} onClick={() => act('approve', {}, 'Договорът е одобрен. Създадена е версия 1.')}>Одобри</button>}
-      {d.status === 'approved' && write && <button className="primary" disabled={busy} onClick={() => setSignF({ signed_on: new Date().toISOString().slice(0, 10), install_start: d.install_start || '', install_deadline: d.install_deadline || '', ...(d.advance_set ? {} : { advance_pct: '' }) })}>Отбележи като подписан</button>}</>}>
-      {d.status === 'review' && <div className="alert warn">Чака одобрение от Управител{special ? ' (договор със специални условия)' : ''}.{can('approvals', 'approve') ? '' : ' Управителят е уведомен.'}</div>}
-      {d.status !== 'draft' && <div className="alert">Договорените клаузи са заключени — промени в количества, цени и дати се правят с анекс. Дневните срокове се уточняват и след подпис.</div>}
-      <div className="form c3">
-        <Field label="Образец"><select {...f.bind('template')} disabled={!draft}><option value="standard">Стандартен</option><option value="special">Със специални условия</option></select></Field>
-        <Field label="Вид на договора"><select {...f.bind('contract_kind')} disabled={!draft}><option value="standard">Наш образец</option><option value="client_template">По образец на възложителя</option></select></Field>
-        <Field label="Аванс % (0 = без аванс)"><input type="number" min="0" max="100" {...f.bind('advance_pct')} disabled={!draft} /></Field>
-        <Field label="Срок за плащане (дни)"><input type="number" min="0" {...f.bind('payment_terms_days')} disabled={!draft} /></Field>
-        <Field label="Срок производство + доставка (дни)"><input type="number" min="0" {...f.bind('prod_delivery_days')} disabled={!write} /></Field>
-        <Field label="Срок за монтаж (дни)"><input type="number" min="0" {...f.bind('install_days')} disabled={!write} /></Field>
-        <Field label="Срок за доставка"><input type="date" {...f.bind('delivery_deadline')} disabled={!draft} /></Field>
-        <Field label="Начало на монтажа"><input type="date" {...f.bind('install_start')} disabled={!draft} /></Field>
-        <Field label="Краен срок за монтаж"><input type="date" {...f.bind('install_deadline')} disabled={!draft} /></Field>
-        <Field label="Специални условия (от Управител или Оферти)" full><textarea {...f.bind('special_terms')} disabled={!draft} /></Field>
+    <Card title={<span>Договор {d.code} <Status value={d.status} /></span>}
+      actions={<Link className="btn sm primary" to={`/contracts/${d.id}`}>Отвори в Договори</Link>}>
+      <div className="row" style={{ gap: 24, flexWrap: 'wrap' }}>
+        <div><div className="muted small">Стойност без ДДС</div><b>{agreed != null ? `${fmtMoney(agreed)} ${cur}` : '—'}</b></div>
+        <div><div className="muted small">Период</div><b>{d.signed_on ? `${fmtDate(d.signed_on)} — ${endDate ? fmtDate(endDate) : '…'}` : 'неподписан'}</b></div>
+        <div style={{ minWidth: 220 }}><div className="muted small">Плащания — {fmtMoney(paid)} от {fmtMoney(planned)} {cur} с ДДС{overdue ? ` · ${overdue} просрочени` : ''}</div>
+          <Progress pct={planned ? Math.min(100, Math.round(paid / planned * 100)) : 0} /></div>
       </div>
     </Card>
-    {signF && <Modal title={`Подписване на ${d.code}`} onClose={() => setSignF(null)}>
-      <p className="muted">Монтажният прозорец се уточнява при подписване и се записва в договора.</p>
-      <div className="form c3">
-        <Field label="Дата на подписване"><input type="date" value={signF.signed_on} onChange={e => setSignF({ ...signF, signed_on: e.target.value })} /></Field>
-        <Field label="Начало на монтажа"><input type="date" value={signF.install_start} onChange={e => setSignF({ ...signF, install_start: e.target.value })} /></Field>
-        <Field label="Краен срок за монтаж"><input type="date" value={signF.install_deadline} onChange={e => setSignF({ ...signF, install_deadline: e.target.value })} /></Field>
-        {signF.advance_pct !== undefined && <Field label="Аванс % (0 = без аванс)"><input type="number" min="0" max="100" value={signF.advance_pct} onChange={e => setSignF({ ...signF, advance_pct: e.target.value })} /></Field>}
-      </div>
-      <div className="row" style={{ justifyContent: 'flex-end' }}><button className="primary" disabled={busy || !signF.install_start || !signF.install_deadline || signF.advance_pct === ''}
-        onClick={() => run(async () => { await api.post(`/projects/${pid}/contract/sign`, signF); setSignF(null); await c.reload(); onChange(); }, 'Договорът е подписан. Сроковете са активни.')}>Подпиши</button></div>
-    </Modal>}
-    <ContractCalendar pid={pid} reload={c.data} />
-    <PaymentsCard pid={pid} d={d} cur={cur} write={write} busy={busy} onSaved={async () => { await c.reload(); onChange(); }} />
-    <ContractFiles pid={pid} contract={d} docs={docs} write={write} />
+    <AnnexTermsCard pid={pid} d={d} docs={docs} write={write} onChange={() => { c.reload(); onChange(); }} />
     <AmendmentsCard pid={pid} onChange={() => { c.reload(); onChange(); }} />
-    <Card title={`Приложения${d.active_version ? ` към версия ${d.active_version}` : ' (проект)'}`} actions={d.versions?.length ? <span className="row small">История: {d.versions.map((r: any) =>
-      <button key={r.id} className="ghost sm" title={`${r.reason || ''} · ${fmtDateTime(r.created_at)}`} onClick={async () => setVer(await api.get(`/contract-versions/${r.id}`))}>v{r.version}</button>)}</span> : undefined}>
-      {d.appendices.map((a: any) => <details key={a.id} style={{ marginBottom: 8 }} open={a.number === 3}><summary><b>{a.title}</b></summary><div className="pre mono" style={{ padding: '8px 0 0 14px' }}>{a.body}</div></details>)}
-    </Card>
-    {ver && <Modal wide title={`Договор ${d.code} — версия ${ver.version}`} onClose={() => setVer(null)}>
-      <p className="muted">{ver.reason} · {fmtDateTime(ver.created_at)} · неизменяем запис</p>
-      <Table rows={ver.snapshot.lines} cols={[{ key: 'description', title: 'Описание' }, { key: 'unit', title: 'Мярка' }, { key: 'qty', title: 'Количество', num: true, render: (r: any) => fmtNum(r.qty, 3) },
-        { key: 'unit_price', title: 'Ед. цена', num: true, render: (r: any) => fmtMoney(r.unit_price) }, { key: 't', title: 'Стойност', num: true, render: (r: any) => fmtMoney(r.qty * r.unit_price) }]}
-        foot={<tr><td colSpan={4}>Общо без ДДС</td><td className="num">{fmtMoney(ver.snapshot.total)}</td></tr>} />
-    </Modal>}
   </>;
 }
 
@@ -617,6 +576,70 @@ function LineMaterialsModal({ line, onClose, onSaved }: { line: any; onClose: ()
   </Modal>;
 }
 
+const ANNEX_FIELD_LABEL: Record<string, string> = {
+  install_days: 'Срок за монтаж, раб. дни', prod_delivery_days: 'Производство и доставка, раб. дни',
+  internal_prod_days: 'Вътрешно производство, раб. дни', internal_delivery_days: 'Вътрешна доставка, раб. дни', total_net: 'Стойност без ДДС',
+};
+/** §8.3 / T19: the annex review. The uploaded file only proposes; this window shows field | old | new (correctable) |
+ * snippet, „Потвърди и приложи" writes the pending amendment, and the manager's approval applies it with the trace
+ * „Актуализирано по Анекс №…". Nothing applies by itself. */
+function AnnexTermsCard({ pid, d, docs, write, onChange }: { pid: number; d: any; docs: any; write: boolean; onChange: () => void }) {
+  const can = useCan(), cur = useCurrency();
+  const { run, busy } = useAction();
+  const list = useLoad<any[]>(`/projects/${pid}/amendments`);
+  const [rev, setRev] = useState<any>(null);
+  const proposed = (docs.data || []).filter((r: any) => r.annex_terms_pending > 0);
+  const rows = (list.data || []).filter((a: any) => a.kind === 'annex_terms');
+  const mayApprove = can('approvals', 'approve');
+  const reloadAll = async () => { await Promise.all([list.reload(), docs.reload()]); onChange(); };
+  const openReview = async (doc: any) => {
+    const facts = await api.get(`/documents/${doc.id}/facts`);
+    const f = (facts || []).find((x: any) => x.fact === 'annex_terms' && x.status === 'proposed');
+    if (!f) return;
+    const terms = JSON.parse(f.value || '{}');
+    const curTotal = d.versions?.find((v: any) => v.version === d.active_version)?.total_value ?? null;
+    const rows: any = {};
+    for (const k of Object.keys(ANNEX_FIELD_LABEL)) if (terms[k] != null)
+      rows[k] = { old: k === 'total_net' ? curTotal : (d[k] ?? null), new: terms[k] };
+    setRev({ doc, fact: f, rows });
+  };
+  const apply = () => run(async () => {
+    const out: any = {};
+    for (const [k, r] of Object.entries<any>(rev.rows)) { const n = Number(r.new); if (n !== Number(r.old)) out[k] = n; }
+    if (!Object.keys(out).length) throw new Error('Няма промяна за прилагане');
+    await api.post(`/projects/${pid}/annexes/${rev.doc.id}/apply`, { rows: out });
+    setRev(null); await reloadAll();
+  }, 'Анексът чака одобрение от Управител');
+  if (!proposed.length && !rows.length) return null;
+  return <Card title="Анекси — уточнени срокове и стойност" pad={false}>
+    {proposed.length ? <div style={{ padding: '8px 12px' }}>
+      {proposed.map((doc: any) => <div key={doc.id} className="row" style={{ justifyContent: 'space-between' }}>
+        <span>📄 {doc.title} <span className="badge warn">предлага промени</span></span>
+        {write && <button className="sm primary" disabled={busy} onClick={() => openReview(doc)}>Преглед</button>}
+      </div>)}
+    </div> : null}
+    {rows.length ? <Table rows={rows} cols={[
+      { key: 'code', title: '№', width: 90 },
+      { key: 'title', title: 'Анекс', render: (a: any) => <><b>{a.title}</b><div className="small muted">{Object.entries(a.changes || {}).filter(([k]) => !k.startsWith('_')).map(([k, v]: any) => `${ANNEX_FIELD_LABEL[k] || k}: ${v.old ?? '—'} → ${v.new}`).join(' · ')}</div></> },
+      { key: 'status', title: 'Статус', render: (a: any) => a.status === 'pending' ? <span className="badge warn">чака одобрение</span> : a.status === 'approved' ? <span className="badge ok">приложен</span> : <span className="badge bad">отказан</span> },
+      { key: 'x', title: '', width: 150, render: (a: any) => a.status === 'pending' && mayApprove ?
+        <button className="sm primary" disabled={busy} onClick={() => run(async () => { await api.post(`/annex-terms/${a.id}/approve`, {}); await reloadAll(); }, 'Анексът е приложен — сроковете и стойността са актуализирани')}>Одобри и приложи</button> : null },
+    ]} /> : null}
+    {rev && <Modal wide title={`Преглед на анекс — ${rev.doc.title}`} onClose={() => setRev(null)}
+      footer={<><button onClick={() => setRev(null)}>Отказ</button>
+        <button className="primary" disabled={busy} onClick={apply}>Потвърди и приложи</button></>}>
+      <p className="muted small">Файлът само предлага — промените влизат едва след потвърждение тук и одобрение от Управител. Коригирайте прочетеното, ако е нужно.</p>
+      <Table rows={Object.entries(rev.rows).map(([k, r]: any) => ({ k, ...r }))} cols={[
+        { key: 'k', title: 'Поле', render: (r: any) => ANNEX_FIELD_LABEL[r.k] || r.k },
+        { key: 'old', title: 'Сега', num: true, render: (r: any) => r.k === 'total_net' ? `${fmtMoney(r.old)} ${cur}` : (r.old ?? '—') },
+        { key: 'new', title: 'По анекс', num: true, render: (r: any) => <input type="number" step="any" style={{ width: 110 }} value={r.new}
+          onChange={e => setRev({ ...rev, rows: { ...rev.rows, [r.k]: { ...rev.rows[r.k], new: e.target.value } } })} /> },
+      ]} />
+      {rev.fact.snippet && <div className="small muted" style={{ marginTop: 8 }}>От текста: „{rev.fact.snippet}“</div>}
+    </Modal>}
+  </Card>;
+}
+
 /** т.26: annexes for work outside the contract — who asked, the value, the approvals, and the decision buttons for whoever may decide. */
 function AmendmentsCard({ pid, onChange }: { pid: number; onChange: () => void }) {
   const list = useLoad<any[]>(`/projects/${pid}/amendments`);
@@ -627,7 +650,7 @@ function AmendmentsCard({ pid, onChange }: { pid: number; onChange: () => void }
   const act = (a: any, action: string) => { const note = action === 'reject' ? window.prompt('Причина за отказа:') : null; if (action === 'reject' && note == null) return;
     run(async () => { const r = await api.post(`/amendments/${a.id}/${action}`, { note }); await list.reload(); onChange(); return r; },
       action === 'reject' ? 'Анексът е отказан' : 'Подписът е записан'); };
-  const rows = list.data || [];
+  const rows = (list.data || []).filter((a: any) => a.kind !== 'annex_terms');
   if (!rows.length) return null;
   return <Card title="Анекси — работа извън договора" pad={false}><Table focus={focus} rows={rows} cols={[
     { key: 'code', title: '№', width: 90 },

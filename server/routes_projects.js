@@ -20,8 +20,10 @@ export default function mountProjects(app, db) {
   const confirmedFact = (contractId, fact) => db.prepare(`SELECT value FROM document_facts WHERE entity_type = 'contract' AND entity_id = ? AND fact = ? AND status = 'confirmed'
     ORDER BY id DESC LIMIT 1`).get(contractId, fact)?.value ?? null;
   const contractView = projectId => {
-    const c = db.prepare(`SELECT c.*, p.code AS project_code, p.name AS project_name, cu.name AS customer_name FROM contracts c
-      JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id WHERE c.project_id = ?`).get(projectId);
+    const c = db.prepare(`SELECT c.*, p.code AS project_code, p.name AS project_name, cu.name AS customer_name, p.execution_notes,
+      pt.full_name AS technical_name, pb.full_name AS brigadier_name FROM contracts c
+      JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id
+      LEFT JOIN users pt ON pt.id = p.technical_id LEFT JOIN users pb ON pb.id = p.brigadier_id WHERE c.project_id = ?`).get(projectId);
     if (!c) return null;
     c.versions = db.prepare(`SELECT v.id, v.version, v.reason, v.total_value, v.amendment_id, v.created_at, u.full_name AS approved_by_name
       FROM contract_versions v LEFT JOIN users u ON u.id = v.approved_by WHERE v.contract_id = ? ORDER BY v.version`).all(c.id);
@@ -54,6 +56,14 @@ export default function mountProjects(app, db) {
       c.delivery_due = c.terms.delivery_deadline.value;
       c.delivery_due_real = !!c.terms.delivery_deadline.value && !c.terms.forecast;
       c.final_deadline = c.terms.install_end.value ?? c.terms.delivery_deadline.value;
+      // §8.3: a date the annex froze names its source — „Актуализирано по Анекс №<code>/<date>"
+      for (const k of Object.keys(c.terms)) {
+        const o = c.terms[k]?.override;
+        if (o?.kind === 'annex' && o.amendment) {
+          const am = db.prepare('SELECT code, created_at, decided_at FROM amendments WHERE id = ?').get(o.amendment);
+          if (am) o.annex_text = `Актуализирано по Анекс №${am.code}/${(am.decided_at || am.created_at || '').slice(0, 10)}`;
+        }
+      }
     }
     // zone 3: each stage's due date (contract terms or the typed date; a hand-set one wins) and its state against that date.
     // Hand-set stage dates exist only for working-day contracts — the same rule as creating one — so a calendar contract
@@ -62,7 +72,13 @@ export default function mountProjects(app, db) {
       m.due = dueOf(m, c.terms, c.terms ? activeOverrides(db, 'contract_payment', m.id).get('due_on') : null);
       m.status = stageStatus(m, m.due.value, today);
     }
-    c.total = progressSummary(db, projectId).contract_value;
+    // the trace marker names its author: term_overrides store the user id, the screen shows the person
+    const nameOf = uid => uid == null ? null : db.prepare('SELECT full_name FROM users WHERE id = ?').get(uid)?.full_name ?? null;
+    if (c.terms) for (const k of Object.keys(c.terms)) { const o = c.terms[k]?.override; if (o) o.by_name = nameOf(o.by); }
+    for (const m of c.payments) { const o = m.due?.override; if (o) o.by_name = nameOf(o.by); }
+    const progress = progressSummary(db, projectId);
+    c.total = progress.contract_value;
+    c.progress_pct = progress.progress_pct;
     // annex work is billed with its own proforma, so the payment plan is measured against the contract without it
     const annexed = db.prepare("SELECT COALESCE(SUM(l.qty * l.unit_price), 0) v FROM project_lines l WHERE l.project_id = ? AND l.removed = 0 AND l.amendment_id IS NOT NULL AND EXISTS (SELECT 1 FROM proformas f WHERE f.amendment_id = l.amendment_id AND f.status != 'cancelled')").get(projectId).v;
     const agreedAll = c.versions.find(v => v.version === c.active_version)?.total_value;
@@ -74,6 +90,15 @@ export default function mountProjects(app, db) {
     (SELECT COALESCE(SUM(qty * unit_price), 0) FROM project_lines l WHERE l.project_id = c.project_id AND l.removed = 0) AS total
     FROM contracts c JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id ORDER BY c.id DESC`).all()); }));
   app.get('/api/projects/:pid/contract', h(req => { need(req.user, 'contracts'); needProject(db, req.user, req.params.pid); return contractView(Number(req.params.pid)); }));
+  // R-M1: the „Договори“ module opens one contract per screen; the alias resolves the contract's project and
+  // returns the very same view — there is no second copy of the contract logic.
+  app.get('/api/contracts/:id', h(req => {
+    need(req.user, 'contracts');
+    const c = db.prepare('SELECT project_id FROM contracts WHERE id = ?').get(Number(req.params.id));
+    if (!c) throw new HttpError(404, 'Няма договор');
+    needProject(db, req.user, c.project_id);
+    return contractView(c.project_id);
+  }));
   // Тъмния 3 т.3: whoever keeps the site card (projects write — the technician too) corrects the client's contact details from it.
   // One customer row, so the new contact shows on every project of that client; name, ЕИК and address stay with Клиенти.
   app.patch('/api/projects/:id/customer-contact', h(req => tx(db, () => {
@@ -122,7 +147,7 @@ export default function mountProjects(app, db) {
   // one write path (server/editors.js): this route and an approved change request both edit a contract through editContract
   const CONTRACT_EDIT = ['template', 'special_terms', 'delivery_deadline', 'install_start', 'install_deadline', 'advance_pct', 'payment_terms_days',
     'contract_kind', 'prod_delivery_days', 'install_days', 'days_unit', 'subject_kind', 'internal_prod_days', 'internal_delivery_days', 'final_payment_days',
-    'readiness_letter_required'];
+    'readiness_letter_required', 'subject_text'];
   const editContract = (user, id, body) => {
     const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(Number(id));
     if (!c) throw new HttpError(404, 'Няма договор');
@@ -140,7 +165,7 @@ export default function mountProjects(app, db) {
     if (f.readiness_letter_required !== undefined) f.readiness_letter_required = f.readiness_letter_required ? 1 : 0;
     // Дневните срокове се уточняват и след подпис (доставчикът/оферантът ги потвърждава по-късно);
     // договорените клаузи са заключени след изпращане за одобрение и се менят само с анекс.
-    const OPERATIONAL = ['prod_delivery_days', 'install_days', 'internal_prod_days', 'internal_delivery_days'];
+    const OPERATIONAL = ['prod_delivery_days', 'install_days', 'internal_prod_days', 'internal_delivery_days', 'subject_text'];
     if (c.status !== 'draft' && Object.keys(f).some(k => !OPERATIONAL.includes(k)))
       throw bad('Договорът вече е изпратен за одобрение. Променя се само след връщане или с анекс. Дневните срокове се уточняват и след подпис.');
     if (f.contract_kind !== undefined && f.contract_kind != null && !['standard', 'client_template'].includes(f.contract_kind)) throw bad('Невалиден вид договор');
@@ -184,6 +209,91 @@ export default function mountProjects(app, db) {
       .run(c.id, fact, value, req.user.id);
     record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'fact', before: { [fact]: prev }, after: { [fact]: value }, module: 'contracts' });
     return contractView(pid);
+  })));
+  // DESIGN §8.3 / T19: the annex review. The confirm writes the rows the person checked (optionally corrected) as a
+  // pending amendment — nothing applies at upload or at the confirm. The approval act applies them in one transaction:
+  // input days onto the contract, a new contract version for the amount with the payment plan re-split, and the derived
+  // end-dates pinned as term_overrides kind 'annex' — the legal freeze of what the annex agreed, with its trace.
+  const ANNEX_INPUTS = ['install_days', 'prod_delivery_days', 'internal_prod_days', 'internal_delivery_days'];
+  app.post('/api/projects/:pid/annexes/:docId/apply', h(req => tx(db, () => {
+    need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
+    const pid = Number(req.params.pid);
+    const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
+    if (!c) throw new HttpError(404, 'Няма договор');
+    if (c.status !== 'signed') throw bad('Анекс се прилага към подписан договор');
+    const doc = db.prepare('SELECT * FROM documents WHERE id = ? AND project_id = ?').get(Number(req.params.docId), pid);
+    if (!doc) throw new HttpError(404, 'Няма такъв документ');
+    const rows = req.body?.rows;
+    if (!rows || typeof rows !== 'object' || Array.isArray(rows) || !Object.keys(rows).length) throw bad('Потвърдете редовете за прилагане — нищо не се прилага само по себе си');
+    const changes = {};
+    for (const [k, v] of Object.entries(rows)) {
+      if (ANNEX_INPUTS.includes(k)) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n <= 0 || n > MAX_TERM_DAYS) throw bad('Невалиден срок в работни дни');
+        if (n !== c[k]) changes[k] = { old: c[k] ?? null, new: n };
+      } else if (k === 'total_net') {
+        const n = Math.round(Number(v) * 100) / 100;
+        if (!Number.isFinite(n) || n <= 0) throw bad('Невалидна стойност на договора');
+        const cur = db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value ?? null;
+        if (cur == null || Math.abs(n - cur) > 0.005) changes.total_net = { old: cur, new: n };
+      } else throw bad(`Полето ${k} не се уточнява с анекс`);
+    }
+    if (!Object.keys(changes).length) throw bad('Няма промяна за прилагане');
+    const code = nextCode(db, 'ANX');
+    const id = Number(db.prepare(`INSERT INTO amendments(code, project_id, kind, title, description, changes, status, created_by, amount) VALUES (?,?, 'annex_terms', ?,?,?, 'pending', ?, ?)`)
+      .run(code, pid, `Анекс към ${c.code}`, null, JSON.stringify({ ...changes, _document: doc.id }), req.user.id, changes.total_net?.new ?? null).lastInsertRowid);
+    audit(db, req.user, { project_id: pid, entity_type: 'amendment', entity_id: id, action: 'request', after: { code, kind: 'annex_terms', changes }, module: 'contracts' });
+    emit(db, req.user, { type: 'amendment.requested', origin: 'contracts', project_id: pid, entity_type: 'amendment', entity_id: id, dedupe_key: `amendment.requested:${id}`,
+      next: { code, title: `Анекс към ${c.code}`, amount: changes.total_net?.new ?? null, approver: 'Управител' }, approval_status: 'pending', affected: ['management'] });
+    return db.prepare('SELECT * FROM amendments WHERE id = ?').get(id);
+  })));
+  app.post('/api/annex-terms/:id/approve', h(req => tx(db, () => {
+    if (!can(req.user, 'approvals', 'approve')) throw new HttpError(403, 'Анексът се одобрява от Управител');
+    const am = db.prepare('SELECT * FROM amendments WHERE id = ?').get(Number(req.params.id));
+    if (!am || am.kind !== 'annex_terms') throw new HttpError(404, 'Няма такъв анекс');
+    if (am.status !== 'pending') throw bad('Анексът вече е решен');
+    const pid = am.project_id, c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
+    const ch = JSON.parse(am.changes || '{}');
+    const inputs = Object.fromEntries(ANNEX_INPUTS.filter(k => ch[k]).map(k => [k, ch[k].new]));
+    if (Object.keys(inputs).length) {
+      updateRow(db, 'contracts', c.id, inputs);
+      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update',
+        before: Object.fromEntries(Object.keys(inputs).map(k => [k, ch[k].old])), after: { ...inputs, by_amendment: am.id }, module: 'contracts' });
+    }
+    if (ch.total_net) {
+      const v = newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id });
+      db.prepare('UPDATE contract_versions SET total_value = ? WHERE contract_id = ? AND version = ?').run(ch.total_net.new, c.id, v.version);
+      // the plan re-splits onto the new total: a stage with booked money keeps its history, the open stages share
+      // the remainder in proportion to their percents (the last one absorbs the rounding)
+      const vat = Number(setting(db, 'vat_pct', '20'));
+      const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
+      const booked = stages.filter(m => db.prepare('SELECT 1 FROM transactions WHERE contract_payment_id = ? LIMIT 1').get(m.id));
+      const kept = Math.round(booked.reduce((s, m) => s + (m.amount || 0), 0) * 100) / 100;
+      const open = stages.filter(m => !booked.includes(m) && m.pct != null);
+      const remainder = Math.round((ch.total_net.new - kept - stages.filter(m => !booked.includes(m) && m.pct == null).reduce((s, m) => s + (m.amount || 0), 0)) * 100) / 100;
+      const pctSum = open.reduce((s, m) => s + (m.pct || 0), 0);
+      let acc = 0;
+      open.forEach((m, i) => {
+        const net = i === open.length - 1 || !pctSum ? Math.round((remainder - acc) * 100) / 100 : Math.round((m.pct || 0) / pctSum * remainder * 100) / 100;
+        acc = Math.round((acc + net) * 100) / 100;
+        db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, Math.round(net * (1 + (m.vat_pct ?? vat) / 100) * 100) / 100, m.id);
+      });
+    }
+    const pins = [];
+    if (ch.install_days) pins.push('install_end');
+    if (ch.prod_delivery_days || ch.internal_prod_days || ch.internal_delivery_days) pins.push('delivery_deadline');
+    const fresh = contractView(pid);
+    for (const field of pins) {
+      const term = fresh.terms?.[field];
+      if (!term?.value || term.override) continue; // a hand-set date already wins — it stays the person's responsibility
+      setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value: term.value, formula_value: term.formula ?? term.value,
+        kind: 'annex', reason: `Актуализирано по Анекс ${am.code}`, amendment_id: am.id });
+    }
+    db.prepare("UPDATE amendments SET status = 'approved', decided_by = ?, decided_at = datetime('now') WHERE id = ?").run(req.user.id, am.id);
+    audit(db, req.user, { project_id: pid, entity_type: 'amendment', entity_id: am.id, action: 'approve', after: { status: 'approved' }, module: 'contracts' });
+    emit(db, req.user, { type: 'amendment.decided', origin: 'contracts', project_id: pid, entity_type: 'amendment', entity_id: am.id, dedupe_key: `amendment.decided:${am.id}`,
+      next: { code: am.code, title: am.title, status: 'approved' }, affected: ['technical', 'contracts', 'accounting', 'brigadier'] });
+    return { status: 'approved', amendment_id: am.id };
   })));
   // DESIGN §5.5: a person pins a contract date over its formula (contracts write). The pin keeps the formula value of that
   // moment, who, when and why (term_overrides); later dates follow the pinned value; DELETE returns the field to the formula.
@@ -446,12 +556,12 @@ export default function mountProjects(app, db) {
   }));
   // one write path (server/editors.js): this route and an approved change request both edit a project through editProject
   const PROJECT_EDIT = ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office',
-    'courier_pallets', 'payment_urgency', 'site_questionnaire', 'customer_questionnaire', 'latitude', 'longitude', 'status'];
+    'courier_pallets', 'payment_urgency', 'site_questionnaire', 'customer_questionnaire', 'latitude', 'longitude', 'status', 'execution_notes'];
   const editProject = (user, rawId, body) => {
     const id = Number(rawId), before = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
     if (!before) throw new HttpError(404, 'Обектът не е намерен');
     const b = body || {};
-    const f = typed(pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency']),
+    const f = typed(pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency', 'execution_notes']),
       [['courier_pallets', 'Офисът приема палети', 'bool?']]);
     if (f.payment_urgency !== undefined && !URGENCY.includes(f.payment_urgency)) throw bad('Невалидна стойност за „Спешност на плащане“');
     // typed values, so the change checks below compare a number with a number: "1" against a stored 1 is no change and tells nobody
@@ -576,8 +686,9 @@ export default function mountProjects(app, db) {
   // т.26: annexes for work outside the contract — list and decide (rules in amendments.js)
   app.get('/api/projects/:id/amendments', h(req => { need(req.user, 'projects'); needProject(db, req.user, req.params.id); return amendmentsOf(db, Number(req.params.id)); }));
   app.post('/api/amendments/:id/:action', h(req => tx(db, () => {
-    const am = db.prepare('SELECT project_id FROM amendments WHERE id = ?').get(Number(req.params.id));
+    const am = db.prepare('SELECT project_id, kind FROM amendments WHERE id = ?').get(Number(req.params.id));
     if (!am) throw new HttpError(404, 'Няма такъв анекс');
+    if (am.kind === 'annex_terms') throw bad('Анексът по срокове и стойност се одобрява на неговия си вход — там се прилагат и промените');
     needProject(db, req.user, am.project_id);
     if (!['approve', 'reject'].includes(req.params.action)) throw bad('Непозната операция');
     return decideExtraWork(db, req.user, Number(req.params.id), req.params.action, req.body?.note);

@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import multer from 'multer';
 import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, on } from './core.js';
@@ -14,10 +15,113 @@ const ISSUE_KINDS = ['problem', 'delay', 'material_shortage', 'damage', 'additio
 const SEVERITIES = ['low', 'medium', 'high', 'critical'];
 const ISSUE_STATUSES = ['open', 'in_progress', 'resolved', 'cancelled'];
 const ISSUE_FLOW = { open: ['in_progress', 'cancelled'], in_progress: ['resolved', 'cancelled', 'open'], resolved: ['open'], cancelled: ['open'] };
-const DOC_CATEGORIES = ['photo', 'document', 'act', 'contract', 'appendix', 'other'];
+const DOC_CATEGORIES = ['photo', 'document', 'act', 'contract', 'appendix', 'annex', 'other'];
 const DOC_ENTITIES = { contract: 'contracts', appendix: 'contract_appendices', amendment: 'amendments', project_line: 'project_lines', offer_line: 'offer_lines', issue: 'issues', smr: 'smr_types', material_request: 'material_requests', supplier_order: 'supplier_orders', delivery: 'deliveries' };
 const OK_MIME = /^(image\/(jpeg|png|gif|webp|heic|heif|vnd\.dwg)|application\/(pdf|json|msword|vnd\.openxmlformats-officedocument\.[\w.]+|vnd\.ms-excel|vnd\.ms-powerpoint|vnd\.oasis\.opendocument\.[\w.]+|acad|dxf)|text\/(plain|csv))/i;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 }, defParamCharset: 'utf8' });
+
+// DESIGN §8 / T18: a file never writes a business field by itself. A .docx uploaded in Section А (the signed files)
+// is read: the date it carries becomes a document_facts row with status 'proposed' plus the text snippet it came from;
+// a person confirms (optionally corrects) and only then the engine uses it. Section Б working files are never read.
+// .doc/.pdf/scans fall back to manual entry — the upload answer carries reading: 'manual'.
+// The reader is synchronous because the router is: a .docx zip is parsed by hand (central directory + raw inflate),
+// which covers exactly what Word/jszip write — deflate or stored entries.
+function zipEntry(buf, want) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) return null;
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return null;
+  const count = buf.readUInt16LE(eocd + 10), cdOff = buf.readUInt32LE(eocd + 16);
+  let p = cdOff;
+  for (let n = 0; n < count && p + 46 <= buf.length; n++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(p + 10), compSize = buf.readUInt32LE(p + 20);
+    const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commLen = buf.readUInt16LE(p + 32);
+    const localOff = buf.readUInt32LE(p + 42), name = buf.toString('utf8', p + 46, p + 46 + nameLen);
+    p += 46 + nameLen + extraLen + commLen;
+    if (name !== want) continue;
+    if (buf.readUInt32LE(localOff) !== 0x04034b50) return null;
+    const lNameLen = buf.readUInt16LE(localOff + 26), lExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen, raw = buf.subarray(dataStart, dataStart + compSize);
+    if (method === 0) return Buffer.from(raw);
+    if (method === 8) { try { return zlib.inflateRawSync(raw); } catch { return null; } }
+    return null;
+  }
+  return null;
+}
+const XML_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+function docxText(buf) {
+  const xmlBuf = zipEntry(buf, 'word/document.xml');
+  if (!xmlBuf) return null;
+  return xmlBuf.toString('utf8')
+    .replace(/<w:tab\b[^>]*>/g, ' ').replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&(amp|lt|gt|quot|apos);/g, (m, e) => XML_ENT[e]).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() || null;
+}
+const BG_DATE = /(\d{1,2})\.(\d{1,2})\.(\d{4})\s*(?:г\.?)?/;
+function firstDate(text) {
+  const m = text.match(BG_DATE);
+  if (!m) return null;
+  const [dd, mm, yyyy] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  return { iso: `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`,
+    snippet: text.slice(Math.max(0, m.index - 80), m.index + m[0].length + 80).replace(/\s+/g, ' ').trim() };
+}
+// which business date the document carries, by its own words (§8.2 R1 heuristics): an act mentions the
+// приемо-предавателен протокол, a readiness letter opens with писмо … готовност, a contract opens with договор
+function factKindOf(text) {
+  const low = text.toLowerCase(), head = low.slice(0, 600);
+  if (low.includes('приемо-предавателен протокол')) return 'ppp_date';
+  if (head.includes('писмо') && head.includes('готовност')) return 'readiness_date';
+  if (low.slice(0, 300).includes('договор')) return 'signed_date';
+  if (low.includes('готовност')) return 'readiness_date';
+  return null;
+}
+// §8.3: an annex carries terms, not one date — every „N работни дни" is classified by the nearest keyword
+// (монтаж → install_days, производств → prod_delivery_days, доставк → internal_delivery_days) and every amount in
+// евро near „стойност" → total_net. Bulgarian numbers (27 910,02) parse with the space thousands and comma decimals.
+const bgNum = s => { const n = Number(String(s).replace(/[ \s]/g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
+function annexTerms(text) {
+  const low = text.toLowerCase(), out = {};
+  for (const m of low.matchAll(/(\d{1,3})\s*работни дни/g)) {
+    const near = low.slice(Math.max(0, m.index - 100), m.index + m[0].length + 100);
+    const days = Number(m[1]);
+    if (near.includes('монтаж')) out.install_days = days;
+    else if (near.includes('производств')) out.prod_delivery_days = days;
+    else if (near.includes('доставк')) out.internal_delivery_days = days;
+  }
+  for (const m of text.matchAll(/(\d[\d\s ]*\d[.,]\d{2})\s*(?:евро|EUR|€)/gi)) {
+    const near = low.slice(Math.max(0, m.index - 120), m.index + m[0].length + 60);
+    const v = bgNum(m[1]);
+    if (v != null && near.includes('стойност')) { out.total_net = v; break; }
+  }
+  return Object.keys(out).length ? out : null;
+}
+/** Section А .docx reading: at most one primary fact per file — its kind by content, the first date in it;
+ *  an annex instead yields one annex_terms fact with the JSON of the terms it carries.
+ *  Returns 'proposed' when rows were written, 'manual' when a person must type the date, undefined for Section Б. */
+function readProposal(db, user, doc, versionNo, fileBuf, filename) {
+  if (doc.section !== 'A') return undefined;
+  if (!/\.docx$/i.test(filename || '')) return 'manual';
+  const text = docxText(fileBuf);
+  if (!text) return 'manual';
+  if (doc.entity_type !== 'contract' || doc.entity_id == null) return 'manual'; // a fact lands on the contract it belongs to
+  const ins = (fact, value, snippet) => {
+    db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status) VALUES (?,?,?,?,?,?,?, 'proposed')`)
+      .run(doc.id, versionNo, 'contract', doc.entity_id, fact, value, snippet);
+    audit(db, user, { project_id: doc.project_id, entity_type: 'document', entity_id: doc.id, action: 'fact_proposed', after: { fact, value }, module: 'contracts' });
+  };
+  const isAnnex = doc.category === 'annex' || text.toLowerCase().slice(0, 400).includes('анекс');
+  if (isAnnex) {
+    const terms = annexTerms(text);
+    if (!terms) return 'manual';
+    ins('annex_terms', JSON.stringify(terms), text.replace(/\s+/g, ' ').slice(0, 200));
+    return 'proposed';
+  }
+  const kind = factKindOf(text), date = firstDate(text);
+  if (!kind || !date) return 'manual';
+  ins(kind, date.iso, date.snippet);
+  return 'proposed';
+}
 
 export default function mountBrigade(app, db) {
   const project = id => db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
@@ -218,7 +322,15 @@ export default function mountBrigade(app, db) {
   app.get('/api/projects/:pid/documents', h(req => {
     needField(req, Number(req.params.pid), { resource: 'documents' });
     return db.prepare(`${docView} WHERE d.project_id = ? ORDER BY d.shared_with_brigade DESC, d.id DESC`).all(Number(req.params.pid))
-      .map(d => { const versions = docVersions(d.id); return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name }; });
+      .map(d => { const versions = docVersions(d.id); return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name,
+        annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id).n }; });
+  }));
+  // §8.3: the annex review window reads what the file proposed — facts of one document, newest first
+  app.get('/api/documents/:id/facts', h(req => {
+    const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(req.params.id));
+    if (!d) throw new HttpError(404, 'Няма такъв документ');
+    needField(req, d.project_id, { resource: 'documents' });
+    return db.prepare('SELECT * FROM document_facts WHERE document_id = ? ORDER BY id DESC').all(d.id);
   }));
   // one write path: an approved change request renames or re-files a document through editDocument — a title, a listed
   // category; a catalogue document keeps its category (the catalogue finds its pictures by it)
@@ -245,6 +357,7 @@ export default function mountBrigade(app, db) {
     if (!OK_MIME.test(req.file.mimetype || '')) throw bad('Типът файл не е позволен');
     const title = reqStr(req.body?.title || req.file.originalname, 'Заглавие');
     const category = DOC_CATEGORIES.includes(req.body?.category) ? req.body.category : 'document';
+    const section = req.body?.section === 'A' ? 'A' : (req.body?.section === 'B' ? 'B' : null);
     const entityType = req.body?.entity_type || null;
     const entityId = req.body?.entity_id ? Number(req.body.entity_id) : null;
     if (entityType != null || entityId != null) {
@@ -265,14 +378,15 @@ export default function mountBrigade(app, db) {
     fs.writeFileSync(path.join(FILES_DIR, stored), req.file.buffer);
     try {
       return tx(db, () => {
-        const did = Number(db.prepare('INSERT INTO documents(project_id, entity_type, entity_id, category, title, created_by) VALUES (?,?,?,?,?,?)')
-          .run(pid, entityType, entityId, category, title, req.user.id).lastInsertRowid);
+        const did = Number(db.prepare('INSERT INTO documents(project_id, entity_type, entity_id, category, title, created_by, section) VALUES (?,?,?,?,?,?,?)')
+          .run(pid, entityType, entityId, category, title, req.user.id, section).lastInsertRowid);
         db.prepare('INSERT INTO document_versions(document_id, version, filename, stored_name, mime, size, sha256, note, uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)')
           .run(did, 1, String(req.file.originalname || 'file').slice(0, 200), stored, req.file.mimetype, req.file.size, sha, req.body?.note || null, req.user.id);
         audit(db, req.user, { project_id: pid, entity_type: 'document', entity_id: did, action: 'upload', after: { title, category, filename: req.file.originalname, size: req.file.size }, module: 'documents' });
         emit(db, req.user, { type: 'document.uploaded', origin: 'brigade', project_id: pid, entity_type: 'document', entity_id: did,
           dedupe_key: `document.uploaded:${did}`, next: { title, category }, affected: ['technical', 'brigadier'] });
-        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(did), versions: docVersions(did) };
+        const reading = readProposal(db, req.user, { id: did, project_id: pid, entity_type: entityType, entity_id: entityId, section }, 1, req.file.buffer, req.file.originalname);
+        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(did), versions: docVersions(did), ...(reading ? { reading } : {}) };
       });
     } catch (e) { try { fs.unlinkSync(path.join(FILES_DIR, stored)); } catch {} throw e; }
   }));
@@ -294,10 +408,36 @@ export default function mountBrigade(app, db) {
         audit(db, req.user, { project_id: doc.project_id, entity_type: 'document', entity_id: doc.id, action: 'new_version', after: { version: ver, filename: req.file.originalname, size: req.file.size }, module: 'documents' });
         emit(db, req.user, { type: 'document.versioned', origin: 'documents', project_id: doc.project_id, entity_type: 'document', entity_id: doc.id,
           dedupe_key: `document.versioned:${doc.id}:${ver}`, next: { title: doc.title, version: ver }, affected: ['technical', 'contracts'] });
-        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(doc.id), versions: docVersions(doc.id) };
+        const reading = readProposal(db, req.user, doc, ver, req.file.buffer, req.file.originalname);
+        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(doc.id), versions: docVersions(doc.id), ...(reading ? { reading } : {}) };
       });
     } catch (e) { try { fs.unlinkSync(path.join(FILES_DIR, stored)); } catch {} throw e; }
   }
+  // T18: a proposed fact becomes the record only when a person confirms it — optionally with a corrected date.
+  // The confirmation of a signing date writes contracts.signed_on through the audited update; the readiness and ППП
+  // dates live as the confirmed fact row itself (§8.1). A rejection keeps the provenance but the date never applies.
+  const factProject = fid => db.prepare('SELECT d.project_id FROM document_facts f JOIN documents d ON d.id = f.document_id WHERE f.id = ?').get(fid)?.project_id ?? null;
+  const decideFact = (req, status) => {
+    need(req.user, 'contracts', 'write');
+    const f = db.prepare('SELECT * FROM document_facts WHERE id = ?').get(Number(req.params.id));
+    if (!f) throw new HttpError(404, 'Няма такъв факт');
+    const pid = factProject(f.id);
+    if (pid != null && !canSeeProject(db, req.user, pid)) throw new HttpError(403, 'Нямате достъп до този обект');
+    if (f.status !== 'proposed') throw bad('Фактът вече е решен — нова версия или ръчна дата предлага наново');
+    const value = status === 'confirmed' && req.body?.value != null ? String(req.body.value).trim() : f.value;
+    if (status === 'confirmed' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    db.prepare('UPDATE document_facts SET value = ?, status = ?, decided_by = ?, decided_at = datetime(\'now\') WHERE id = ?').run(value, status, req.user.id, f.id);
+    if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract') {
+      const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(f.entity_id);
+      updateRow(db, 'contracts', f.entity_id, { signed_on: value });
+      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, by_fact: f.id }, module: 'contracts' });
+    }
+    record(db, req.user, { type: `document.fact_${status}`, project_id: pid, entity_type: 'document', entity_id: f.document_id, action: `fact_${status}`, after: { fact: f.fact, value }, module: 'contracts' });
+    return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(f.id);
+  };
+  app.post('/api/document-facts/:id/confirm', h(req => tx(db, () => decideFact(req, 'confirmed'))));
+  app.post('/api/document-facts/:id/reject', h(req => tx(db, () => decideFact(req, 'rejected'))));
+
   // т.40: the office marks which project files go to the brigadier; the brigadier is told and sees them first
   app.post('/api/projects/:pid/documents/brigade', h(req => tx(db, () => {
     const pid = Number(req.params.pid);

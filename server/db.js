@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS offer_templates (
   alternative INTEGER NOT NULL DEFAULT 0, lines TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1, row_version INTEGER NOT NULL DEFAULT 1,
   catalog_slug TEXT);
 
+-- module contracts (t3): this lane's schema additions are execution_notes on projects, subject_text on contracts
+-- (the zone 1-2 note fields of the contract screen) and section on documents (T18: Section А signed files are read
+-- for proposed facts, Section Б working files never are); kept as this lane's only column additions
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, customer_id INTEGER NOT NULL REFERENCES customers(id),
   offer_id INTEGER REFERENCES offers(id), site_address TEXT, status TEXT NOT NULL DEFAULT 'contract_pending',
@@ -87,7 +90,7 @@ CREATE TABLE IF NOT EXISTS projects (
   payment_urgency TEXT NOT NULL DEFAULT 'normal', site_questionnaire TEXT NOT NULL DEFAULT '{}', customer_questionnaire TEXT NOT NULL DEFAULT '{}',
   latitude REAL, longitude REAL, geo_label TEXT, geo_source TEXT,
   urgency_manual TEXT, urgency_reason TEXT, urgency_by INTEGER REFERENCES users(id), urgency_at TEXT,
-  archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
+  archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1, execution_notes TEXT);
 CREATE TABLE IF NOT EXISTS project_members (project_id INTEGER NOT NULL REFERENCES projects(id), user_id INTEGER NOT NULL REFERENCES users(id),
   role TEXT, PRIMARY KEY (project_id, user_id));
 CREATE TABLE IF NOT EXISTS project_stages (
@@ -123,7 +126,7 @@ CREATE TABLE IF NOT EXISTS contracts (
   contract_kind TEXT, prod_delivery_days REAL, install_days REAL, advance_set INTEGER NOT NULL DEFAULT 0,
   row_version INTEGER NOT NULL DEFAULT 1,
   subject_kind TEXT, days_unit TEXT NOT NULL DEFAULT 'calendar', internal_prod_days REAL, internal_delivery_days REAL, final_payment_days REAL,
-  readiness_letter_required INTEGER NOT NULL DEFAULT 0);
+  readiness_letter_required INTEGER NOT NULL DEFAULT 0, subject_text TEXT);
 CREATE TABLE IF NOT EXISTS contract_appendices (id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id),
   number INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, contract_version INTEGER NOT NULL, UNIQUE (contract_id, number, contract_version));
 CREATE TABLE IF NOT EXISTS contract_versions (
@@ -243,7 +246,7 @@ CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id), entity_type TEXT, entity_id INTEGER, category TEXT NOT NULL,
   title TEXT NOT NULL, current_version INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT (datetime('now')), shared_with_brigade INTEGER NOT NULL DEFAULT 0, shared_at TEXT, shared_by INTEGER REFERENCES users(id),
-  row_version INTEGER NOT NULL DEFAULT 1);
+  row_version INTEGER NOT NULL DEFAULT 1, section TEXT);
 CREATE TABLE IF NOT EXISTS document_versions (
   id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id), version INTEGER NOT NULL, filename TEXT NOT NULL,
   stored_name TEXT NOT NULL, mime TEXT, size INTEGER NOT NULL, sha256 TEXT NOT NULL, note TEXT, uploaded_by INTEGER REFERENCES users(id),

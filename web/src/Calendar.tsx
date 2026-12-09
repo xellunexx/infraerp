@@ -7,7 +7,7 @@ import { fmtMoney } from './api';
 import { Card, navigate, useLoad } from './ui';
 
 type Item = { id: string; kind: 'point' | 'range' | 'undated'; date?: string; start?: string; end?: string; label: string; sub?: string | null; amount?: number | null; state: string; link?: string; extra?: boolean };
-type Lane = { key: string; title: string; items: Item[] };
+type Lane = { key: string; title: string; deadline?: string | null; counter?: string; items: Item[] };
 
 const DAY = 86400000;
 const MONTHS = ['януари', 'февруари', 'март', 'април', 'май', 'юни', 'юли', 'август', 'септември', 'октомври', 'ноември', 'декември'];
@@ -93,7 +93,7 @@ export function ContractCalendar({ pid, lanes: only, title = 'Календар �
       }).sort((p, q) => p.left - q.left);
       const placed = pack(items, LEFT + W);
       const nRows = Math.max(1, ...placed.map(p => p.row + 1));
-      return { l, items: items.map((it, k) => ({ ...it, row: placed[k].row, right: placed[k].left + (it.right - it.left), left: placed[k].left })), h: 22 + nRows * ROW_H, undated: l.items.filter(i => i.kind === 'undated') };
+      return { l, items: items.map((it, k) => ({ ...it, row: placed[k].row, right: placed[k].left + (it.right - it.left), left: placed[k].left })), h: 22 + nRows * ROW_H + (l.deadline || l.counter ? 26 : 0), undated: l.items.filter(i => i.kind === 'undated') };
     });
     const height = TOP + laid.reduce((s, x) => s + x.h, 0);
     const xt = today ? X(t(today)) : null;
@@ -108,7 +108,9 @@ export function ContractCalendar({ pid, lanes: only, title = 'Календар �
       {laid.map(({ l, items, h, undated }) => {
         const top = y; y += h;
         return <div key={l.key} className="cal-lane" style={{ top, height: h }}>
-          <div className="cal-lane-title">{l.title}{undated.length > 0 && <div className="faint small" title={undated.map(u => `${u.label}: ${u.sub || 'без дата'}`).join('\n')}>+{undated.length} без дата</div>}</div>
+          <div className="cal-lane-title">{l.title}
+            {(l.deadline || l.counter) && <div className="faint small">{[l.deadline ? `Краен срок ${short(l.deadline)}` : null, l.counter ? `${l.counter} доставени` : null].filter(Boolean).join(' · ')}</div>}
+            {undated.length > 0 && <div className="faint small" title={undated.map(u => `${u.label}: ${u.sub || 'без дата'}`).join('\n')}>+{undated.length} без дата</div>}</div>
           {items.filter(x => x.i.kind === 'range').map(x => <div key={'b' + x.i.id} className={`cal-bar ${x.i.state}${x.i.extra ? ' extra' : ''}`} style={{ left: x.a, width: Math.max(4, x.b - x.a), top: MARK_Y - 3 }} />)}
           {items.filter(x => x.i.kind === 'point').map(x => <div key={'m' + x.i.id} className={`cal-mark ${l.key === 'payments' ? 'pay ' : ''}${x.i.state}`} style={{ left: x.a, top: MARK_Y }} />)}
           {items.map(x => {
