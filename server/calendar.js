@@ -66,6 +66,7 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
   if (can(user, 'logistics')) {
     const items = [];
     let header = {};
+    const foldedDeliveries = new Set();
     if (c?.terms) {
       const sos = db.prepare(`SELECT * FROM supplier_orders WHERE project_id = ? ORDER BY id`).all(projectId);
       const done = sos.filter(o => o.status === 'delivered').length;
@@ -74,18 +75,27 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
       const deliveredOn = db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE supplier_order_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL`);
       for (const o of sos) {
         const est = o.advance_paid_at && (o.prod_days || o.transport_days) ? plus(o.advance_paid_at, (o.prod_days || 0) + (o.transport_days || 0)) : null;
-        const { ph, terms } = supplierOrderPhase(db, o, today);
+        const { ph, terms, deliveries: orderDeliveries } = supplierOrderPhase(db, o, today);
         const ppp = deliveredOn.get(o.id).d || null;
         const eta = terms?.expected_arrival || est || null;
         const transitLate = ph.phase === 'in_transit' && eta && eta < today;
         const st = ph.late || transitLate ? 'late' : { delivered: 'done', in_transit: 'active', in_production: 'active', not_ordered: 'pending', awaiting_advance: 'pending',
           ready_hold: 'pending', seeking_transport: 'pending', cancelled: 'cancelled' }[ph.phase] || 'pending';
-        items.push({ id: `so-${o.id}`, kind: 'point', date: ppp || eta || est || String(o.created_at || '').slice(0, 10) || today, label: o.supplier, sub: ph.label,
-          ppp, eta, state: st, link: contractLink });
+        const start = terms?.advance_booked_at || o.ordered_on || null;
+        let end = eta || ppp || null;
+        if (start && end && end < start) end = start;
+        const live = orderDeliveries.filter(d => d.status !== 'cancelled');
+        const soleLive = live.length === 1 ? live[0] : null;
+        if (soleLive) foldedDeliveries.add(soleLive.id);
+        const date = ppp || eta || est || String(o.created_at || '').slice(0, 10) || today;
+        const row = { id: `so-${o.id}`, kind: start && end ? 'range' : 'point', date, label: o.supplier, sub: ph.label,
+          ppp, eta, state: st, link: soleLive ? recordLink('delivery', soleLive.id, projectId) : contractLink };
+        if (start && end) Object.assign(row, { start, end });
+        items.push(row);
       }
     }
-    const rows = db.prepare(`SELECT id, code, planned_date, status, kind FROM deliveries WHERE project_id = ? AND planned_date IS NOT NULL ORDER BY planned_date`).all(projectId);
-    items.push(...rows.map(d => ({ id: `dl-${d.id}`, kind: 'point', date: d.planned_date, label: d.code,
+    const rows = db.prepare(`SELECT id, code, planned_date, status, kind, supplier_order_id FROM deliveries WHERE project_id = ? AND planned_date IS NOT NULL ORDER BY planned_date`).all(projectId);
+    items.push(...rows.filter(d => !foldedDeliveries.has(d.id)).map(d => ({ id: `dl-${d.id}`, kind: 'point', date: d.planned_date, label: d.code,
       sub: { planned: 'планирана', in_transit: 'на път', delivered: 'доставена', cancelled: 'отменена' }[d.status] || d.status,
       state: d.status === 'delivered' ? 'done' : d.status === 'cancelled' ? 'cancelled' : d.planned_date < today ? 'late' : d.status === 'in_transit' ? 'active' : 'pending',
       link: recordLink('delivery', d.id, projectId) })));

@@ -48,6 +48,18 @@ h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: -.01em; } h2 
 table.t { width: 100%; border-collapse: collapse; } .t th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding: 7px 10px; border-bottom: 1px solid var(--border-strong); background: var(--panel-2); position: sticky; top: 0; white-space: nowrap; }
 .t td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; } .t tr:last-child td { border-bottom: 0; } .t tbody tr.click { cursor: pointer; } .t tbody tr.click:hover { background: var(--panel-2); }
 .t th.num { text-align: right; } .t tfoot td { font-weight: 650; background: var(--panel-2); border-top: 1px solid var(--border-strong); } .table-wrap { overflow-x: auto; }
+
+.pay-sched { table-layout: fixed; min-width: 1100px; }
+.pay-sched th, .pay-sched td { padding: 5px 4px; font-size: 12px; line-height: 1.25; white-space: normal; overflow-wrap: break-word; }
+.pay-sched th { letter-spacing: .01em; }
+.pay-sched th:nth-child(1) { width: 8%; } .pay-sched th:nth-child(2) { width: 4.5%; } .pay-sched th:nth-child(3) { width: 7.5%; }
+.pay-sched th:nth-child(4) { width: 7.5%; } .pay-sched th:nth-child(5) { width: 13%; } .pay-sched th:nth-child(6) { width: 7%; }
+.pay-sched th:nth-child(7) { width: 11%; } .pay-sched th:nth-child(8) { width: 8%; } .pay-sched th:nth-child(9) { width: 7.5%; }
+.pay-sched th:nth-child(10) { width: 10.5%; } .pay-sched th:nth-child(11) { width: 13%; }
+.pay-sched .cell-input { width: 100%; font-size: 12px; padding: 3px 4px; }
+.pay-sched textarea.cell-input { min-height: 0; line-height: 1.25; }
+.pay-sched .badge { font-size: 12px; padding: 1px 6px; white-space: normal; }
+.pay-sched .row { gap: 4px; } .pay-sched .row button.sm { padding: 2px 5px; font-size: 12px; }
 .empty { padding: 28px 16px; text-align: center; color: var(--muted); } .empty b { display: block; color: var(--text); margin-bottom: 4px; }
 
 .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }

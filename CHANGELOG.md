@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09 — Contract calendar spans and schedule fit
+- **Cause:** the contract calendar emitted every supplier as a point and then repeated the supplier's single delivery as a separate row; the payment schedule forced a 1180 px minimum table, so a 1440 px admin window clipped the last columns behind horizontal scrolling.
+- **Fix:** supplier rows derive one order-to-planned-arrival range from the existing order terms, and a sole live supplier delivery folds into that supplier row while multi-delivery and unattached deliveries remain visible; the payment schedule uses a scoped fixed layout with wrapping headers, narrower inputs and a wrapping note field, without touching the shared table style.
+- **Measured:** new `test/contract_example_ranges.test.mjs` red on the base by assertion (0/2 pass), then green 2/2; focused sibling run `contract_example_ctr` + `calendar_statuses` + `calendar_terms` + `calendar` green 7/7.
+
 ## 2026-12-09 — Contract screen speaks the filled CTR example
 - **Cause:** the four contract-screen zones carried the facts but not the client's wording: the cards missed state/source/dynamic-shift lines, a lifted pause disappeared into a red badge, the payment table used generic document and sent wording, and the calendar did not expose real/expected supplier delivery dates or activity state words.
 - **Fix:** the contract cards now show execution state, „(от потвърдена оферта)“, „ДОГОВОР“ and the dynamic pause-shift line; the pause cell keeps closed pause history; the payment schedule prints the proforma/invoice replacement text, explicit sent yes/no and interim pause annotation; the contract calendar carries `real_delivery`, per-supplier `ppp`/`eta`, fixed lane order, supplier delivery notes and activity state words. The advance point is „Потвърден аванс“ and a lifted PAUSE is closed history.

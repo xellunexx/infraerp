@@ -84,8 +84,8 @@ export async function seedExample(t) {
     diIns.run(did, itemId, lines[lineIndex].id, 1);
     return oid;
   };
-  supplierOrder('SO-EX-1', '„Хъс“ ООД', 0, 'delivered', '2026-12-02', 20, 2, 'delivered', '2027-01-04');
-  supplierOrder('SO-EX-2', '„Евронастилки“ ЕООД', 2, 'delivered', '2026-12-05', 18, 2, 'delivered', '2027-01-04');
+  supplierOrder('SO-EX-1', '„Хъс“ ООД', 0, 'delivered', '2026-12-02', 20, 0, 'delivered', '2027-01-04');
+  supplierOrder('SO-EX-2', '„Евронастилки“ ЕООД', 2, 'delivered', '2026-12-05', 18, 0, 'delivered', '2027-01-04');
   supplierOrder('SO-EX-3', '„Парк Дизайн“ АД', 1, 'ordered', '2026-12-10', 20, 7, 'in_transit', null);
 
   t.sync();

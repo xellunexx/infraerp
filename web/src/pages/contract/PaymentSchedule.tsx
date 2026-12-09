@@ -70,7 +70,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
     {err && <div className="alert bad">{err}</div>}
     {d.schedule_gap != null && Math.abs(d.schedule_gap) > 0.005 && <div className="alert warn">Графикът се разминава с договорената стойност с {fmtMoney(d.schedule_gap, cur)} — проверете етапите.</div>}
     <div className="table-wrap">
-      <table className="t" style={{ minWidth: 1180 }}>
+      <table className="t pay-sched">
         <thead><tr>
           <th>Условия за плащане по договор</th><th className="num">%</th><th className="num">Без ДДС, EUR</th><th className="num">С ДДС, EUR</th>
           <th>Документ</th><th>Изпратена до клиента</th><th>Падеж по договор</th><th className="num">Получена сума с ДДС</th>
@@ -81,14 +81,14 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
             const e = rowEdit(m), st = STAGE_STATUS[m.status] || [m.status, ''];
             return <tr key={m.id}>
               <td><b>{m.custom_label || m.label}</b></td>
-              <td className="num" style={{ minWidth: 64 }}>{write
-                ? <input className="cell-input" type="number" min="0" max="100" step="0.01" style={{ width: 64 }} value={e.pct} disabled={busy}
+              <td className="num">{write
+                ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={e.pct} disabled={busy}
                     onChange={ev => { const pct = ev.target.value; const patch: any = { pct };
                       if (pct !== '' && d.total != null && String(e.amount) === String(m.net ?? '')) patch.amount = String(Math.round(d.total * Number(pct) / 100 * 100) / 100);
                       setRow(m, patch); }} />
                 : (m.pct ?? '—')}</td>
-              <td className="num" style={{ minWidth: 96 }}>{write
-                ? <input className="cell-input" type="number" min="0" step="0.01" style={{ width: 96 }} value={e.amount} disabled={busy} onChange={ev => setRow(m, { amount: ev.target.value })} />
+              <td className="num">{write
+                ? <input className="cell-input" type="number" min="0" step="0.01" value={e.amount} disabled={busy} onChange={ev => setRow(m, { amount: ev.target.value })} />
                 : fmtMoney(m.net, cur)}</td>
               <td className="num">{fmtMoney(m.gross, cur)}</td>
               <td><span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span></td>
@@ -113,8 +113,8 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
                 {m.kind === 'interim' && d.terms?.pause?.active && <span> ({d.terms.pause.open ? 'в пауза' : `пауза до ${dm(d.terms.pause.lift)}`})</span>}
                 {m.status === 'partial' && m.remainder > 0 && <div className="small muted">Остатък: {fmtMoney(m.remainder, cur)}</div>}
               </td>
-              <td style={{ minWidth: 130 }}>{write
-                ? <input className="cell-input" style={{ width: 130 }} value={e.note} disabled={busy} placeholder="—" onChange={ev => setRow(m, { note: ev.target.value })} />
+              <td>{write
+                ? <textarea className="cell-input" rows={2} value={e.note} disabled={busy} placeholder="—" onChange={ev => setRow(m, { note: ev.target.value })} />
                 : (m.note || <span className="muted">—</span>)}</td>
             </tr>;
           })}
