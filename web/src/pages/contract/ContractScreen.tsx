@@ -12,6 +12,7 @@ import { ContractCalendar } from '../../Calendar';
 
 const KIND_LABEL: Record<string, string> = { standard: 'Образец Инфра Концепт', client_template: 'Образец клиент/Обществена поръчка' };
 const SUBJECT_LABEL: Record<string, string> = { supply_install: 'Доставка и монтаж', supply_only: 'Само доставка', service_only: 'Само услуга', other: 'Друго' };
+const dm = (iso?: string | null) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : '—';
 
 function Trace({ o }: { o: any }) {
   if (!o) return null;
@@ -78,6 +79,8 @@ export function ContractScreen({ id }: { id: number }) {
 
   const supplyOnly = d.subject_kind === 'supply_only';
   const serviceOnly = d.subject_kind === 'service_only';
+  const progressPct = d.progress_pct ?? 0;
+  const progressState = progressPct >= 100 ? '(изпълнен)' : progressPct > 0 ? '(в процес)' : '(предстои)';
 
   return <>
     <div className="page-head">
@@ -94,14 +97,16 @@ export function ContractScreen({ id }: { id: number }) {
     {/* Зона 1 — петте карти и двете бележки, в размера и с имената от заданието */}
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 14 }}>
       <div className="kpi"><div className="label">ИЗПЪЛНЕНИЕ</div>
-        <div className="value">{d.progress_pct ?? 0}%</div>
-        <Progress pct={d.progress_pct ?? 0} />
+        <div className="value">{progressPct}%</div>
+        <div className="sub">{progressState}</div>
+        <Progress pct={progressPct} />
       </div>
       <div className="kpi"><div className="label">СТОЙНОСТ НА ДОГОВОРА</div>
         <div className="value">{fmtMoney(d.total, cur)}</div>
         <div className="sub">без ДДС · {fmtMoney(gross, cur)} с ДДС</div>
+        <div className="sub">(от потвърдена оферта)</div>
       </div>
-      <div className="kpi"><div className="label">ДОГОВОР №</div>
+      <div className="kpi"><div className="label">ДОГОВОР</div>
         <div className="value">{d.code}</div>
         <div className="sub">{d.subject_text || SUBJECT_LABEL[d.subject_kind] || '—'}</div>
       </div>
@@ -109,7 +114,7 @@ export function ContractScreen({ id }: { id: number }) {
         {working && t.card4?.from
           ? <>
             <div className="value" style={{ fontSize: 15 }}>{fmtDate(t.card4.from)} — {fmtDate(t.card4.to)}</div>
-            {t.card4.shift_wd ? <div className="sub">изместен с {t.card4.shift_wd} р.д.</div> : <div className="sub">в работни дни</div>}
+            {t.card4.shift_wd > 0 ? <div className="sub">(динамичен; изместен с +{t.card4.shift_wd} р.д. след пауза)</div> : <div className="sub">(динамичен)</div>}
           </>
           : <div className="value" style={{ fontSize: 15 }}>{d.final_deadline ? `до ${fmtDate(d.final_deadline)}` : '—'}</div>}
       </div>
@@ -188,7 +193,11 @@ export function ContractScreen({ id }: { id: number }) {
         <div className="term-block">
           <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
             <span className="muted small" style={{ minWidth: 170 }}>ПАУЗА</span>
-            {t.pause?.active ? <span className="badge bad">ПАУЗА от {fmtDate(t.pause.from)}</span> : <span>—</span>}
+            {t.pause?.active
+              ? t.pause.open
+                ? <span className="badge bad">ПАУЗА от {fmtDate(t.pause.from)}</span>
+                : <span>паузирано от {dm(t.pause.from)} до {dm(t.pause.lift || t.pause.from)}</span>
+              : <span>—</span>}
           </div>
           {t.pause?.active && <div className="small muted">ПАУЗА: {(t.pause.reasons || []).map((r: string) => ({ payment: 'Очаква междинно плащане', readiness: 'Очаква писмо за готовност' } as Record<string, string>)[r] || r).join(' / ')}</div>}
         </div>

@@ -14,6 +14,17 @@ const DUE_HINT: Record<string, string> = {
   advance: '5 р.д. от договор и изпратена проформа',
   interim: '5 р.д. преди крайна дата доставка',
 };
+const dmy2 = (iso?: string | null) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}` : '';
+const dm = (iso?: string | null) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : '—';
+const documentText = (doc: any) => {
+  if (!doc) return 'Очаква издаване';
+  const date = doc.date ? ` от ${dmy2(doc.date)}` : '';
+  if (doc.type === 'invoice') {
+    const code = /^Ф(-ра|актура)/.test(doc.code || '') ? doc.code : `Ф-ра № ${doc.code}`;
+    return `${code}${date}${doc.proforma ? ` (сменила Проф. № ${doc.proforma})` : ''}`;
+  }
+  return `Проф. № ${doc.code}${date}`;
+};
 
 function StageTrace({ o }: { o: any }) {
   if (!o) return null;
@@ -80,10 +91,8 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
                 ? <input className="cell-input" type="number" min="0" step="0.01" style={{ width: 96 }} value={e.amount} disabled={busy} onChange={ev => setRow(m, { amount: ev.target.value })} />
                 : fmtMoney(m.net, cur)}</td>
               <td className="num">{fmtMoney(m.gross, cur)}</td>
-              <td>{m.document
-                ? <span>{m.document.type === 'invoice' ? 'Фактура' : 'Проформа'} №{m.document.code}{m.document.date ? ` от ${fmtDate(m.document.date)}` : ''}{m.document.type === 'invoice' && m.document.proforma ? <span className="small muted"> (по проформа {m.document.proforma})</span> : null}</span>
-                : <span className="muted">—</span>}</td>
-              <td>{m.sent_at ? fmtDate(m.sent_at) : <span className="muted">—</span>}</td>
+              <td><span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span></td>
+              <td>{m.sent_at ? `Да (${dmy2(m.sent_at)})` : 'Не'}</td>
               <td>
                 <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
                   <b>{m.due?.value ? fmtDate(m.due.value) : '—'}</b>
@@ -101,6 +110,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
               <td>{m.last_paid_at ? fmtDate(m.last_paid_at) : <span className="muted">—</span>}</td>
               <td>
                 <span className={'badge ' + st[1]}>{st[0]}</span>
+                {m.kind === 'interim' && d.terms?.pause?.active && <span> ({d.terms.pause.open ? 'в пауза' : `пауза до ${dm(d.terms.pause.lift)}`})</span>}
                 {m.status === 'partial' && m.remainder > 0 && <div className="small muted">Остатък: {fmtMoney(m.remainder, cur)}</div>}
               </td>
               <td style={{ minWidth: 130 }}>{write

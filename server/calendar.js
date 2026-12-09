@@ -20,7 +20,7 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
     const it = [];
     const unpaid = (c.payments || []).some(p => p.gross !== 0 && !p.paid_at);
     if (c.signed_on) it.push({ id: 'signed', kind: 'point', date: c.signed_on, label: 'Подписан', state: 'done', link: contractLink });
-    if (c.advance_paid_at) it.push({ id: 'advance', kind: 'point', date: c.advance_paid_at, label: 'Аванс платен', state: 'done', link: contractLink });
+    if (c.advance_paid_at) it.push({ id: 'advance', kind: 'point', date: c.advance_paid_at, label: 'Потвърден аванс', state: 'done', link: contractLink });
     const rangeState = (start, end) => end < today ? 'done' : today >= start ? 'active' : 'pending';
     if (c.terms) {
       // working-day contract: the engine's own terms — production, the PAUSE span, delivery, montage (т.4/T8c)
@@ -30,7 +30,7 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
       span('production', T.prod_start?.value, T.prod_end?.value, 'Производство');
       if (T.pause?.active) {
         const reasons = (T.pause.reasons || []).map(r => ({ payment: 'Очаква междинно плащане', readiness: 'Очаква писмо за готовност' }[r] || r)).join(' / ');
-        it.push({ id: 'pause', kind: 'range', start: T.pause.from, end: T.pause.lift || T.pause.from, label: 'ПАУЗА', sub: reasons, state: 'late', link: contractLink });
+        it.push({ id: 'pause', kind: 'range', start: T.pause.from, end: T.pause.lift || T.pause.from, label: 'ПАУЗА', sub: reasons, state: T.pause.open ? 'late' : 'done', link: contractLink });
       }
       span('delivery', T.delivery_start?.value, T.delivery_deadline?.value, 'Доставка');
       span('install', T.install_start?.value, T.install_end?.value, 'Монтаж');
@@ -69,14 +69,19 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
     if (c?.terms) {
       const sos = db.prepare(`SELECT * FROM supplier_orders WHERE project_id = ? ORDER BY id`).all(projectId);
       const done = sos.filter(o => o.status === 'delivered').length;
-      header = { deadline: c.terms.delivery_deadline?.value ?? null, counter: `${done}/${sos.length}` };
+      const realDelivery = db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE project_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL`).get(projectId).d || null;
+      header = { deadline: c.terms.delivery_deadline?.value ?? null, counter: `${done}/${sos.length}`, real_delivery: realDelivery };
+      const deliveredOn = db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE supplier_order_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL`);
       for (const o of sos) {
         const est = o.advance_paid_at && (o.prod_days || o.transport_days) ? plus(o.advance_paid_at, (o.prod_days || 0) + (o.transport_days || 0)) : null;
-        const { ph } = supplierOrderPhase(db, o, today);
-        const st = ph.late ? 'late' : { delivered: 'done', in_transit: 'active', in_production: 'active', not_ordered: 'pending', awaiting_advance: 'pending',
+        const { ph, terms } = supplierOrderPhase(db, o, today);
+        const ppp = deliveredOn.get(o.id).d || null;
+        const eta = terms?.expected_arrival || est || null;
+        const transitLate = ph.phase === 'in_transit' && eta && eta < today;
+        const st = ph.late || transitLate ? 'late' : { delivered: 'done', in_transit: 'active', in_production: 'active', not_ordered: 'pending', awaiting_advance: 'pending',
           ready_hold: 'pending', seeking_transport: 'pending', cancelled: 'cancelled' }[ph.phase] || 'pending';
-        items.push({ id: `so-${o.id}`, kind: 'point', date: est || String(o.created_at || '').slice(0, 10) || today, label: o.supplier, sub: ph.label,
-          state: st, link: contractLink });
+        items.push({ id: `so-${o.id}`, kind: 'point', date: ppp || eta || est || String(o.created_at || '').slice(0, 10) || today, label: o.supplier, sub: ph.label,
+          ppp, eta, state: st, link: contractLink });
       }
     }
     const rows = db.prepare(`SELECT id, code, planned_date, status, kind FROM deliveries WHERE project_id = ? AND planned_date IS NOT NULL ORDER BY planned_date`).all(projectId);

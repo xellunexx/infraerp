@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09 — Contract screen speaks the filled CTR example
+- **Cause:** the four contract-screen zones carried the facts but not the client's wording: the cards missed state/source/dynamic-shift lines, a lifted pause disappeared into a red badge, the payment table used generic document and sent wording, and the calendar did not expose real/expected supplier delivery dates or activity state words.
+- **Fix:** the contract cards now show execution state, „(от потвърдена оферта)“, „ДОГОВОР“ and the dynamic pause-shift line; the pause cell keeps closed pause history; the payment schedule prints the proforma/invoice replacement text, explicit sent yes/no and interim pause annotation; the contract calendar carries `real_delivery`, per-supplier `ppp`/`eta`, fixed lane order, supplier delivery notes and activity state words. The advance point is „Потвърден аванс“ and a lifted PAUSE is closed history.
+- **Measured:** new `test/contract_example_ctr.test.mjs` red on the base by assertion (3/4 pass, zone 4 fail), then green 4/4; sibling calendar suites `calendar_statuses` + `calendar_terms` + `calendar` green 3/3.
+
 ## 2026-12-09 — One logistics status machine in the contract calendar
 - **Cause:** the contract calendar's supplier sub-rows used their own `SUP_STATE` label set, while Logistics and the object tab already derived the unified seven-plus-one statuses through `orderPhase`.
 - **Fix:** `supplierOrderPhase` in `server/calc.js` is the single supplier-order derivation; `/api/projects/:pid/logistics-progress` and the contract calendar both call it. Supplier calendar rows now carry the canonical Bulgarian phase label and the calendar state derived from that phase; the eighth „Готово — чака плащане“ status is unchanged.
