@@ -27,7 +27,7 @@ async function one(fixtureName, mime, method) {
 
 test('text PDF is read and proposes its signing date', () => one('contract-text.pdf', 'application/pdf', 'pdf-text'));
 test('scanned PDF is OCR-read and proposes its signing date', () => one('contract-scan.pdf', 'application/pdf', 'ocr'));
-// AC1 failing row while contract-old.doc generation is parked: Word COM SaveAs2 never returned in two bounded tries.
+// contract-old.doc is a minimal Word 97 binary built by tools/make-signdoc-old-doc.mjs (no Microsoft Word involved).
 test('legacy .doc is read and proposes its signing date', () => one('contract-old.doc', 'application/msword', 'doc'));
 test('page image is OCR-read and proposes its signing date', () => one('contract-page.jpg', 'image/jpeg', 'ocr'));
 
