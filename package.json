@@ -11,11 +11,17 @@
     "test": "node --test --test-concurrency=1 test/*.test.mjs"
   },
   "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@tesseract.js-data/bul": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "exceljs": "^4.4.0",
     "express": "^4.22.3",
     "jszip": "^3.10.2",
     "multer": "^2.5.0",
-    "sharp": "^0.35.5"
+    "pdfjs-dist": "6.5.438",
+    "sharp": "^0.35.5",
+    "tesseract.js": "7.0.0",
+    "word-extractor": "1.0.4"
   },
   "devDependencies": {
     "@types/react": "^18.3.31",

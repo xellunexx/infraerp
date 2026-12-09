@@ -2,8 +2,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import multer from 'multer';
+import { readDocumentText } from './docread.js';
 import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, on } from './core.js';
 import { progressSummary } from './calc.js';
@@ -19,44 +19,14 @@ const DOC_CATEGORIES = ['photo', 'document', 'act', 'contract', 'appendix', 'ann
 const DOC_ENTITIES = { contract: 'contracts', appendix: 'contract_appendices', amendment: 'amendments', project_line: 'project_lines', offer_line: 'offer_lines', issue: 'issues', smr: 'smr_types', material_request: 'material_requests', supplier_order: 'supplier_orders', delivery: 'deliveries' };
 const OK_MIME = /^(image\/(jpeg|png|gif|webp|heic|heif|vnd\.dwg)|application\/(pdf|json|msword|vnd\.openxmlformats-officedocument\.[\w.]+|vnd\.ms-excel|vnd\.ms-powerpoint|vnd\.oasis\.opendocument\.[\w.]+|acad|dxf)|text\/(plain|csv))/i;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 }, defParamCharset: 'utf8' });
+const ha = fn => async (req, res, next) => { try { const r = await fn(req, res); if (r !== undefined && !res.headersSent) res.json(r); } catch (e) { next(e); } };
+const shouldRead = (section, entityType, entityId) => section === 'A' && entityType === 'contract' && entityId != null;
 
 // DESIGN §8 / T18: a file never writes a business field by itself. A .docx uploaded in Section А (the signed files)
 // is read: the date it carries becomes a document_facts row with status 'proposed' plus the text snippet it came from;
 // a person confirms (optionally corrects) and only then the engine uses it. Section Б working files are never read.
 // .doc/.pdf/scans fall back to manual entry — the upload answer carries reading: 'manual'.
-// The reader is synchronous because the router is: a .docx zip is parsed by hand (central directory + raw inflate),
-// which covers exactly what Word/jszip write — deflate or stored entries.
-function zipEntry(buf, want) {
-  if (!Buffer.isBuffer(buf) || buf.length < 22) return null;
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) return null;
-  const count = buf.readUInt16LE(eocd + 10), cdOff = buf.readUInt32LE(eocd + 16);
-  let p = cdOff;
-  for (let n = 0; n < count && p + 46 <= buf.length; n++) {
-    if (buf.readUInt32LE(p) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(p + 10), compSize = buf.readUInt32LE(p + 20);
-    const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commLen = buf.readUInt16LE(p + 32);
-    const localOff = buf.readUInt32LE(p + 42), name = buf.toString('utf8', p + 46, p + 46 + nameLen);
-    p += 46 + nameLen + extraLen + commLen;
-    if (name !== want) continue;
-    if (buf.readUInt32LE(localOff) !== 0x04034b50) return null;
-    const lNameLen = buf.readUInt16LE(localOff + 26), lExtraLen = buf.readUInt16LE(localOff + 28);
-    const dataStart = localOff + 30 + lNameLen + lExtraLen, raw = buf.subarray(dataStart, dataStart + compSize);
-    if (method === 0) return Buffer.from(raw);
-    if (method === 8) { try { return zlib.inflateRawSync(raw); } catch { return null; } }
-    return null;
-  }
-  return null;
-}
-const XML_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-function docxText(buf) {
-  const xmlBuf = zipEntry(buf, 'word/document.xml');
-  if (!xmlBuf) return null;
-  return xmlBuf.toString('utf8')
-    .replace(/<w:tab\b[^>]*>/g, ' ').replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '')
-    .replace(/&(amp|lt|gt|quot|apos);/g, (m, e) => XML_ENT[e]).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() || null;
-}
+// The parsers live in server/docread.js; this file keeps the business rules and provenance rows.
 const BG_DATE = /(\d{1,2})\.(\d{1,2})\.(\d{4})\s*(?:г\.?)?/;
 function firstDate(text) {
   const m = text.match(BG_DATE);
@@ -99,15 +69,14 @@ function annexTerms(text) {
 /** Section А .docx reading: at most one primary fact per file — its kind by content, the first date in it;
  *  an annex instead yields one annex_terms fact with the JSON of the terms it carries.
  *  Returns 'proposed' when rows were written, 'manual' when a person must type the date, undefined for Section Б. */
-function readProposal(db, user, doc, versionNo, fileBuf, filename) {
+function readProposal(db, user, doc, versionNo, text, method) {
   if (doc.section !== 'A') return undefined;
-  if (!/\.docx$/i.test(filename || '')) return 'manual';
-  const text = docxText(fileBuf);
   if (!text) return 'manual';
   if (doc.entity_type !== 'contract' || doc.entity_id == null) return 'manual'; // a fact lands on the contract it belongs to
+  const scanned = method === 'ocr' ? '[скан] ' : '';
   const ins = (fact, value, snippet) => {
     db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status) VALUES (?,?,?,?,?,?,?, 'proposed')`)
-      .run(doc.id, versionNo, 'contract', doc.entity_id, fact, value, snippet);
+      .run(doc.id, versionNo, 'contract', doc.entity_id, fact, value, scanned + snippet);
     audit(db, user, { project_id: doc.project_id, entity_type: 'document', entity_id: doc.id, action: 'fact_proposed', after: { fact, value }, module: 'contracts' });
   };
   const isAnnex = doc.category === 'annex' || text.toLowerCase().slice(0, 400).includes('анекс');
@@ -350,7 +319,7 @@ export default function mountBrigade(app, db) {
     return db.prepare('SELECT * FROM documents WHERE id = ?').get(d.id);
   };
   registerEditor(db, 'document', DOC_EDIT, editDocument);
-  app.post('/api/projects/:pid/documents', upload.single('file'), h(req => {
+  app.post('/api/projects/:pid/documents', upload.single('file'), ha(async req => {
     needField(req, Number(req.params.pid), { resource: 'documents', action: 'write' });
     const pid = Number(req.params.pid);
     if (!req.file) throw bad('Файлът липсва');
@@ -371,11 +340,12 @@ export default function mountBrigade(app, db) {
     const dup = here.find(x => x.sha256 === sha);
     if (dup) throw bad(`Този файл вече е качен: „${dup.title}“ (v${dup.v_version}).`);
     const sameName = here.filter(x => x.v_version === x.current_version).find(x => x.filename === String(req.file.originalname || ''));
-    if (sameName) return addVersion(req, db.prepare('SELECT * FROM documents WHERE id = ?').get(sameName.id));
+    if (sameName) return await addVersion(req, db.prepare('SELECT * FROM documents WHERE id = ?').get(sameName.id));
     const ext = (String(req.file.originalname || '').match(/\.([a-z0-9]{1,8})$/i)?.[1] || 'bin').toLowerCase();
     const stored = `${crypto.randomUUID()}.${ext}`;
     fs.mkdirSync(FILES_DIR, { recursive: true });
     fs.writeFileSync(path.join(FILES_DIR, stored), req.file.buffer);
+    const read = shouldRead(section, entityType, entityId) ? await readDocumentText(req.file.buffer, req.file.originalname, req.file.mimetype) : null;
     try {
       return tx(db, () => {
         const did = Number(db.prepare('INSERT INTO documents(project_id, entity_type, entity_id, category, title, created_by, section) VALUES (?,?,?,?,?,?,?)')
@@ -385,13 +355,13 @@ export default function mountBrigade(app, db) {
         audit(db, req.user, { project_id: pid, entity_type: 'document', entity_id: did, action: 'upload', after: { title, category, filename: req.file.originalname, size: req.file.size }, module: 'documents' });
         emit(db, req.user, { type: 'document.uploaded', origin: 'brigade', project_id: pid, entity_type: 'document', entity_id: did,
           dedupe_key: `document.uploaded:${did}`, next: { title, category }, affected: ['technical', 'brigadier'] });
-        const reading = readProposal(db, req.user, { id: did, project_id: pid, entity_type: entityType, entity_id: entityId, section }, 1, req.file.buffer, req.file.originalname);
-        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(did), versions: docVersions(did), ...(reading ? { reading } : {}) };
+        const reading = readProposal(db, req.user, { id: did, project_id: pid, entity_type: entityType, entity_id: entityId, section }, 1, read?.text, read?.method);
+        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(did), versions: docVersions(did), ...(reading ? { reading, reading_method: read?.method || null } : {}) };
       });
     } catch (e) { try { fs.unlinkSync(path.join(FILES_DIR, stored)); } catch {} throw e; }
   }));
   /** Next version of an existing document (the caller has checked rights and the file). */
-  function addVersion(req, doc) {
+  async function addVersion(req, doc) {
     const same = db.prepare('SELECT version FROM document_versions WHERE document_id = ? AND sha256 = ?').get(doc.id, crypto.createHash('sha256').update(req.file.buffer).digest('hex'));
     if (same) throw bad(`Този файл вече е качен: „${doc.title}“ (v${same.version}).`);
     const ext = (String(req.file.originalname || '').match(/\.([a-z0-9]{1,8})$/i)?.[1] || 'bin').toLowerCase();
@@ -399,6 +369,7 @@ export default function mountBrigade(app, db) {
     const sha = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
     fs.mkdirSync(FILES_DIR, { recursive: true });
     fs.writeFileSync(path.join(FILES_DIR, stored), req.file.buffer);
+    const read = shouldRead(doc.section, doc.entity_type, doc.entity_id) ? await readDocumentText(req.file.buffer, req.file.originalname, req.file.mimetype) : null;
     try {
       return tx(db, () => {
         const ver = doc.current_version + 1;
@@ -408,8 +379,8 @@ export default function mountBrigade(app, db) {
         audit(db, req.user, { project_id: doc.project_id, entity_type: 'document', entity_id: doc.id, action: 'new_version', after: { version: ver, filename: req.file.originalname, size: req.file.size }, module: 'documents' });
         emit(db, req.user, { type: 'document.versioned', origin: 'documents', project_id: doc.project_id, entity_type: 'document', entity_id: doc.id,
           dedupe_key: `document.versioned:${doc.id}:${ver}`, next: { title: doc.title, version: ver }, affected: ['technical', 'contracts'] });
-        const reading = readProposal(db, req.user, doc, ver, req.file.buffer, req.file.originalname);
-        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(doc.id), versions: docVersions(doc.id), ...(reading ? { reading } : {}) };
+        const reading = readProposal(db, req.user, doc, ver, read?.text, read?.method);
+        return { ...db.prepare(`${docView} WHERE d.id = ?`).get(doc.id), versions: docVersions(doc.id), ...(reading ? { reading, reading_method: read?.method || null } : {}) };
       });
     } catch (e) { try { fs.unlinkSync(path.join(FILES_DIR, stored)); } catch {} throw e; }
   }
@@ -427,6 +398,10 @@ export default function mountBrigade(app, db) {
     const value = status === 'confirmed' && req.body?.value != null ? String(req.body.value).trim() : f.value;
     if (status === 'confirmed' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
     db.prepare('UPDATE document_facts SET value = ?, status = ?, decided_by = ?, decided_at = datetime(\'now\') WHERE id = ?').run(value, status, req.user.id, f.id);
+    if (status === 'confirmed' && f.fact === 'signed_date' && req.body?.bilateral === true) {
+      db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`)
+        .run(f.document_id, f.version, f.entity_type, f.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id);
+    }
     if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract') {
       const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(f.entity_id);
       updateRow(db, 'contracts', f.entity_id, { signed_on: value });
@@ -437,6 +412,23 @@ export default function mountBrigade(app, db) {
   };
   app.post('/api/document-facts/:id/confirm', h(req => tx(db, () => decideFact(req, 'confirmed'))));
   app.post('/api/document-facts/:id/reject', h(req => tx(db, () => decideFact(req, 'rejected'))));
+  app.post('/api/documents/:id/facts', h(req => tx(db, () => {
+    need(req.user, 'contracts', 'write');
+    const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(req.params.id));
+    if (!d) throw new HttpError(404, 'Няма такъв документ');
+    if (d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null) throw bad('Ръчна дата се въвежда само за договор в Секция А');
+    if (d.project_id != null && !canSeeProject(db, req.user, d.project_id)) throw new HttpError(403, 'Нямате достъп до този обект');
+    if (req.body?.fact !== 'signed_date') throw bad('Невалиден факт');
+    const value = String(req.body?.value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    const ins = db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`);
+    const fid = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'signed_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
+    if (req.body?.bilateral === true) ins.run(d.id, d.current_version, 'contract', d.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id);
+    const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(d.entity_id);
+    updateRow(db, 'contracts', d.entity_id, { signed_on: value });
+    record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, by_fact: fid }, module: 'contracts' });
+    return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(fid);
+  })));
 
   // т.40: the office marks which project files go to the brigadier; the brigadier is told and sees them first
   app.post('/api/projects/:pid/documents/brigade', h(req => tx(db, () => {
@@ -457,14 +449,14 @@ export default function mountBrigade(app, db) {
     }
     return { ok: true, shared: sent };
   })));
-  app.post('/api/documents/:id/versions', upload.single('file'), h(req => {
+  app.post('/api/documents/:id/versions', upload.single('file'), ha(async req => {
     const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(req.params.id));
     if (!doc) throw new HttpError(404, 'Няма такъв документ');
     if (doc.project_id != null) needField(req, doc.project_id, { resource: 'documents', action: 'write' });
     else need(req.user, 'documents', 'write');
     if (!req.file) throw bad('Файлът липсва');
     if (!OK_MIME.test(req.file.mimetype || '')) throw bad('Типът файл не е позволен');
-    return addVersion(req, doc);
+    return await addVersion(req, doc);
   }));
   app.get('/api/documents/:vid/file', h((req, res) => {
     need(req.user, 'documents');

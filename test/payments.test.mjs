@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { start, seedOffer } from './helpers.mjs';
+import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 import { splitSchedule, paidState } from '../server/payments.js';
 import { sweepReminders } from '../server/reminders.js';
 
@@ -14,6 +15,10 @@ async function signed(t, { advance_pct = 50, days = true } = {}) {
   if (days) await a.patch(`/api/projects/${pid}/contract`, { prod_delivery_days: 30, install_days: 15 });
   assert.equal((await a.post(`/api/projects/${pid}/contract/submit`, { advance_pct })).status, 200);
   await a.post(`/api/projects/${pid}/contract/approve`);
+  if (advance_pct === 0) {
+    const cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    await addSignedContractEvidence(t, pid, cid, '2026-10-01');
+  }
   const r = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-10-01', install_start: '2026-12-01', install_deadline: '2026-12-20' });
   assert.equal(r.status, 200, JSON.stringify(r.data)); t.sync();
   const contract = async () => (await a.get(`/api/projects/${pid}/contract`)).data;

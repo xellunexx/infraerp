@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { start, seedOffer } from './helpers.mjs';
+import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 
 /** offer -> confirm; returns the project with a draft contract that has dates. */
 async function draftContract(t) {
@@ -157,6 +158,8 @@ test('т.8: with a brigade size, each activity lasts man-days ÷ workers and sho
     await t.admin.patch(`/api/projects/${p.id}/contract`, { install_start: '2026-03-02', install_deadline: '2026-12-20', delivery_deadline: '2026-02-20', row_version: c0.row_version });
     await t.admin.post(`/api/projects/${p.id}/contract/submit`, { advance_pct: 0 });
     await t.admin.post(`/api/projects/${p.id}/contract/approve`);
+    const cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(p.id).id;
+    await addSignedContractEvidence(t, p.id, cid, '2026-02-01');
     assert.equal((await t.admin.post(`/api/projects/${p.id}/contract/sign`, { signed_on: '2026-02-01' })).status, 200);
     t.sync();
     const dated = t.db.prepare('SELECT start_date, end_date, crew FROM schedule_items WHERE project_id = ? ORDER BY sort, id').all(p.id);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09 — Signed-contract reading and the zero-advance signing gate
+- **Cause:** Section А contract files could carry the signing fact, but scans and images were not read, extracted dates could not be distinguished from human-confirmed facts, and a zero-advance contract could be signed without the bilateral paper evidence that starts its term.
+- **Fix:** contract uploads in Section А now read DOCX, text PDF, scanned PDF, legacy DOC and page-image forms server-side; a discovered signing date is stored only as a proposed fact with its snippet and OCR provenance. A person can confirm or correct the date and vouch that both sides signed; only then does signing use that confirmed date. At zero advance the signing gate requires current-version confirmed date and bilateral evidence. Legacy zero-advance test setups now supply that evidence without changing their assertions.
+- **Measured:** focused reading run green for text PDF, scanned PDF, page image, blank scan and Section Б negative control (5/6; the legacy `.doc` row is parked because Word COM `SaveAs2` never returned in two bounded real-profile tries); sign-gate suite green 4/4, mutant red 2 failed/2 passed when the gate throw was disabled, then green 4/4 after exact restore; existing document-fact/version/brigade suites green 5/5; payments + tamnia3 green 33/33 with zero deleted lines in the two adapted files.
+
 ## 2026-12-09 — Calendar range bars use separate overlap tracks
 - **Cause:** the contract calendar drew every range bar in a lane at the same vertical position, so time-overlapping supplier spans hid one another even though their dates were correct.
 - **Fix:** each calendar lane assigns range bars greedily to the first time-free track, lowers labels and lane height only by the extra tracks, and starts each range label's leader at its own track; one-track lanes keep the base geometry.

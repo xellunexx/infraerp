@@ -112,7 +112,12 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
       db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id);
       c.active_version = newContractVersion(db, projectId, 'Уточнен аванс при подписване', { approved_by: user?.id ?? null }).version;
     }
-    const signDate = signed_on || new Date().toISOString().slice(0, 10);
+    const docFacts = db.prepare(`SELECT f.fact, f.value FROM documents d JOIN document_facts f ON f.document_id = d.id AND f.version = d.current_version AND f.status = 'confirmed'
+      WHERE d.section = 'A' AND d.entity_type = 'contract' AND d.entity_id = ?`).all(c.id);
+    const confirmedSigned = docFacts.find(x => x.fact === 'signed_date')?.value || null;
+    const bilateral = docFacts.some(x => x.fact === 'bilateral_signed' && x.value === '1');
+    if (Number(c.advance_pct) === 0 && (!confirmedSigned || !bilateral)) throw bad('Срокът по този договор тече от датата на подписване: качете двустранно подписания договор в Секция А и потвърдете датата и подписите на двете страни.');
+    const signDate = confirmedSigned || signed_on || new Date().toISOString().slice(0, 10);
     db.prepare("UPDATE contracts SET status = 'signed', signed_on = ?, install_start = ?, install_deadline = ?, row_version = row_version + 1 WHERE id = ?").run(signDate, instStart, instEnd, c.id);
 
     // Разплащателен график се ражда при подписване: аванс % от договора,
