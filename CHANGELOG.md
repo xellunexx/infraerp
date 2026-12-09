@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-09 — One logistics status machine in the contract calendar
+- **Cause:** the contract calendar's supplier sub-rows used their own `SUP_STATE` label set, while Logistics and the object tab already derived the unified seven-plus-one statuses through `orderPhase`.
+- **Fix:** `supplierOrderPhase` in `server/calc.js` is the single supplier-order derivation; `/api/projects/:pid/logistics-progress` and the contract calendar both call it. Supplier calendar rows now carry the canonical Bulgarian phase label and the calendar state derived from that phase; the eighth „Готово — чака плащане“ status is unchanged.
+- **Measured:** `test/calendar_statuses.test.mjs` red before (`Доставено` instead of `Доставено на обект`, exit 1) and green after 1/1; sibling focused run `calendar_terms` + `calendar` + `project_logistics_tab` green 3/3; `rg supplierOrderPhase server` shows one definition and both callers, `rg SUP_STATE server` no matches.
+
+## 2026-12-09 — Delivery card status uses the shared Bulgarian label map
+- **Cause:** the delivery card printed the stored English delivery key (`planned`) instead of the Bulgarian label every other delivery list uses.
+- **Fix:** the card renders the status through the existing shared `Status` label map, so `planned` is „Планирана“, `in_transit` „На път“ and `delivered` „Доставена“ without a second label table.
+- **Measured:** before shot `infraerp-modlogistics-t3-builder/out/shots/AC9/delivery-card-1440.png` showed `planned`; after-shot `out/shots/AC3/delivery-card-1440.png` shows „Планирана“ at 1440 px. `npm run build` exit 0; `out/AC3-card-status-rg.txt` confirms the card uses `<Status value={row.status}>`.
+
 ## 2026-12-09 — Integration head for Contracts + Logistics
 - **Cause:** the Contracts and Logistics module lanes finished as separate branches; the integrated work needed one verified head before Xel decides whether it may join `main`.
 - **Fix:** `feat/modules-merged` joins the Contracts branch into the Logistics branch. It adds no extra runtime behavior beyond the union of the two documented module slices.

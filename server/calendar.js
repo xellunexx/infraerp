@@ -3,7 +3,7 @@
 // the contract view (signing, advance, terms in days, final deadline), the payment stages and the ledger, deliveries, the linear schedule.
 // Nothing is stored here. Amounts are left out for whoever may not see money.
 import { can, canSeeMoney } from './core.js';
-import { scheduleStatus } from './calc.js';
+import { scheduleStatus, supplierOrderPhase } from './calc.js';
 import { recordLink } from './links.js';
 
 const DAY = 86400000;
@@ -67,17 +67,16 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
     const items = [];
     let header = {};
     if (c?.terms) {
-      const SUP_STATE = { delivered: ['Доставено', 'done'], in_transit: ['На път', 'active'], ready: ['Готово за експедиция', 'pending'], stock: ['На склад', 'pending'],
-        production: ['В производство', 'active'], ordered: ['В производство', 'active'], cancelled: ['Отменено', 'cancelled'] };
       const sos = db.prepare(`SELECT * FROM supplier_orders WHERE project_id = ? ORDER BY id`).all(projectId);
       const done = sos.filter(o => o.status === 'delivered').length;
       header = { deadline: c.terms.delivery_deadline?.value ?? null, counter: `${done}/${sos.length}` };
       for (const o of sos) {
         const est = o.advance_paid_at && (o.prod_days || o.transport_days) ? plus(o.advance_paid_at, (o.prod_days || 0) + (o.transport_days || 0)) : null;
-        const [sub, st] = SUP_STATE[o.status] || [o.status, 'pending'];
-        const late = o.status !== 'delivered' && o.status !== 'cancelled' && est && est < today;
-        items.push({ id: `so-${o.id}`, kind: 'point', date: est || String(o.created_at || '').slice(0, 10) || today, label: o.supplier, sub: late ? 'Закъснява' : sub,
-          state: late ? 'late' : st, link: contractLink });
+        const { ph } = supplierOrderPhase(db, o, today);
+        const st = ph.late ? 'late' : { delivered: 'done', in_transit: 'active', in_production: 'active', not_ordered: 'pending', awaiting_advance: 'pending',
+          ready_hold: 'pending', seeking_transport: 'pending', cancelled: 'cancelled' }[ph.phase] || 'pending';
+        items.push({ id: `so-${o.id}`, kind: 'point', date: est || String(o.created_at || '').slice(0, 10) || today, label: o.supplier, sub: ph.label,
+          state: st, link: contractLink });
       }
     }
     const rows = db.prepare(`SELECT id, code, planned_date, status, kind FROM deliveries WHERE project_id = ? AND planned_date IS NOT NULL ORDER BY planned_date`).all(projectId);

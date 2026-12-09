@@ -5,8 +5,8 @@ import { withLinks } from './links.js';
 import { fulfilRequest } from './routes_warehouse.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
 import { registerEditor } from './editors.js';
-import { orderTerms, orderPhase, workCalendar, ORDER_PHASE_LABELS } from './calc.js';
-import { orderDates, localToday } from './payments.js';
+import { supplierOrderPhase, ORDER_PHASE_LABELS } from './calc.js';
+import { localToday } from './payments.js';
 
 const DELIVERY_KINDS = ['to_site', 'return', 'other'];
 const DELIVERY_STATUSES = ['planned', 'in_transit', 'delivered', 'cancelled'];
@@ -187,16 +187,7 @@ export default function mountLogistics(app, db) {
       LEFT JOIN supplier_order_items i ON i.project_line_id = l.id LEFT JOIN supplier_orders o ON o.id = i.order_id AND o.status != 'cancelled'
       WHERE l.project_id = ? AND l.removed = 0 ORDER BY COALESCE(s.name, pr.supplier), l.sort, l.id`).all(pid);
     const orders = [...new Set(lines.map(l => l.order_id).filter(Boolean))].map(id => db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(id));
-    const meta = new Map(orders.map(o => {
-      const merged = { ...o, ...orderDates(db, o) };
-      const items = db.prepare('SELECT * FROM supplier_order_items WHERE order_id = ?').all(o.id)
-        .map(i => ({ ...i, delivered_qty: db.prepare(`SELECT COALESCE(SUM(x.qty),0) q FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = ? AND dd.status = 'delivered'`).get(i.id).q || 0 }));
-      const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
-      const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today: localToday() });
-      const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
-      const ph = orderPhase(merged, items, deliveries, terms, localToday());
-      return [o.id, { order: o, terms, ph, deliveries }];
-    }));
+    const meta = new Map(orders.map(o => [o.id, supplierOrderPhase(db, o, localToday())]));
     const rows = lines.map(l => {
       const m = l.order_id ? meta.get(l.order_id) : null;
       const ds = m ? db.prepare('SELECT * FROM deliveries WHERE supplier_order_id = ? ORDER BY id DESC').all(l.order_id) : [];

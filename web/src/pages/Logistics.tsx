@@ -244,7 +244,7 @@ function DeliveryCard({ row, onClose }: { row: any; onClose: () => void }) {
         {cell('Разтоварване', row.unloading)}{cell('Контакт на обекта', row.unloading_contact)}{cell('Достъп', row.access_notes)}
       </div></Card>
       <Card title="Г. Документи и статус"><div className="grid g2">
-        {cell('Статус', row.status)}{cell('ППП дата', fmtDate(row.delivered_on))}{cell('Бележка', row.note)}{cell('Документи', row.delivery_note)}
+        {cell('Статус', <Status value={row.status} />)}{cell('ППП дата', fmtDate(row.delivered_on))}{cell('Бележка', row.note)}{cell('Документи', row.delivery_note)}
       </div></Card>
     </div>
   </Modal>;

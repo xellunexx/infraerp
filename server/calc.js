@@ -1,5 +1,5 @@
 // Derived project figures. Nothing here is stored: every number is computed from the shared records.
-import { projectMoney, grossOf, clientDocuments, projectResult, stageProforma } from './payments.js';
+import { projectMoney, grossOf, clientDocuments, projectResult, stageProforma, orderDates } from './payments.js';
 import { roleOf } from './roles.js';
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 const r3 = n => Math.round((n + Number.EPSILON) * 1000) / 1000;
@@ -366,4 +366,15 @@ export function orderPhase(order, items = [], deliveries = [], terms = {}, today
   let label = late ? ORDER_PHASE_LABELS.late : ORDER_PHASE_LABELS[phase];
   if (order.owner_dept === 'technical' && ['awaiting_advance', 'in_production', 'ready_hold'].includes(phase) && !late) label = ORDER_PHASE_LABELS.technical;
   return { phase, label, late };
+}
+
+export function supplierOrderPhase(db, order, today = new Date().toISOString().slice(0, 10)) {
+  const merged = { ...order, ...orderDates(db, order) };
+  const items = db.prepare('SELECT * FROM supplier_order_items WHERE order_id = ?').all(order.id)
+    .map(i => ({ ...i, delivered_qty: db.prepare(`SELECT COALESCE(SUM(x.qty),0) q FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = ? AND dd.status = 'delivered'`).get(i.id).q || 0 }));
+  const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(order.id);
+  const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today });
+  const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(order.id);
+  const ph = orderPhase(merged, items, deliveries, terms, today);
+  return { order, terms, ph, deliveries };
 }
