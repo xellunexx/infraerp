@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09 — Calendar range bars use separate overlap tracks
+- **Cause:** the contract calendar drew every range bar in a lane at the same vertical position, so time-overlapping supplier spans hid one another even though their dates were correct.
+- **Fix:** each calendar lane assigns range bars greedily to the first time-free track, lowers labels and lane height only by the extra tracks, and starts each range label's leader at its own track; one-track lanes keep the base geometry.
+- **Measured:** live 1440x900 measurement red on base (`deliveries` 3 bars / 1 top / 3 overlaps) and green after (3 bars / 3 tops / 0 overlaps / 0 bar-on-label); contract, activities and payments kept identical bar counts, tops and heights; `npm run build` exit 0.
+
 ## 2026-12-09 — Contract calendar spans and schedule fit
 - **Cause:** the contract calendar emitted every supplier as a point and then repeated the supplier's single delivery as a separate row; the payment schedule forced a 1180 px minimum table, so a 1440 px admin window clipped the last columns behind horizontal scrolling.
 - **Fix:** supplier rows derive one order-to-planned-arrival range from the existing order terms, and a sole live supplier delivery folds into that supplier row while multi-delivery and unattached deliveries remain visible; the payment schedule uses a scoped fixed layout with wrapping headers, narrower inputs and a wrapping note field, without touching the shared table style.
