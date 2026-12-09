@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09 — Integration head for Contracts + Logistics
+- **Cause:** the Contracts and Logistics module lanes finished as separate branches; the integrated work needed one verified head before Xel decides whether it may join `main`.
+- **Fix:** `feat/modules-merged` joins the Contracts branch into the Logistics branch. It adds no extra runtime behavior beyond the union of the two documented module slices.
+- **Measured in the idle closeout:** `npm test` green 260/260, exit 0, 99.721 s; `npm run build` exit 0 (`index-D127MbPs.js`, 537.35 kB, with the existing single-chunk over-500 kB Vite warning). Not merged into `main`: merge-holds has no approved merges. Not pushed by the closeout: `xellunexx/infraerp` is public while the job requires a private repository.
+
 ## 2026-12-08 — Central logistics desk, delivery documents and module persistence
 - **Cause:** the procurement/order engine existed only as API machinery: the central Логистика module did not expose Xel's working screens, order documents disappeared at transformation, and the object tab still leaked operational/commercial detail in the delivery table.
 - **Fix:** `/logistics` now works across all objects with the object filter and three operational tabs. „Количествена сметка" edits supplier, owner and transport flag directly on the КС record, derives the contracted–ordered–remaining counter, and opens one group-order modal only for selected positions of the same supplier. The order form carries working/calendar-day terms, deferred-release authorization, order-specific transport instructions and preselected КС positions. Orders expose readiness, payment and producer-delay actions; deliveries show supplier/order, positions, freight, departure, expected and ППП dates in the seven-name machine. The delivery card has blocks А–Д, the letters modal, and a real document folder. Transformation copies every order document version into the delivery folder by reference to the same stored bytes. The object Логистика tab keeps only the price-free progress view and links detailed transport work back to the module.
