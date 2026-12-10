@@ -129,7 +129,7 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
       c.active_version = newContractVersion(db, projectId, 'Уточнен аванс при подписване', { approved_by: user?.id ?? null }).version;
     }
     const docFacts = db.prepare(`SELECT f.fact, f.value FROM documents d JOIN document_facts f ON f.document_id = d.id AND f.version = d.current_version AND f.status = 'confirmed'
-      WHERE d.section = 'A' AND d.entity_type = 'contract' AND d.entity_id = ?`).all(c.id);
+      WHERE d.section = 'A' AND d.entity_type = 'contract' AND d.category = 'contract' AND d.entity_id = ?`).all(c.id);   // the contract file only
     const confirmedSigned = docFacts.find(x => x.fact === 'signed_date')?.value || null;
     const bilateral = docFacts.some(x => x.fact === 'bilateral_signed' && x.value === '1');
     if (Number(c.advance_pct) === 0 && (!confirmedSigned || !bilateral)) throw bad('Срокът по този договор тече от датата на подписване: качете двустранно подписания договор в Секция А и потвърдете датата и подписите на двете страни.');

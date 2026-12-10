@@ -27,7 +27,9 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
   // т.8: until the contract is signed, the confirmed evidence of a contract file stays correctable — the date, and the mark
   const confirmedDate = rows.find((f: any) => f.fact === 'signed_date' && f.status === 'confirmed');
   const marked = rows.some((f: any) => f.fact === 'bilateral_signed' && f.status === 'confirmed');
-  const correctable = write && !signed && doc.category === 'contract' && !!confirmedDate;
+  // the signing evidence comes from a contract file and only until signing (the server holds the same rule)
+  const evidence = doc.category === 'contract' && !signed;
+  const correctable = write && evidence && !!confirmedDate;
   const [fix, setFix] = useState<string | null>(null);
   const decide = (f: any, action: 'confirm' | 'reject') => run(async () => {
     const e = edit[f.id];
@@ -39,6 +41,9 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
       <span className="small muted" style={{ minWidth: 170 }}>{FACT_LABEL[f.fact] || f.fact}</span>
       {f.fact === 'annex_terms'
         ? <span className="small">{f.status === 'proposed' ? <>Анексът е прочетен — <Link to={`/projects/${pid}?tab=contract`}>прегледай и приложи</Link></> : f.status === 'confirmed' ? <>потвърден — <Link to={`/projects/${pid}?tab=contract`}>виж анекса</Link></> : 'отхвърлен'}</span>
+        : f.status === 'proposed' && write && f.fact === 'signed_date' && !evidence
+          ? <><b>{fmtDate(f.value)}</b> <span className="small muted">{signed ? 'договорът е подписан — датата не се променя от файл' : 'датата на сключване се взема само от файл „Договор“'}</span>
+            <button className="ghost sm" disabled={busy} onClick={() => decide(f, 'reject')}>Отхвърли</button></>
         : f.status === 'proposed' && write
           ? <>
             <input type="date" value={edit[f.id]?.value ?? f.value ?? ''} disabled={busy} onChange={e => setEdit({ ...edit, [f.id]: { value: e.target.value, bilateral: edit[f.id]?.bilateral ?? false } })} />
@@ -51,7 +56,7 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
       {f.snippet && <div className="small muted" style={{ flexBasis: '100%' }} title="Откъсът, от който е прочетена датата">„{f.snippet}“</div>}
     </div>)}
     {!rows.length && <div className="small muted">{facts.loading ? '…' : 'Не е прочетена дата от файла.'}</div>}
-    {write && doc.category === 'contract' && !hasSigned && (manual
+    {write && evidence && !hasSigned && (manual
       ? <div className="row" style={{ gap: 8, alignItems: 'baseline' }}>
         <span className="small muted" style={{ minWidth: 170 }}>Дата на сключване (ръчно)</span>
         <input type="date" value={manual.value} onChange={e => setManual({ ...manual, value: e.target.value })} />

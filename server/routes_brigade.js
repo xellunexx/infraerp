@@ -398,6 +398,13 @@ export default function mountBrigade(app, db) {
   // The confirmation of a signing date writes contracts.signed_on through the audited update; the readiness and ППП
   // dates live as the confirmed fact row itself (§8.1). A rejection keeps the provenance but the date never applies.
   const factProject = fid => db.prepare('SELECT d.project_id FROM document_facts f JOIN documents d ON d.id = f.document_id WHERE f.id = ?').get(fid)?.project_id ?? null;
+  // The contract's signing evidence (its date, the bilateral mark) comes from a Section А contract file, and only until the
+  // contract is signed; after that the date moves only through the contract's own terms. One check for every writer: the
+  // confirm of a reading, the manual date, the correction and the mark (review 10.12.2026: each path had its own half).
+  const signingEvidence = d => {
+    if (!d || d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null || d.category !== 'contract') throw bad('Датата на сключване и подписите на двете страни се вземат само от файл „Договор“ в Секция А');
+    if (db.prepare('SELECT status FROM contracts WHERE id = ?').get(d.entity_id)?.status === 'signed') throw bad('Договорът е подписан — датата на подписване вече не се променя от файл');
+  };
   const decideFact = (req, status) => {
     need(req.user, 'contracts', 'write');
     const f = db.prepare('SELECT * FROM document_facts WHERE id = ?').get(Number(req.params.id));
@@ -407,6 +414,7 @@ export default function mountBrigade(app, db) {
     if (f.status !== 'proposed') throw bad('Фактът вече е решен — нова версия или ръчна дата предлага наново');
     const value = status === 'confirmed' && req.body?.value != null ? String(req.body.value).trim() : f.value;
     if (status === 'confirmed' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    if (status === 'confirmed' && f.fact === 'signed_date') signingEvidence(db.prepare('SELECT * FROM documents WHERE id = ?').get(f.document_id));
     db.prepare('UPDATE document_facts SET value = ?, status = ?, decided_by = ?, decided_at = datetime(\'now\') WHERE id = ?').run(value, status, req.user.id, f.id);
     if (status === 'confirmed' && f.fact === 'signed_date' && req.body?.bilateral === true) {
       db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`)
@@ -427,7 +435,7 @@ export default function mountBrigade(app, db) {
     const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(req.params.id));
     if (!d) throw new HttpError(404, 'Няма такъв документ');
     // the contract's signing date comes from the contract file only: on an annex or an appendix it rewrote contracts.signed_on
-    if (d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null || d.category !== 'contract') throw bad('Ръчна дата се въвежда само за файл „Договор“ в Секция А');
+    signingEvidence(d);
     if (d.project_id != null && !canSeeProject(db, req.user, d.project_id)) throw new HttpError(403, 'Нямате достъп до този обект');
     // т.8 (Добавка 10.12.2026): the file's evidence stays correctable until the contract is signed — the date (one per file,
     // corrected in place) and the bilateral mark on its own. A date confirmed without the tick left no control at all.
@@ -436,7 +444,6 @@ export default function mountBrigade(app, db) {
     const ins = db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`);
     const c = db.prepare('SELECT status, signed_on FROM contracts WHERE id = ?').get(d.entity_id);
     const markBilateral = () => {
-      if (c?.status === 'signed') throw bad('Договорът е подписан — подписите на двете страни вече не се отбелязват');
       if (confirmed('bilateral_signed')) throw bad('Подписите на двете страни вече са отбелязани');
       const id = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id).lastInsertRowid);
       record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed', after: { fact: 'bilateral_signed', value: true }, module: 'contracts' });

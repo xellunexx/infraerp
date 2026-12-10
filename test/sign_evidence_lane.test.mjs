@@ -68,3 +68,35 @@ test('a confirmed date is corrected in place before signing: one date per file, 
     assert.equal(t.db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(cid).signed_on, '2026-12-02');
   } finally { await t.stop(); }
 });
+
+// Review 10.12.2026 (#1, #23, #28): the rule „the contract's signing date comes from a Section А contract file, and only until
+// signing“ held on the manual route only. Confirming a proposal on an appendix rewrote contracts.signed_on and opened the
+// 0%-advance gate with appendix evidence; signing counted any Section А kind; after signing a file still moved the date (Ден 0).
+test('only a contract file, and only until signing, decides the signing date', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 0, prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
+    const signedOn = () => t.db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(cid).signed_on;
+    const app = await upload(t, pid, await docx('ПРИЛОЖЕНИЕ № 1 към Договор № 7. КСС, изготвена на 20.11.2026 г.'), { title: 'Приложение 1', category: 'appendix', section: 'A', entity_type: 'contract', entity_id: cid }, 'prilozhenie.docx');
+    const pf = t.db.prepare("SELECT id FROM document_facts WHERE document_id = ? AND fact = 'signed_date'").get(app.data.id);
+    if (pf) assert.equal((await a.post(`/api/document-facts/${pf.id}/confirm`, { value: '2026-11-20', bilateral: true })).status, 400, 'an appendix does not carry the signing date');
+    assert.equal(signedOn(), null);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, {})).status, 400, 'no contract-file evidence: a 0%-advance contract is not signed');
+    // the contract file decides; after signing no file moves the date any more
+    const ctr = await upload(t, pid, await docx('ДОГОВОР № 7, сключен на 01.12.2026 г.'), { title: 'Договор', category: 'contract', section: 'A', entity_type: 'contract', entity_id: cid }, 'dogovor.docx');
+    const cf = t.db.prepare("SELECT id FROM document_facts WHERE document_id = ? AND fact = 'signed_date'").get(ctr.data.id).id;
+    assert.equal((await a.post(`/api/document-facts/${cf}/confirm`, { value: '2026-12-01', bilateral: true })).status, 200);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, {})).status, 200);
+    assert.equal(signedOn(), '2026-12-01');
+    assert.equal((await a.post(`/api/documents/${ctr.data.id}/facts`, { fact: 'signed_date', value: '2026-12-15' })).status, 400, 'no correction through the file after signing');
+    const v2 = await upload(t, pid, await docx('ДОГОВОР № 7, сключен на 15.12.2026 г.'), { title: 'Договор', category: 'contract', section: 'A', entity_type: 'contract', entity_id: cid }, 'dogovor.docx');
+    assert.equal(v2.data.id, ctr.data.id, 'a new version of the contract file');
+    const nf = t.db.prepare("SELECT id FROM document_facts WHERE document_id = ? AND fact = 'signed_date' AND status = 'proposed'").get(ctr.data.id);
+    if (nf) assert.equal((await a.post(`/api/document-facts/${nf.id}/confirm`, { value: '2026-12-15' })).status, 400, 'a new reading does not move a signed contract');
+    assert.equal(signedOn(), '2026-12-01');
+  } finally { await t.stop(); }
+});
