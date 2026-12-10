@@ -50,8 +50,10 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
   const rows: any[] = stageRows(d.payments || [], d);
   const interims = rows.filter(m => m.kind === 'interim' && m.id).length;
   const editable = write || finance;
-  // after signing the amounts are the yardstick for „платено“: only Accounting corrects them; the advance is a clause of a sent contract
-  const moneyLocked = (m: any) => (signed && !finance) || (m.kind === 'advance' && (d.status === 'review' || d.status === 'approved'));
+  // after signing the amounts are the yardstick for „платено“: only Accounting corrects them; the advance is a clause of the contract,
+  // so before signing only Договори/Управител type it (the server asks the same right as the contract form), and once sent it waits
+  const advanceClause = (m: any) => m.kind === 'advance' && !signed && (!write || d.status === 'review' || d.status === 'approved');
+  const moneyLocked = (m: any) => (signed && !finance) || advanceClause(m);
   const dirty = Object.keys(edit).length > 0;
 
   const keyOf = (m: any) => m.id != null ? String(m.id) : `v-${m.kind}`;
@@ -125,7 +127,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
                 {m.virtual && <div className="small muted">още не е записан</div>}</td>
               <td className="num">{editable
                 ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={e.pct} disabled={locked}
-                    title={m.kind === 'advance' && moneyLocked(m) && !signed ? 'Авансът е част от изпратения договор' : undefined}
+                    title={advanceClause(m) ? (write ? 'Авансът е част от изпратения договор' : 'Авансът е договорна клауза — задава се от Договори') : undefined}
                     onChange={ev => setRow(m, withPct(e, ev.target.value, d.total))} />
                 : (m.pct ?? '—')}</td>
               <td className="num">{editable

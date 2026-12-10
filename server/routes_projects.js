@@ -347,7 +347,7 @@ export default function mountProjects(app, db) {
   const pinnedStage = (req, { clearing = false } = {}) => {
     const m = db.prepare('SELECT m.*, c.project_id, c.days_unit FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE m.id = ?').get(Number(req.params.id));
     if (!m) throw new HttpError(404, 'Няма такъв етап');
-    if (!can(req.user, 'finance', 'write')) need(req.user, 'contracts', 'write');
+    need(req.user, 'contracts', 'write');   // Q2: dates are corrected by Управител and Договори; Счетоводство corrects amounts
     needProject(db, req.user, m.project_id);
     if (req.params.field !== 'due_on') throw bad('Тук се задава само падежът; сумите се коригират в разплащателния график');
     if (!clearing) workingOnly(m);
@@ -441,6 +441,7 @@ export default function mountProjects(app, db) {
     // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
     // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
     const advanceMoves = kind === 'advance' && c.status !== 'signed' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null);
+    if (advanceMoves) need(req.user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
     if (advanceMoves && c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
     if (advanceMoves) {
       const pct = num(b.pct) == null ? null : advancePct(num(b.pct));
@@ -458,8 +459,9 @@ export default function mountProjects(app, db) {
       const seq = kind === 'interim' ? (db.prepare("SELECT MAX(seq) s FROM contract_payments WHERE contract_id = ? AND kind = 'interim'").get(c.id).s || 0) + 1 : 1;
       db.prepare('INSERT INTO contract_payments(contract_id, kind, seq, pct, amount, vat_pct, gross, note, label, due_on, due_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(c.id, kind, seq, ...vals);
     }
-    record(db, req.user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan', before: before ? pick(before, ['kind', 'pct', 'amount']) : null,
-      after: { kind, seq: before?.seq ?? null, pct: keep('pct', num(b.pct)), amount }, module: 'contracts' });
+    const STAGE_FIELDS = ['kind', 'pct', 'amount', 'label', 'note', 'due_on', 'due_note'];   // every field a person edits in the plan
+    record(db, req.user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan', before: before ? pick(before, STAGE_FIELDS) : null,
+      after: { kind, seq: before?.seq ?? null, pct: vals[0], amount, note: vals[4], label: vals[5], due_on: vals[6], due_note: vals[7] }, module: 'contracts' });
     return contractView(pid);
   })));
 
