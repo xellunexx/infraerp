@@ -68,3 +68,18 @@ test('the contract screen ends with Section А (read, confirmed facts) and Secti
   assert.match(docs, /accept=\{ACCEPT\}/);
   assert.ok(!/image\//.test(docs.match(/const ACCEPT = [^\n]+/)[0]), 'the screen picks Word and PDF only');
 });
+
+test('the contract screen shows the version history and opens a version (1.5)', async () => {
+  const screen = fs.readFileSync(new URL('../web/src/pages/contract/ContractScreen.tsx', import.meta.url), 'utf8');
+  const vers = fs.readFileSync(new URL('../web/src/pages/contract/ContractVersions.tsx', import.meta.url), 'utf8');
+  assert.match(screen, /<ContractVersions\b/);
+  assert.ok(vers.includes('/contract-versions/${v.id}'));
+  const t = await start();
+  try {
+    const a = t.admin, pid = await workingContract(t);
+    const d = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.deepEqual(d.versions.map(v => v.version), [1], 'approval creates v1');
+    const v = (await a.get(`/api/contract-versions/${d.versions[0].id}`)).data;
+    assert.ok(Array.isArray(v.snapshot.lines) && v.snapshot.lines.length > 0 && v.snapshot.total > 0);
+  } finally { await t.stop(); }
+});

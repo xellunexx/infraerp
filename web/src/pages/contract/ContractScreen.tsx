@@ -3,6 +3,7 @@ import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
 import { Card, Empty, Field, Kpi, Link, Loader, Modal, Progress, Status, useAction, useAuth, useCan, useCurrency, useLoad } from '../../ui';
 import { PaymentSchedule } from './PaymentSchedule';
 import { ContractDocuments } from './ContractDocuments';
+import { ContractVersions } from './ContractVersions';
 import { ContractCalendar } from '../../Calendar';
 
 // R-M1/R-M2: one screen per contract in the „Договори“ module. Every value comes from
@@ -230,6 +231,8 @@ export function ContractScreen({ id }: { id: number }) {
     <ContractCalendar pid={d.project_id} reload={d} />
 
     {/* 1.2: the signed files (Section А, read and confirmed) and the working files (Section Б) close the screen */}
+    {/* 1.5: appendices and the version history v1, v2… */}
+    <ContractVersions d={d} />
     <ContractDocuments d={d} onChange={c.reload} />
 
     {signF && <Modal title={`Подписване на ${d.code}`} onClose={() => setSignF(null)}>
