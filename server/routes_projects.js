@@ -1,7 +1,7 @@
 // Договори + Картон на обекта (core view) + engine visibility, notifications, search.
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
-import { milestones, grossOf, localToday, stageStatus } from './payments.js';
+import { milestones, grossOf, localToday, stageStatus, stageNet } from './payments.js';
 import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
@@ -192,7 +192,7 @@ export default function mountProjects(app, db) {
   const advanceRowFollows = (contractId, pid, pct) => {
     const row = db.prepare("SELECT * FROM contract_payments WHERE contract_id = ? AND kind = 'advance' AND seq = 1").get(contractId);
     if (!row) return;
-    const total = progressSummary(db, pid).contract_value, amount = pct == null ? null : Math.round(total * pct) / 100;
+    const total = progressSummary(db, pid).contract_value, amount = pct == null ? null : stageNet(total, pct);
     db.prepare("UPDATE contract_payments SET pct = ?, amount = ?, gross = ?, updated_at = datetime('now') WHERE id = ?").run(pct, amount, amount == null ? null : grossOf(amount, row.vat_pct), row.id);
   };
   registerEditor(db, 'contract', CONTRACT_EDIT, editContract);
@@ -453,7 +453,13 @@ export default function mountProjects(app, db) {
     const num = v => v == null || v === '' ? null : Number(v);
     for (const k of ['pct', 'amount']) if (num(b[k]) != null && !(Number.isFinite(num(b[k])) && num(b[k]) >= 0)) throw bad('Невалидна стойност');
     reqDate(b.due_on, 'Падеж', { required: false });
-    const keep = (k, v) => b[k] === undefined ? before?.[k] ?? null : v;
+    // the value the plan adds up to: the agreed value of the active version once there is one, else the КС lines (as signing)
+    const planTotal = db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value
+      ?? progressSummary(db, pid).contract_value;
+    // a stage not written yet is what the screen shows for it: the advance row carries the contract's advance (1.3)
+    const projected = !before && kind === 'advance' && c.advance_set ? { pct: Number(c.advance_pct), amount: stageNet(planTotal, Number(c.advance_pct)) } : null;
+    const base = before ?? projected;
+    const keep = (k, v) => b[k] === undefined ? base?.[k] ?? null : v;
     // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
     // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
     const advanceMoves = kind === 'advance' && c.status !== 'signed' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null);
@@ -467,7 +473,9 @@ export default function mountProjects(app, db) {
     }
     // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct it
     if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(req.user, 'finance', 'write');
-    const vat = before?.vat_pct ?? Number(setting(db, 'vat_pct', '20')), amount = keep('amount', num(b.amount));
+    // 1.4: a percent sent without an amount carries its amount by the one rule; a typed amount stays as typed
+    const pctMoved = b.pct !== undefined && b.amount === undefined && num(b.pct) !== (base?.pct ?? null);
+    const vat = before?.vat_pct ?? Number(setting(db, 'vat_pct', '20')), amount = pctMoved ? (num(b.pct) == null ? null : stageNet(planTotal, num(b.pct))) : keep('amount', num(b.amount));
     const gross = amount == null ? null : amount === before?.amount && before.gross != null ? before.gross : grossOf(amount, vat);
     const vals = [keep('pct', num(b.pct)), amount, vat, gross, keep('note', b.note || null), keep('label', b.label || null), keep('due_on', b.due_on || null), keep('due_note', b.due_note || null)];
     if (before) db.prepare(`UPDATE contract_payments SET pct = ?, amount = ?, vat_pct = ?, gross = ?, note = ?, label = ?, due_on = ?, due_note = ?, updated_at = datetime('now') WHERE id = ?`).run(...vals, before.id);

@@ -5,7 +5,8 @@ export type Kind = 'advance' | 'interim' | 'final';
 export type RowEdit = { pct: string; amount: string; touched: boolean; [k: string]: any };
 
 const ORDER: Record<string, number> = { advance: 1, interim: 2, final: 3 };
-const r2 = (n: number) => Math.round(n * 100) / 100;
+// the server's rounding (server/payments.js stageNet): the amount shown while typing is the amount the plan signs with
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const str = (n: number) => String(r2(n));
 
 /** One row per stage, in contract order. Before signing a kind with no stage yet still gets its row (no id), so the plan

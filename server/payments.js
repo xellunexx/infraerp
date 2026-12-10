@@ -13,11 +13,13 @@ export const ratePct = t => t.has_vat && t.vat_amount ? Math.round(t.vat_amount 
 /** Today's date where the company works; the server clock may be in another zone. */
 export const localToday = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Sofia' });
 
+/** A stage's net amount from the contract value and its percent — the one rule every writer and signing use. */
+export const stageNet = (total, pct) => r2(total * pct / 100);
 /** Advance / 30 % interim / the rest: net and gross parts always add up to the contract. */
 export function splitSchedule(net, vatPct, advancePct) {
   const interimPct = Math.min(30, Math.max(0, 100 - advancePct)), finalPct = r2(100 - advancePct - interimPct);
   const total = r2(net), gross = grossOf(total, vatPct);
-  const a = r2(total * advancePct / 100), i = r2(total * interimPct / 100), ga = grossOf(a, vatPct), gi = grossOf(i, vatPct);
+  const a = stageNet(total, advancePct), i = stageNet(total, interimPct), ga = grossOf(a, vatPct), gi = grossOf(i, vatPct);
   return [{ kind: 'advance', pct: advancePct, net: a, gross: ga }, { kind: 'interim', pct: interimPct, net: i, gross: gi },
     { kind: 'final', pct: finalPct, net: r2(total - a - i), gross: r2(gross - ga - gi) }];
 }

@@ -4,7 +4,7 @@ import { on, onNotify, emit, notify, audit, reindex, bad, HttpError, setting } f
 import { progressSummary, round2, consumption, scheduleStatus, workCalendar, ADVANCE_DUE_WD } from './calc.js';
 import { montageWindow, contractDates } from './terms.js';
 import { validUntil } from './pricing.js';
-import { splitSchedule, grossOf, stageForProforma } from './payments.js';
+import { splitSchedule, grossOf, stageForProforma, stageNet } from './payments.js';
 import { parseMaterials } from './materials.js';
 import { reqDate } from './app.js'; // cycle app.js → domain.js → app.js is safe: reqDate is only called while a request runs
 
@@ -144,7 +144,8 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     // Taking only the amount as „typed“ replaced a stage given by percent with the default 30% and moved the difference
     // into the final without a word (found in the browser check, 10.12.2026)
     const typed = m => m.amount != null || m.pct != null;
-    const netOfStage = m => m.amount != null ? m.amount : round2(total * m.pct / 100);
+    const netOfStage = m => m.amount != null ? m.amount : stageNet(total, m.pct);
+    const cents = x => Math.round(x * 100), apart = (x, y) => Math.abs(cents(x) - cents(y)) > 1;   // money compared in whole cents
     const advRow = stages.find(m => m.kind === 'advance' && typed(m)), typedAdv = advRow && total ? netOfStage(advRow) : undefined;
     const typedInts = stages.filter(m => m.kind === 'interim' && typed(m));
     const finalRow = stages.find(m => m.kind === 'final' && typed(m));
@@ -153,13 +154,13 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
       ON CONFLICT(contract_id, kind, seq) DO UPDATE SET pct = excluded.pct, amount = excluded.amount, vat_pct = excluded.vat_pct, gross = excluded.gross`)
       .run(c.id, kind, seq, p.pct, total ? p.net : null, vat, total ? p.gross : null);
     if (total) {
-      if (typedAdv !== undefined && Math.abs(typedAdv - a.net) > 0.01) throw bad(`Авансът в разплащателния график (${typedAdv.toFixed(2)}) не отговаря на ${c.advance_pct}% от договора (${a.net.toFixed(2)})`);
+      if (typedAdv !== undefined && apart(typedAdv, a.net)) throw bad(`Авансът в разплащателния график (${typedAdv.toFixed(2)}) не отговаря на ${c.advance_pct}% от договора (${a.net.toFixed(2)})`);
       const ints = typedInts.length ? typedInts.map(m => { const net = netOfStage(m);
         return { seq: m.seq, net, gross: grossOf(net, vat), pct: m.amount != null ? round2(m.amount / total * 100) : m.pct }; }) : [{ seq: 1, ...n }];
       const intNet = round2(ints.reduce((s, x) => s + x.net, 0)), intGross = round2(ints.reduce((s, x) => s + x.gross, 0));
       const rest = round2(total - a.net - intNet);
       // a final typed by amount must be the rest to the cent; one typed by percent, the rest's percent
-      const finalOff = finalRow && (finalRow.amount != null ? Math.abs(finalRow.amount - rest) > 0.01 : Math.abs(finalRow.pct - rest / total * 100) > 0.01);
+      const finalOff = finalRow && (finalRow.amount != null ? apart(finalRow.amount, rest) : Math.abs(finalRow.pct - rest / total * 100) > 0.01);
       if (rest < 0 || finalOff) throw bad('Разплащателният график не е равен на договорната стойност');
       f.net = rest; f.gross = round2(grossOf(round2(total), vat) - a.gross - intGross); f.pct = round2(rest / total * 100);
       upsert('advance', 1, a);
