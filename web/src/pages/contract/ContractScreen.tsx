@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
 import { Card, Empty, Field, Kpi, Link, Loader, Modal, Progress, Status, useAction, useAuth, useCan, useCurrency, useLoad } from '../../ui';
 import { PaymentSchedule } from './PaymentSchedule';
+import { ContractDocuments } from './ContractDocuments';
 import { ContractCalendar } from '../../Calendar';
 
 // R-M1/R-M2: one screen per contract in the „Договори“ module. Every value comes from
@@ -227,6 +228,9 @@ export function ContractScreen({ id }: { id: number }) {
     <PaymentSchedule d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} />
 
     <ContractCalendar pid={d.project_id} reload={d} />
+
+    {/* 1.2: the signed files (Section А, read and confirmed) and the working files (Section Б) close the screen */}
+    <ContractDocuments d={d} onChange={c.reload} />
 
     {signF && <Modal title={`Подписване на ${d.code}`} onClose={() => setSignF(null)}>
       {working

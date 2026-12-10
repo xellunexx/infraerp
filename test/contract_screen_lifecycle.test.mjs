@@ -59,3 +59,12 @@ test('the contract screen carries the lifecycle actions (regression guard: the b
   for (const action of ['submit', 'approve', 'return', 'sign']) assert.match(src, new RegExp(`contract/\\$\\{[^}]+\\}|contract/${action}`), action);
   for (const label of ['Изпрати за одобрение', 'Одобри', 'Върни за корекция', 'Отбележи като подписан']) assert.ok(src.includes(label), label);
 });
+
+test('the contract screen ends with Section А (read, confirmed facts) and Section Б (1.2)', () => {
+  const screen = fs.readFileSync(new URL('../web/src/pages/contract/ContractScreen.tsx', import.meta.url), 'utf8');
+  const docs = fs.readFileSync(new URL('../web/src/pages/contract/ContractDocuments.tsx', import.meta.url), 'utf8');
+  assert.match(screen, /<ContractDocuments\b/);
+  for (const s of ["fd.append('section', section)", '/document-facts/${f.id}/${action}', '/documents/${doc.id}/facts', 'Секция А', 'Секция Б', 'подписан от двете страни']) assert.ok(docs.includes(s), s);
+  assert.match(docs, /accept=\{ACCEPT\}/);
+  assert.ok(!/image\//.test(docs.match(/const ACCEPT = [^\n]+/)[0]), 'the screen picks Word and PDF only');
+});
