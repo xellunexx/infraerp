@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
-import { Card, Field, Modal, useAction } from '../../ui';
+import { Card, Field, Modal, useAction, useCan } from '../../ui';
+import { stageRows, withPct, withAmount, planError, settleFinal, type RowEdit } from './schedulePlan';
+
+type Edit = RowEdit & { note: string; label: string; due_on: string; due_note: string };
+const KIND_LABEL: Record<string, string> = { advance: 'Аванс', interim: 'Междинно плащане', final: 'Окончателно плащане' };
 
 // T8b — zone 3: the 11-column payment schedule of the contract spec. Every value renders the
 // server's milestone rows as they come (amounts, statuses, documents, remainders); edits write
-// through PUT /api/projects/:pid/contract/payments and the stage-pin API. The % column is edited
-// as one plan: the total must be 100, otherwise the write is refused with a Bulgarian message.
+// through PUT /api/projects/:pid/contract/payments and the stage-pin API. 1.3/1.4/1.6 (10.12.2026):
+// the three stages show before signing, „Аванс %“ is typed only here (it is the contract's advance),
+// the amount follows the percent until typed, and a calendar-day contract keeps its typed due date.
+// The plan rules live in schedulePlan.ts, which the node tests load directly.
 
 const STAGE_STATUS: Record<string, [string, string]> = {
   paid: ['Платено', 'ok'], partial: ['Частично платено', 'warn'], upcoming: ['Предстои', ''], overdue: ['Просрочено', 'bad'],
@@ -34,36 +40,67 @@ function StageTrace({ o }: { o: any }) {
 
 export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cur: string; write: boolean; pinable: boolean; reload: () => Promise<void> }) {
   const { run, busy } = useAction();
-  const [edit, setEdit] = useState<Record<number, { pct: string; amount: string; note: string }>>({});
+  const can = useCan();
+  const finance = can('finance', 'write');
+  const [edit, setEdit] = useState<Record<string, Edit>>({});
   const [err, setErr] = useState<string | null>(null);
   const [pin, setPin] = useState<{ id: number; value: string; reason: string } | null>(null);
-  const rows: any[] = d.payments || [];
-  const pid = d.project_id;
+  const pid = d.project_id, signed = d.status === 'signed', calendar = !d.terms;
+  // 1.3: before signing every kind has its row (a stage not written yet has no id), so the plan is planned from the start
+  const rows: any[] = stageRows(d.payments || [], d);
+  const interims = rows.filter(m => m.kind === 'interim' && m.id).length;
+  const editable = write || finance;
+  // after signing the amounts are the yardstick for „платено“: only Accounting corrects them; the advance is a clause of a sent contract
+  const moneyLocked = (m: any) => (signed && !finance) || (m.kind === 'advance' && (d.status === 'review' || d.status === 'approved'));
   const dirty = Object.keys(edit).length > 0;
 
-  const rowEdit = (m: any) => edit[m.id] || { pct: m.pct ?? '', amount: m.net ?? '', note: m.note || '' };
-  const setRow = (m: any, patch: any) => { setEdit({ ...edit, [m.id]: { ...rowEdit(m), ...patch } }); setErr(null); };
-  const totalPct = rows.reduce((s, m) => s + (Number(rowEdit(m).pct) || 0), 0);
+  const keyOf = (m: any) => m.id != null ? String(m.id) : `v-${m.kind}`;
+  const init = (m: any): Edit => ({ pct: m.pct == null ? '' : String(m.pct), amount: m.net == null ? '' : String(m.net), touched: false, note: m.note || '',
+    label: m.custom_label || '', due_on: m.due_on || '', due_note: m.due_note || '' });
+  const rowEdit = (m: any) => edit[keyOf(m)] || init(m);
+  const setRow = (m: any, e: Edit) => { setEdit({ ...edit, [keyOf(m)]: e }); setErr(null); };
+  const totalPct = Math.round(rows.reduce((s, m) => s + (Number(rowEdit(m).pct) || 0), 0) * 100) / 100;
 
   const savePlan = () => {
-    if (Math.round(totalPct * 100) / 100 !== 100) { setErr(`Сумата на процентите трябва да е 100 — сега е ${Math.round(totalPct * 100) / 100}. Коригирайте етапите, за да запазите графика.`); return; }
+    let list = rows.map(m => ({ m, e: rowEdit(m) }));
+    const moneyChanged = (x: { m: any; e: Edit }) => x.e.pct !== init(x.m).pct || x.e.amount !== init(x.m).amount;
+    if (list.some(moneyChanged)) {
+      const problem = planError(list.map(x => ({ pct: x.e.pct })), signed);
+      if (problem) { setErr(problem); return; }
+      const settled = settleFinal(list.map(x => ({ ...x.e, kind: x.m.kind })), d.total);
+      list = list.map((x, i) => ({ m: x.m, e: { ...x.e, amount: settled[i].amount } }));
+    }
     run(async () => {
-      for (const m of rows) {
-        const e = edit[m.id];
-        if (!e) continue;
-        const body: any = { id: m.id, note: e.note || null };
-        if (String(e.pct) !== String(m.pct ?? '')) body.pct = e.pct === '' ? null : Number(e.pct);
-        if (String(e.amount) !== String(m.net ?? '')) body.amount = e.amount === '' ? null : Number(e.amount);
+      for (const { m, e } of list) {
+        const i = init(m);
+        if (!edit[keyOf(m)] && !moneyChanged({ m, e })) continue;
+        const body: any = m.id != null ? { id: m.id } : { kind: m.kind };
+        if (e.pct !== i.pct) body.pct = e.pct === '' ? null : Number(e.pct);
+        if (e.amount !== i.amount) body.amount = e.amount === '' ? null : Number(e.amount);
+        if (e.note !== i.note) body.note = e.note || null;
+        if (m.kind === 'interim' && e.label !== i.label) body.label = e.label.trim() || null;
+        // 1.6: a contract in calendar days keeps its typed due date and condition; a working-day one gets them from the terms
+        if (calendar && e.due_on !== i.due_on) body.due_on = e.due_on || null;
+        if (calendar && e.due_note !== i.due_note) body.due_note = e.due_note.trim() || null;
         await api.put(`/projects/${pid}/contract/payments`, body);
       }
       setEdit({}); setErr(null); await reload();
     }, 'Разплащателният график е записан');
   };
+  // „+ междинно“: a new stage №n; while the only interim row is the unwritten one, it is written first, so the click visibly adds a row
+  const addInterim = () => run(async () => {
+    if (!interims) await api.put(`/projects/${pid}/contract/payments`, { kind: 'interim' });
+    await api.put(`/projects/${pid}/contract/payments`, { kind: 'interim' });
+    await reload();
+  }, 'Добавен е междинен етап');
+  const remove = (m: any) => { if (window.confirm(`Етапът „${m.label}“ ще бъде махнат от графика. Да продължа?`))
+    run(async () => { await api.del(`/contract-payments/${m.id}`); await reload(); }, 'Етапът е махнат'); };
+  const removable = (m: any) => write && !signed && m.kind === 'interim' && m.id != null && !(m.paid > 0) && !(m.reported > 0);
 
-  const dueHint = (m: any) => DUE_HINT[m.kind] || (m.kind === 'final' ? `+ ${d.final_payment_days ?? '…'} р.д. след монтаж/доставка` : null);
+  const dueHint = (m: any) => calendar ? null : DUE_HINT[m.kind] || (m.kind === 'final' ? `+ ${d.final_payment_days ?? '…'} р.д. след монтаж/доставка` : null);
 
   return <Card title="Разплащателен график" actions={dirty
-    ? <span className="row"><span className="small muted">Сума %: {Math.round(totalPct * 100) / 100}</span>
+    ? <span className="row"><span className="small muted">Сума %: {totalPct}</span>
       <button className="primary sm" disabled={busy} onClick={savePlan}>Запиши графика</button>
       <button className="ghost sm" disabled={busy} onClick={() => { setEdit({}); setErr(null); }}>Откажи</button></span>
     : undefined}>
@@ -72,56 +109,71 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
     <div className="table-wrap">
       <table className="t pay-sched">
         <thead><tr>
-          <th>Условия за плащане по договор</th><th className="num">%</th><th className="num">Без ДДС, EUR</th><th className="num">С ДДС, EUR</th>
+          <th>Условия за плащане по договор</th><th className="num">%</th><th className="num">Без ДДС, {cur}</th><th className="num">С ДДС, {cur}</th>
           <th>Документ</th><th>Изпратена до клиента</th><th>Падеж по договор</th><th className="num">Получена сума с ДДС</th>
-          <th>Дата последно плащане</th><th>Статус на плащане (Остатък)</th><th>Бележка</th>
+          <th>Дата последно плащане</th><th>Статус на плащане (Остатък)</th><th>Бележка</th>{write && !signed && <th />}
         </tr></thead>
         <tbody>
           {rows.map(m => {
-            const e = rowEdit(m), st = STAGE_STATUS[m.status] || [m.status, ''];
-            return <tr key={m.id}>
-              <td><b>{m.custom_label || m.label}</b></td>
-              <td className="num">{write
-                ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={e.pct} disabled={busy}
-                    onChange={ev => { const pct = ev.target.value; const patch: any = { pct };
-                      if (pct !== '' && d.total != null && String(e.amount) === String(m.net ?? '')) patch.amount = String(Math.round(d.total * Number(pct) / 100 * 100) / 100);
-                      setRow(m, patch); }} />
+            const e = rowEdit(m), st = STAGE_STATUS[m.status] || null, locked = !editable || moneyLocked(m) || busy;
+            const plain = m.kind === 'interim' ? `Междинно плащане${interims > 1 || (m.seq ?? 1) > 1 ? ` №${m.seq ?? 1}` : ''}` : (m.label || KIND_LABEL[m.kind]);
+            return <tr key={keyOf(m)}>
+              <td>{m.kind === 'interim' && editable
+                ? <input className="cell-input" style={{ fontWeight: 600, minWidth: 150 }} value={e.label} placeholder={plain} disabled={busy}
+                    title="Име на етапа — празно оставя името по подразбиране" onChange={ev => setRow(m, { ...e, label: ev.target.value })} />
+                : <b>{m.custom_label || m.label || plain}</b>}
+                {m.virtual && <div className="small muted">още не е записан</div>}</td>
+              <td className="num">{editable
+                ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={e.pct} disabled={locked}
+                    title={m.kind === 'advance' && moneyLocked(m) && !signed ? 'Авансът е част от изпратения договор' : undefined}
+                    onChange={ev => setRow(m, withPct(e, ev.target.value, d.total))} />
                 : (m.pct ?? '—')}</td>
-              <td className="num">{write
-                ? <input className="cell-input" type="number" min="0" step="0.01" value={e.amount} disabled={busy} onChange={ev => setRow(m, { amount: ev.target.value })} />
+              <td className="num">{editable
+                ? <input className="cell-input" type="number" min="0" step="0.01" value={e.amount} disabled={locked} onChange={ev => setRow(m, withAmount(e, ev.target.value))} />
                 : fmtMoney(m.net, cur)}</td>
-              <td className="num">{fmtMoney(m.gross, cur)}</td>
-              <td><span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span></td>
-              <td>{m.sent_at ? `Да (${dmy2(m.sent_at)})` : 'Не'}</td>
+              <td className="num">{m.gross != null ? fmtMoney(m.gross, cur) : <span className="muted">—</span>}</td>
+              <td>{m.virtual ? <span className="muted">—</span> : <span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span>}</td>
+              <td>{m.virtual ? <span className="muted">—</span> : m.sent_at ? `Да (${dmy2(m.sent_at)})` : 'Не'}</td>
               <td>
-                <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
-                  <b>{m.due?.value ? fmtDate(m.due.value) : '—'}</b>
-                  {pinable && <>
-                    <button className="ghost sm" title="Задай ръчно" disabled={busy} onClick={() => setPin({ id: m.id, value: m.due?.override?.value || m.due?.value || '', reason: '' })}>✎</button>
-                    {m.due?.override && <button className="ghost sm" title="Върни към формулата" disabled={busy}
-                      onClick={() => run(async () => { await api.del(`/contract-payments/${m.id}/terms/due_on`); await reload(); }, 'Падежът е върнат към формулата')}>✕</button>}
+                {calendar && editable
+                  ? <>
+                    <input className="cell-input" type="date" value={e.due_on} disabled={busy} onChange={ev => setRow(m, { ...e, due_on: ev.target.value })} />
+                    <input className="cell-input" style={{ marginTop: 4 }} value={e.due_note} disabled={busy} placeholder="или условие, напр. след основата" onChange={ev => setRow(m, { ...e, due_note: ev.target.value })} />
+                  </>
+                  : <>
+                    <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                      <b>{m.due?.value ? fmtDate(m.due.value) : '—'}</b>
+                      {pinable && m.id != null && <>
+                        <button className="ghost sm" title="Задай ръчно" disabled={busy} onClick={() => setPin({ id: m.id, value: m.due?.override?.value || m.due?.value || '', reason: '' })}>✎</button>
+                        {m.due?.override && <button className="ghost sm" title="Върни към формулата" disabled={busy}
+                          onClick={() => run(async () => { await api.del(`/contract-payments/${m.id}/terms/due_on`); await reload(); }, 'Падежът е върнат към формулата')}>✕</button>}
+                      </>}
+                    </div>
+                    {dueHint(m) && <div className="small muted">{dueHint(m)}</div>}
+                    {m.due_note && <div className="small muted">{m.due_note}</div>}
+                    <StageTrace o={m.due?.override} />
                   </>}
-                </div>
-                {dueHint(m) && <div className="small muted">{dueHint(m)}</div>}
-                {m.due_note && <div className="small muted">{m.due_note}</div>}
-                <StageTrace o={m.due?.override} />
               </td>
               <td className="num">{fmtMoney(m.paid || 0, cur)}</td>
               <td>{m.last_paid_at ? fmtDate(m.last_paid_at) : <span className="muted">—</span>}</td>
               <td>
-                <span className={'badge ' + st[1]}>{st[0]}</span>
+                {st ? <span className={'badge ' + st[1]}>{st[0]}</span> : <span className="muted">—</span>}
                 {m.kind === 'interim' && d.terms?.pause?.active && <span> ({d.terms.pause.open ? 'в пауза' : `пауза до ${dm(d.terms.pause.lift)}`})</span>}
                 {m.status === 'partial' && m.remainder > 0 && <div className="small muted">Остатък: {fmtMoney(m.remainder, cur)}</div>}
               </td>
-              <td>{write
-                ? <textarea className="cell-input" rows={2} value={e.note} disabled={busy} placeholder="—" onChange={ev => setRow(m, { note: ev.target.value })} />
+              <td>{editable
+                ? <textarea className="cell-input" rows={2} value={e.note} disabled={busy} placeholder="—" onChange={ev => setRow(m, { ...e, note: ev.target.value })} />
                 : (m.note || <span className="muted">—</span>)}</td>
+              {write && !signed && <td>{removable(m) && <button className="ghost sm" title="Махни етапа" aria-label={`Махни ${m.label}`} disabled={busy || dirty} onClick={() => remove(m)}>✕</button>}</td>}
             </tr>;
           })}
         </tbody>
       </table>
     </div>
-    {!rows.length && <div className="empty"><b>Няма етапи на плащане</b>Графикът се планира преди подписване на договора.</div>}
+    {write && !signed && <div className="row" style={{ marginTop: 8 }}>
+      <button className="sm" disabled={busy || dirty} title={dirty ? 'Първо запишете промените' : undefined} onClick={addInterim}>+ Междинно плащане</button>
+      <span className="muted small">„Аванс %“ се въвежда тук и е авансът по договора. Окончателното плащане е остатъкът до договорната стойност.</span></div>}
+    {signed && editable && <div className="muted small" style={{ marginTop: 8 }}>Нов етап на плащане след подписване се добавя само с анекс.{finance ? '' : ' Сумите след подпис коригира Счетоводство.'}</div>}
 
     {pin && <Modal title="Ръчен падеж на етап" onClose={() => setPin(null)}>
       <p className="muted">Ръчната дата печели пред формулата и носи следа — кой, кога и защо я е задал.</p>

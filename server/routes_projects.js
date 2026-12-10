@@ -182,8 +182,18 @@ export default function mountProjects(app, db) {
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
     updateRow(db, 'contracts', c.id, f, body?.row_version);
+    if (f.advance_pct !== undefined) advanceRowFollows(c.id, pid, f.advance_set ? f.advance_pct : null);
     record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
     return contractView(pid);
+  };
+  /** 1.3: „Аванс %“ is one number — contracts.advance_pct (Ден 0, Приложение 3, signing) and the advance stage of the plan
+   *  carry it together. The schedule table writes the stage and the contract follows (PUT …/contract/payments); the contract
+   *  field (API) writes the contract and an existing advance stage follows here, its amount from the contract value. */
+  const advanceRowFollows = (contractId, pid, pct) => {
+    const row = db.prepare("SELECT * FROM contract_payments WHERE contract_id = ? AND kind = 'advance' AND seq = 1").get(contractId);
+    if (!row) return;
+    const total = progressSummary(db, pid).contract_value, amount = pct == null ? null : Math.round(total * pct) / 100;
+    db.prepare("UPDATE contract_payments SET pct = ?, amount = ?, gross = ?, updated_at = datetime('now') WHERE id = ?").run(pct, amount, amount == null ? null : grossOf(amount, row.vat_pct), row.id);
   };
   registerEditor(db, 'contract', CONTRACT_EDIT, editContract);
   app.patch('/api/projects/:pid/contract', h(req => tx(db, () => {
@@ -362,7 +372,7 @@ export default function mountProjects(app, db) {
         need(req.user, 'contracts', 'write');
         if (c.status !== 'draft') throw bad('Договорът не е в статус „проект“');
         if (req.body?.advance_pct !== undefined) { c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id); }
-        if (!c.advance_set) advancePct(null);
+        if (!c.advance_set) throw bad('Въведете „Аванс %“ в разплащателния график (0 = без аванс), после изпратете договора.');
         db.prepare("UPDATE contracts SET status = 'review', row_version = row_version + 1 WHERE id = ?").run(c.id);
         setStage(db, pid, 'contract_generation', 'done', req.user); setStage(db, pid, 'contract_approval', 'active');
         emit(db, req.user, { type: 'contract.submitted', origin: 'contracts', project_id: pid, entity_type: 'contract', entity_id: c.id, dedupe_key: `contract.submitted:${c.id}:${c.row_version}`,
@@ -422,6 +432,16 @@ export default function mountProjects(app, db) {
     for (const k of ['pct', 'amount']) if (num(b[k]) != null && !(Number.isFinite(num(b[k])) && num(b[k]) >= 0)) throw bad('Невалидна стойност');
     reqDate(b.due_on, 'Падеж', { required: false });
     const keep = (k, v) => b[k] === undefined ? before?.[k] ?? null : v;
+    // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
+    // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
+    const advanceMoves = kind === 'advance' && c.status !== 'signed' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null);
+    if (advanceMoves && c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
+    if (advanceMoves) {
+      const pct = num(b.pct) == null ? null : advancePct(num(b.pct));
+      db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = ?, row_version = row_version + 1 WHERE id = ?').run(pct ?? 0, pct == null ? 0 : 1, c.id);
+      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: { advance_pct: c.advance_set ? c.advance_pct : null },
+        after: { advance_pct: pct, from: 'payment_plan' }, module: 'contracts' });
+    }
     // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct it
     if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(req.user, 'finance', 'write');
     const vat = before?.vat_pct ?? Number(setting(db, 'vat_pct', '20')), amount = keep('amount', num(b.amount));
