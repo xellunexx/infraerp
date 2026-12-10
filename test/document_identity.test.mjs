@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { start, seedOffer } from './helpers.mjs';
+import { readingRows } from '../web/src/pages/contract/docReading.ts';
 
 const docx = async text => {
   const zip = new JSZip();
@@ -129,6 +130,10 @@ test('an annex version that reads nothing keeps the reading before it open, appl
     assert.equal(v2.data.current_version, 2);
     const listed = (await a.get(`/api/projects/${pid}/documents`)).data.find(d => d.id === v1.data.id);
     assert.equal(listed.annex_terms_pending, 1, 'the reading of version 1 is still open');
+    // the contract screen shows the same reading (adversarial check of bae2781: its Section А block filtered by current_version)
+    assert.equal(listed.annex_version, 1, 'the documents list names the version the annex is read from');
+    const shown = readingRows((await a.get(`/api/documents/${v1.data.id}/facts`)).data, listed);
+    assert.deepEqual(shown.map(f => [f.fact, f.version, f.status]), [['annex_terms', 1, 'proposed']], 'the Section А block lists the open reading');
     const r = await a.post(`/api/projects/${pid}/annexes/${v1.data.id}/apply`, { rows: { install_days: 25 } });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(JSON.parse(r.data.changes)._version, 1, 'the version whose reading was applied');

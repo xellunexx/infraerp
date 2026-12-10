@@ -345,8 +345,9 @@ export default function mountBrigade(app, db) {
   app.get('/api/projects/:pid/documents', h(req => {
     needField(req, Number(req.params.pid), { resource: 'documents' });
     return db.prepare(`${docView} WHERE d.project_id = ? ORDER BY d.shared_with_brigade DESC, d.id DESC`).all(Number(req.params.pid))
-      .map(d => { const versions = docVersions(d.id); return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name,
-        annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND version = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id, annexVersion(db, d)).n }; });
+      .map(d => { const versions = docVersions(d.id), annex_version = annexVersion(db, d);
+        return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name, annex_version,
+          annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND version = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id, annex_version).n }; });
   }));
   // §8.3: the annex review window reads what the file proposed — facts of one document, newest first
   app.get('/api/documents/:id/facts', h(req => {

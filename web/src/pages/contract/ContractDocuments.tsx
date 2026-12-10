@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { api, fmtDate, fmtDateTime } from '../../api';
 import { Card, Empty, Link, Loader, VersionLinks, useAction, useCan, useLoad } from '../../ui';
 import { SECTION_A_KINDS, SECTION_A_OPTION, docKindLabel } from '../../docKinds';
+import { readingRows } from './docReading';
 
 // 1.2 (дизайн „Договорът в екрана“): най-долу в екрана на договора — Секция А (двустранно подписани: договор, приложения,
 // ППП, писма за готовност, анекси) и Секция Б (работни файлове). Само Word и PDF. Файл в Секция А се прочита на сървъра:
@@ -18,11 +19,11 @@ function upload(pid: number, fd: FormData) {
 
 /** Facts read from one Section А file: proposed ones wait for a person; confirmed/rejected ones stay as history. */
 function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number; write: boolean; signed: boolean; onChange: () => void }) {
-  const facts = useLoad<any[]>(`/documents/${doc.id}/facts`, [doc.current_version]);
+  const facts = useLoad<any[]>(`/documents/${doc.id}/facts`, [doc.current_version, doc.annex_version]);
   const { run, busy } = useAction();
   const [edit, setEdit] = useState<Record<number, { value: string; bilateral: boolean }>>({});
   const [manual, setManual] = useState<{ value: string; bilateral: boolean } | null>(null);
-  const rows = (facts.data || []).filter((f: any) => f.version == null || f.version === doc.current_version);
+  const rows = readingRows(facts.data, doc);   // the version each fact is read from: one rule with the server (docReading.ts)
   const hasSigned = rows.some((f: any) => f.fact === 'signed_date' && f.status !== 'rejected');
   // т.8: until the contract is signed, the confirmed evidence of a contract file stays correctable — the date, and the mark
   const confirmedDate = rows.find((f: any) => f.fact === 'signed_date' && f.status === 'confirmed');
