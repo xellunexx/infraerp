@@ -134,3 +134,43 @@ test('the readers of the contract end read contract_end on every path', async ()
     assert.equal(supplierOrderPhase(t.db, order).terms.at_risk, true, 'Logistics and the contract calendar');
   } finally { await t.stop(); }
 });
+
+// Second review 10.12.2026 (C10): the window guard on PATCH ran only after signing, but Ден 0 can be pinned before signing and
+// then the engine has a window. The guard goes by the window, not by the status.
+test('before signing too: with Ден 0 pinned, the day terms cannot invert the window', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
+    const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'working', subject_kind: 'supply_install', advance_pct: 50, prod_delivery_days: 20, internal_prod_days: 17, install_days: 5, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+    const pin = await a.put(`/api/projects/${pid}/contract/terms/base_date`, { value: '2026-11-24', reason: 'по договорка' });
+    assert.equal(pin.status, 200, JSON.stringify(pin.data));
+    const w = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal(w.status, 'draft');
+    assert.ok(w.terms.install_end.formula, 'the engine has a window before signing');
+    assert.equal((await a.put(`/api/projects/${pid}/contract/terms/install_end`, { value: w.terms.install_end.formula, reason: 'заключен' })).status, 200);
+    const rv = (await a.get(`/api/projects/${pid}/contract`)).data.row_version;
+    const r = await a.patch(`/api/projects/${pid}/contract`, { internal_delivery_days: 10, row_version: rv });
+    assert.equal(r.status, 400, 'the delivery moves the start past the hand-set end');
+    assert.match(r.data.error, /преди началото на монтажа/);
+  } finally { await t.stop(); }
+});
+
+// Second review 10.12.2026 (C11, C12): the project card's period lost the computed end of a calendar-day contract (the contract
+// screen shows it), and the contracts list read the typed columns, empty for every signed working-day contract.
+import { contractEnd } from '../web/src/pages/contract/contractEnd.ts';
+test('the card and the contracts list show the contract end the contract screen shows', async () => {
+  assert.equal(contractEnd({ days_unit: 'calendar', final_deadline: '2026-12-30', install_deadline: '2026-12-15' }), '2026-12-30', 'calendar days: the computed end first');
+  assert.equal(contractEnd({ days_unit: 'calendar', final_deadline: null, install_deadline: '2026-12-15' }), '2026-12-15', 'calendar days: the typed end while none is computed');
+  assert.equal(contractEnd({ days_unit: 'working', final_deadline: null, install_deadline: '2026-12-15' }), null, 'working days: never a typed date');
+  const t = await start();
+  try {
+    const a = t.admin, pid = await working(t, { subject_kind: 'supply_install', install_days: 5 });
+    const v = (await a.get(`/api/projects/${pid}/contract`)).data;
+    const row = (await a.get('/api/contracts')).data.find(r => r.project_id === pid);
+    assert.ok(v.terms.install_start.value && v.terms.contract_end);
+    assert.equal(row.install_from, v.terms.install_start.value, '„Монтаж от“ from the engine');
+    assert.equal(contractEnd(row), v.terms.contract_end, '„Краен срок“ from the engine');
+  } finally { await t.stop(); }
+});

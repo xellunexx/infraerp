@@ -94,9 +94,13 @@ export default function mountProjects(app, db) {
     if (inversion(after) > inversion(before)) throw bad(`Крайният срок е преди началото на монтажа (${after.terms.install_end.value} < ${after.terms.install_start.value})`);
     return after;
   };
+  // the list reads the dates as the contract screen does (second review 10.12.2026, C12): the montage start and the contract's
+  // end from the same readers — not the typed columns a working-day contract leaves empty
   app.get('/api/contracts', h(req => { need(req.user, 'contracts'); return scopeRows(db, req.user, db.prepare(`SELECT c.*, p.code AS project_code, p.name AS project_name, cu.name AS customer_name,
     (SELECT COALESCE(SUM(qty * unit_price), 0) FROM project_lines l WHERE l.project_id = c.project_id AND l.removed = 0) AS total
-    FROM contracts c JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id ORDER BY c.id DESC`).all()); }));
+    FROM contracts c JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id ORDER BY c.id DESC`).all())
+    .map(r => { const v = contractView(r.project_id);
+      return { ...r, install_from: contractDates(db, v, v.terms).install_start, final_deadline: v.final_deadline }; }); }));
   app.get('/api/projects/:pid/contract', h(req => { need(req.user, 'contracts'); needProject(db, req.user, req.params.pid); return contractView(Number(req.params.pid)); }));
   // R-M1: the „Договори“ module opens one contract per screen; the alias resolves the contract's project and
   // returns the very same view — there is no second copy of the contract logic.
@@ -189,10 +193,12 @@ export default function mountProjects(app, db) {
     if (f.advance_pct !== undefined) { if (f.advance_pct === null) f.advance_set = 0; else f.advance_set = 1; f.advance_pct = f.advance_pct === null ? 0 : advancePct(f.advance_pct); }
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
-    const before = c.status === 'signed' ? contractView(pid) : null;   // after signing the day terms move the engine's window
+    // the day terms move the engine's window wherever it has one — after signing, and before it once Ден 0 is pinned by hand
+    // (second review 10.12.2026, C10: the guard ran after signing only)
+    const before = contractView(pid);
     const was = f.advance_pct !== undefined ? planShape(db, c.id, pid) : null;
     updateRow(db, 'contracts', c.id, f, body?.row_version);
-    if (before) keepsWindow(before, contractView(pid));
+    keepsWindow(before, contractView(pid));
     if (was) planFollows(db, user, c.id, pid, was);
     record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
     return contractView(pid);

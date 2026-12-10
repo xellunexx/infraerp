@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { fmtDate, fmtMoney } from '../api';
 import { Card, Empty, Loader, Status, Table, navigate, useCurrency, useFilter, useLoad } from '../ui';
+import { contractEnd } from './contract/contractEnd';
 
 export function Contracts() {
   const list = useLoad<any[]>('/contracts');
@@ -15,7 +16,7 @@ export function Contracts() {
           { key: 'code', title: '№', width: 100 }, { key: 'project_code', title: 'Обект №' }, { key: 'project_name', title: 'Обект' }, { key: 'customer_name', title: 'Клиент' },
           { key: 'status', title: 'Статус', render: r => <Status value={r.status} /> }, { key: 'active_version', title: 'Версия', render: r => r.active_version ? 'v' + r.active_version : 'проект' },
           { key: 'total', title: `Стойност без ДДС, ${cur}`, num: true, render: r => fmtMoney(r.total) },
-          { key: 'install_start', title: 'Монтаж от', render: r => fmtDate(r.install_start) }, { key: 'install_deadline', title: 'Краен срок', render: r => fmtDate(r.install_deadline) },
+          { key: 'install_from', title: 'Монтаж от', render: r => fmtDate(r.install_from) }, { key: 'final_deadline', title: 'Краен срок', render: r => fmtDate(contractEnd(r)) },
           { key: 'signed_on', title: 'Подписан', render: r => fmtDate(r.signed_on) }]} />
     </Loader></Card>
   </>;
