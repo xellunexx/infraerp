@@ -342,10 +342,17 @@ test('review 8: the signed schedule adds up to the contract and matches its adva
   const s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
   const url = '/api/projects/1/contract', sign = () => a.post(`${url}/sign`, { signed_on: '2026-10-01', install_start: '2026-12-01', install_deadline: '2026-12-20' });
   await a.put(`${url}/payments`, { kind: 'advance', pct: 40, amount: 1000 });
-  await a.post(`${url}/submit`, { advance_pct: 50 }); await a.post(`${url}/approve`);
+  await a.post(`${url}/submit`, { advance_pct: 50 });
+  // sending sets the advance stage to the contract's advance (review 10.12.2026: the draft amount was locked in and refused at signing)
+  assert.deepEqual((await a.get(url)).data.payments.filter(p => p.kind === 'advance').map(p => [p.pct, p.net]), [[50, 3100]]);
+  await a.post(`${url}/approve`);
   assert.equal((await a.post('/api/change-requests', { entity_type: 'contract', entity_id: 1, kind: 'edit', payload: { advance_pct: 10 }, reason: 'x' })).status, 400, 'frozen from approval');
+  assert.equal((await a.put(`${url}/payments`, { kind: 'advance', amount: 1000 })).status, 400, 'a sent clause is not edited in the table');
+  // a mismatch written before this rule is still refused at signing
+  t.db.exec("UPDATE contract_payments SET amount = 1000 WHERE kind = 'advance'");
   assert.equal((await sign()).status, 400);
-  await a.put(`${url}/payments`, { kind: 'advance', amount: 3100 }); await a.put(`${url}/payments`, { kind: 'interim', amount: 1000 });
+  t.db.exec("UPDATE contract_payments SET amount = 3100 WHERE kind = 'advance'");
+  await a.put(`${url}/payments`, { kind: 'interim', amount: 1000 });
   assert.equal((await sign()).status, 200);
   const c = (await a.get(url)).data;
   assert.deepEqual(c.payments.map(p => p.net), [3100, 1000, 2100]); assert.equal(c.payments.reduce((x, p) => x + p.gross, 0), 7440); assert.equal(c.payments[0].pct, 50);

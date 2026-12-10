@@ -98,3 +98,16 @@ test('the advance amount is the advance clause; submit moves the advance stage w
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20' })).status, 200, 'signing finds one advance');
   } finally { await t.stop(); }
 });
+
+test('sending sets the advance stage to the contract advance, whatever amount the draft typed', async () => {
+  const t = await start();
+  try {
+    const { pid, c } = await draft(t);
+    assert.equal((await t.admin.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50, amount: 1000 })).status, 200, 'a draft may hold a typed amount');
+    assert.equal((await t.admin.post(`/api/projects/${pid}/contract/submit`, {})).status, 200);
+    const adv = t.db.prepare("SELECT pct, amount FROM contract_payments WHERE contract_id = ? AND kind = 'advance'").get(c().id);
+    assert.deepEqual([adv.pct, adv.amount], [50, 3100]);
+    assert.equal((await t.admin.post(`/api/projects/${pid}/contract/approve`, {})).status, 200);
+    assert.equal((await t.admin.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20' })).status, 200, 'nothing left to refuse at signing');
+  } finally { await t.stop(); }
+});

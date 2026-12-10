@@ -413,11 +413,11 @@ export default function mountProjects(app, db) {
       if (action === 'submit') {
         need(req.user, 'contracts', 'write');
         if (c.status !== 'draft') throw bad('Договорът не е в статус „проект“');
-        if (req.body?.advance_pct !== undefined) {
-          c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id);
-          advanceRowFollows(c.id, pid, c.advance_pct);   // 1.3: one number — the advance stage follows the contract
-        }
+        if (req.body?.advance_pct !== undefined) { c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id); }
         if (!c.advance_set) throw bad('Въведете „Аванс %“ в разплащателния график (0 = без аванс), после изпратете договора.');
+        // 1.3: one number. Sending freezes the advance clause, in % and in money: the advance stage is set to the contract's
+        // advance here, so no draft amount typed apart from the % is locked in to be refused at signing (review 10.12.2026)
+        advanceRowFollows(c.id, pid, c.advance_pct);
         db.prepare("UPDATE contracts SET status = 'review', row_version = row_version + 1 WHERE id = ?").run(c.id);
         setStage(db, pid, 'contract_generation', 'done', req.user); setStage(db, pid, 'contract_approval', 'active');
         emit(db, req.user, { type: 'contract.submitted', origin: 'contracts', project_id: pid, entity_type: 'contract', entity_id: c.id, dedupe_key: `contract.submitted:${c.id}:${c.row_version}`,
