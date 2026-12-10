@@ -340,10 +340,11 @@ export default function mountBrigade(app, db) {
       const table = DOC_ENTITIES[entityType];
       if (!table || entityId == null || !db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(entityId)) throw bad('Невалидна връзка към обект');
     }
-    // the same place = same project and same link (contract, appendix, …): a file is never a second document there
+    // the same place = same project, same link (contract, appendix, …) and same section: a file is never a second document
+    // there. Without the section a working file in Б named like the signed contract became a version of the signed contract
     const sha = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
     const here = db.prepare(`SELECT d.*, v.version AS v_version, v.sha256, v.filename FROM documents d JOIN document_versions v ON v.document_id = d.id
-      WHERE d.project_id = ? AND d.entity_type IS ? AND d.entity_id IS ? ORDER BY d.id, v.version`).all(pid, entityType, entityId);
+      WHERE d.project_id = ? AND d.entity_type IS ? AND d.entity_id IS ? AND d.section IS ? ORDER BY d.id, v.version`).all(pid, entityType, entityId, section);
     const dup = here.find(x => x.sha256 === sha);
     if (dup) throw bad(`Този файл вече е качен: „${dup.title}“ (v${dup.v_version}).`);
     const sameName = here.filter(x => x.v_version === x.current_version).find(x => x.filename === String(req.file.originalname || ''));
