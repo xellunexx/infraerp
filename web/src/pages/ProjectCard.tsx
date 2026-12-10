@@ -30,7 +30,8 @@ function ContractTab({ pid, onChange }: { pid: number; onChange: () => void }) {
   const planned = (d.payments || []).reduce((s: number, p: any) => s + (p.gross || 0), 0);
   const paid = (d.payments || []).reduce((s: number, p: any) => s + (p.paid || 0), 0);
   const overdue = (d.payments || []).filter((p: any) => p.status === 'overdue').length;
-  const endDate = d.final_deadline || d.install_deadline || d.delivery_deadline || null;
+  // a working-day contract: the engine's end (empty while unknown, never a stale typed date); calendar days: the typed dates
+  const endDate = d.days_unit === 'working' ? d.final_deadline ?? null : d.install_deadline || d.delivery_deadline || null;
   return <>
     <Card title={<span>Договор {d.code} <Status value={d.status} /></span>}
       actions={<Link className="btn sm primary" to={`/contracts/${d.id}`}>Отвори в Договори</Link>}>

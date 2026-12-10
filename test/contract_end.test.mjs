@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { start, seedOffer } from './helpers.mjs';
+import { supplierOrderPhase } from '../server/calc.js';
 
 async function working(t, terms) {
   const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
@@ -106,5 +107,30 @@ test('the day terms cannot invert the window; an unrelated pin is not blocked by
       .run(new Date(Date.parse(w.install_start.formula) - 3 * 86400000).toISOString().slice(0, 10), cid);
     assert.equal((await a.put(`/api/projects/${pid}/contract/terms/interim_due`, { value: w.interim_due.formula, reason: 'по договорка' })).status, 200, 'an interim due date does not touch the montage window');
     assert.equal((await a.del(`/api/projects/${pid}/contract/terms/install_end`)).status, 200, 'clearing the hand-set end repairs the window');
+  } finally { await t.stop(); }
+});
+
+// Review 10.12.2026 (#11, #12, #27): readers that mean the contract's end were left on install_end (the montage end only), so a
+// supply-only contract lost its schedule deadline and planned end; and only one of the two supplier-order paths compared the
+// arrival with the contract end, so Logistics and the contract calendar never marked a late order.
+test('the readers of the contract end read contract_end on every path', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, pid = await working(t, { subject_kind: 'supply_only' });
+    const v = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.ok(v.terms.contract_end, 'the engine knows the end after Ден 0');
+    assert.equal((await a.get(`/api/projects/${pid}/schedule`)).data.deadline, v.terms.contract_end, 'the linear schedule deadline');
+    // a supplier order arriving after the contract end is at risk on every path
+    const lg = await t.mkUser('logi1', 'logistics');
+    const sup = (await lg.post('/api/suppliers', { name: 'Късен доставчик' })).data;
+    const line = t.db.prepare('SELECT * FROM project_lines WHERE project_id = ? ORDER BY sort, id LIMIT 1').get(pid);
+    await lg.patch(`/api/project-lines/${line.id}`, { supplier_id: sup.id, row_version: line.row_version });
+    const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier_id: sup.id, total_eur: 1000, advance_eur: 500, prod_days: 200, transport_days: 3, days_unit: 'working',
+      items: [{ project_line_id: line.id, qty: 1 }] })).data;
+    assert.equal((await a.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 500, tx_date: '2026-11-25' })).status, 200); t.sync();
+    const row = (await lg.get(`/api/supplier-orders?project_id=${pid}`)).data.find(x => x.id === o.id);
+    assert.equal(row.terms.at_risk, true, 'the supplier-order list');
+    const order = t.db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(o.id);
+    assert.equal(supplierOrderPhase(t.db, order).terms.at_risk, true, 'Logistics and the contract calendar');
   } finally { await t.stop(); }
 });

@@ -38,3 +38,8 @@ export function montageWindow(db, c) {
   const d = contractDates(db, c);
   return { start: d.install_start, end: d.install_end, engine: d.engine };
 }
+/** The contract's end for a project (null without a contract or while unknown): what a supplier order's arrival is held against. */
+export function contractEndOf(db, projectId) {
+  const c = projectId == null ? null : db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
+  return c ? contractDates(db, c).contract_end : null;
+}

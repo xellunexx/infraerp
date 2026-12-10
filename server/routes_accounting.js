@@ -8,7 +8,7 @@ import { proformaState, orderDates, localToday, stageForProforma } from './payme
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2, orderTerms, orderPhase, workCalendar } from './calc.js';
-import { termsFor, contractDates } from './terms.js';
+import { termsFor, contractEndOf } from './terms.js';
 import { h, pick, num, reqStr, reqDate, typed, bool } from './app.js';
 import { registerEditor } from './editors.js';
 
@@ -50,8 +50,8 @@ export default function mountAccounting(app, db) {
     const dates = orderDates(db, o), items = orderItems(o.id);
     const merged = { ...o, ...dates };
     const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
-    const contract = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(o.project_id), cal = workCalendar(db);
-    const terms = orderTerms(merged, { cal, overrides, today: localToday(), contract_deadline: contract ? contractDates(db, contract).contract_end : null });
+    const cal = workCalendar(db);
+    const terms = orderTerms(merged, { cal, overrides, today: localToday(), contract_deadline: contractEndOf(db, o.project_id) });
     const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
     const ph = orderPhase(merged, items, deliveries, terms, localToday());
     return { ...supplierOrderView(o, dates, undefined, cal), items, terms, phase: ph.phase, phase_label: ph.label, late: ph.late };

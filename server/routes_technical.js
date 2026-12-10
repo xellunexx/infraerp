@@ -126,7 +126,7 @@ export default function mountTechnical(app, db) {
   app.get('/api/projects/:pid/schedule', h(req => {
     needP(req);
     const pid = Number(req.params.pid);
-    return { items: scheduleStatus(db, pid), deadline: (c => c ? contractDates(db, c).install_end : null)(db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid)),
+    return { items: scheduleStatus(db, pid), deadline: (c => c ? contractDates(db, c).contract_end : null)(db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid)),   // the contract's end
       // one reading of the КС lines (calc.projectLines): what the picker and the brigadier's instructions show; no prices
       lines: (ls => { const mats = lineMaterials(db, ls.map(l => l.id));
         return ls.map(l => ({ id: l.id, code: l.code, description: l.description, unit: l.unit, qty: l.qty, done_qty: l.done_qty, tech_note: l.tech_note, image_version_id: l.image_version_id,
