@@ -104,3 +104,23 @@ test('a .doc (Word 97) yields no facts and the manual-entry flag', async () => {
     assert.equal(t.db.prepare('SELECT COUNT(*) n FROM document_facts WHERE entity_id = ?').get(cid).n, 0, 'no facts from an unreadable file');
   } finally { await t.stop(); }
 });
+
+// Second review 10.12.2026 (C13/C15): the engine reads the latest confirmed letter date by its row; a proposal keeps the row
+// it got at upload. Confirming a letter after a date typed later on the contract changed nothing, yet everyone was told
+// „Писмо за готовност: typed → letter“. The notice names the date the engine reads after the confirm, and only a change.
+test('confirming a letter older than a typed date announces no change the engine does not make', async () => {
+  const t = await start();
+  try {
+    const { pid, cid } = await ctr(t), a = t.admin;
+    const buf = await docx('ПИСМО ЗА ГОТОВНОСТ. Стоката е готова за доставка на 30.12.2026 г.');
+    const up = await upload(t, pid, 'pismo-gotovnost.docx', buf, DOCX_MIME, { title: 'Писмо за готовност', category: 'document', section: 'A', entity_type: 'contract', entity_id: cid });
+    assert.equal(up.status, 200, JSON.stringify(up.data));
+    const fact = t.db.prepare("SELECT id FROM document_facts WHERE entity_id = ? AND fact = 'readiness_date' AND status = 'proposed'").get(cid).id;
+    assert.equal((await a.put(`/api/projects/${pid}/contract/facts/readiness_date`, { value: '2026-12-01' })).status, 200, 'typed on the contract after the upload');
+    const mark = t.db.prepare('SELECT COALESCE(MAX(id), 0) i FROM events').get().i;
+    assert.equal((await a.post(`/api/document-facts/${fact}/confirm`, {})).status, 200);
+    assert.equal((await a.get(`/api/projects/${pid}/contract`)).data.readiness_date, '2026-12-01', 'the engine still reads the typed date');
+    const told = t.db.prepare("SELECT new_value FROM events WHERE id > ? AND type = 'contract.updated' AND entity_id = ?").all(mark, cid).filter(e => /readiness_date/.test(e.new_value));
+    assert.deepEqual(told, [], 'no notice of a move that did not happen');
+  } finally { await t.stop(); }
+});

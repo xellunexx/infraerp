@@ -111,8 +111,9 @@ export const ROUTING = {
   'asset_allocation.updated': () => to([...SITE, 'logistics']),
   'supplier_order.created': () => to(['accounting', 'logistics', 'warehouse']),
   'supplier_order.updated': () => to(['accounting', 'logistics', 'warehouse']),
-  // the producer's ready date moved: the same people as its confirmed readiness (supplier_order.ready_confirmed)
-  'supplier_order.ready_delayed': () => to(['logistics', 'technical', 'accounting']),
+  // the producer's ready date moved: its one notice is the reminder sweep's „Забавяне от производител“ to logistics and
+  // technical, once per delay (reminders.js, DESIGN §9 T16); a fan-out here told them a second time (second review 10.12.2026, C16)
+  'supplier_order.ready_delayed': FEED,
 
   // ---- offers
   'offer.send': () => to(['management']), 'offer.revise': () => to(['management']), 'offer.reject': () => to(['management', 'contracts']),

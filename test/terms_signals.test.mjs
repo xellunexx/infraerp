@@ -31,8 +31,10 @@ test('order-term signals fire exactly once each', async () => {
     assert.equal(count('Просрочена поръчка към доставчик:%'), overdueOnce, 'no repeat on the next sweep');
     const future = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
     assert.equal((await lg.post(`/api/supplier-orders/${a.id}/delay`, { new_date: future, reason: 'забавяне в производството' })).status, 200);
-    sweepReminders(t.db); sweepReminders(t.db);
+    sweepReminders(t.db); sweepReminders(t.db); t.sync();
     assert.equal(count('Забавяне от производител:%'), 2, 'logistics + technical, once each');
+    // second review 10.12.2026 (C16): the sweep is the delay's one notice — the event's own fan-out told them a second time
+    assert.equal(count('Забавена готовност на поръчка към доставчик%'), 0, 'no second notice of the same delay');
     assert.ok(t.db.prepare("SELECT COUNT(*) n FROM reminders_log WHERE kind IN ('interim_payment_letter','supplier_order_overdue','producer_delay_notice') AND bucket = 0").get().n >= 3);
   } finally { await t.stop(); }
 });

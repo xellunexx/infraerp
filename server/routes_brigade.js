@@ -429,9 +429,12 @@ export default function mountBrigade(app, db) {
     // the engine reads the latest confirmed letter date: what it was before this confirm, for the notice
     const readinessBefore = status === 'confirmed' && f.fact === 'readiness_date' && f.entity_type === 'contract' ? confirmedFact(db, f.entity_id, 'readiness_date') : undefined;
     db.prepare('UPDATE document_facts SET value = ?, status = ?, decided_by = ?, decided_at = datetime(\'now\') WHERE id = ?').run(value, status, req.user.id, f.id);
-    // review 10.12.2026: the letter date lifts the PAUSE and moves the contract's dates — announced as the typed date is
-    if (readinessBefore !== undefined) record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'fact',
-      before: { readiness_date: readinessBefore }, after: { readiness_date: value, source: 'документ в Секция А' }, module: 'contracts' });
+    // review 10.12.2026: the letter date lifts the PAUSE and moves the contract's dates — announced as the typed date is.
+    // The notice names the date the engine reads after the confirm, and only a change: a letter older than a date typed
+    // later on the contract moves nothing (second review 10.12.2026, C13/C15)
+    const readinessAfter = readinessBefore !== undefined ? confirmedFact(db, f.entity_id, 'readiness_date') : undefined;
+    if (readinessBefore !== undefined && readinessAfter !== readinessBefore) record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'fact',
+      before: { readiness_date: readinessBefore }, after: { readiness_date: readinessAfter, source: 'документ в Секция А' }, module: 'contracts' });
     if (status === 'confirmed' && f.fact === 'signed_date' && req.body?.bilateral === true) {
       db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`)
         .run(f.document_id, f.version, f.entity_type, f.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id);
