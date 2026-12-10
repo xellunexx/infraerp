@@ -1,12 +1,12 @@
 // т.4, 5, 14: one calendar of the contract — every stage, payment, delivery and activity on its date, from the records themselves.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 test('the contract calendar shows the contract, every payment stage, deliveries and activities — amounts only for money roles', async () => {
   const t = await start();
   try {
-    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync(); calendarDays(t);
     const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;   // 6200 net
     const put = b => a.put(`/api/projects/${pid}/contract/payments`, b);
     await put({ kind: 'interim', amount: 1500, label: 'След основата', due_on: '2026-12-15' });

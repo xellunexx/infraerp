@@ -1,7 +1,7 @@
 // Lifecycle: projects.status derives from project_stages; on_hold/closed are manual states.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 /** offer -> confirm -> contract draft -> submit -> approve -> sign. */
 const payAdvance = async (t, pid, tx_date) => { const m = (await t.admin.get(`/api/projects/${pid}/contract`)).data.payments[0];
@@ -10,7 +10,7 @@ async function signedProject(t, extra = {}) {
   const s = await seedOffer(t);
   const conf = await t.admin.post(`/api/offers/${s.offer.id}/confirm`);
   assert.equal(conf.status, 200);
-  t.sync();
+  t.sync(); calendarDays(t);
   const p = (await t.admin.get('/api/projects')).data[0];
   const c0 = (await t.admin.get(`/api/projects/${p.id}/contract`)).data;
   const upd = await t.admin.patch(`/api/projects/${p.id}/contract`, { install_start: '2026-01-05', install_deadline: '2026-12-20', delivery_deadline: '2025-12-28', row_version: c0.row_version, ...extra });
@@ -192,7 +192,7 @@ test('contract sign collects the install window agreed at signing; papered dates
   try {
     const s = await seedOffer(t);
     await t.admin.post(`/api/offers/${s.offer.id}/confirm`);
-    t.sync();
+    t.sync(); calendarDays(t);
     const p = (await t.admin.get('/api/projects')).data[0];
     await t.admin.post(`/api/projects/${p.id}/contract/submit`, { advance_pct: 50 });
     await t.admin.post(`/api/projects/${p.id}/contract/approve`);

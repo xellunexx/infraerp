@@ -23,14 +23,15 @@ function Trace({ o }: { o: any }) {
 }
 
 // An engine date with its trace and — for a contracts writer on a working-day contract — the pin editor.
-function TermDate({ label, term, field, editable, onPin, onClear, busy }: {
-  label: string; term: any; field: string; editable: boolean; busy: boolean;
+function TermDate({ label, term, field, editable, onPin, onClear, busy, note }: {
+  label: string; term: any; field: string; editable: boolean; busy: boolean; note?: React.ReactNode;
   onPin: (field: string, term: any) => void; onClear: (field: string) => void;
 }) {
   return <div className="term">
     <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
       <span className="muted small" style={{ minWidth: 170 }}>{label}</span>
       <b>{term?.value ? fmtDate(term.value) : '—'}</b>
+      {note}
       {editable && <>
         <button className="ghost sm" title="Задай ръчно (следи се кой, кога и защо)" disabled={busy} onClick={() => onPin(field, term)}>✎</button>
         {term?.override && <button className="ghost sm" title="Върни към формулата" disabled={busy} onClick={() => onClear(field)}>✕</button>}
@@ -59,7 +60,15 @@ export function ContractScreen({ id }: { id: number }) {
   const writeProject = can('projects', 'write');
   const draft = d.status === 'draft' && write;
   const working = d.days_unit === 'working';
-  const t = d.terms || {};
+  const unit = working ? 'р.д.' : 'дни';   // 2.1: „р.д.“ only where the days really are working days
+  // a calendar-day contract shows the dates typed on it (no engine, no pins) instead of empty engine fields
+  const t = d.terms || { base_date: { value: d.deadline_start }, delivery_deadline: { value: d.delivery_due }, install_start: { value: d.install_start },
+    install_end: { value: d.install_deadline || d.final_deadline } };
+  // 2.2: where Ден 0 comes from, or what it waits for
+  const day0Note = working ? (t.base_date?.value
+    ? <span className="small muted">{t.base_date.override ? '(ръчно)' : Number(d.advance_pct) > 0 ? '(от осчетоводен аванс)' : '(от подписване)'}</span>
+    : <span className="badge warn">{t.status === 'awaiting_signature' || !d.advance_set || Number(d.advance_pct) === 0 ? 'Очаква подпис' : 'Очаква аванс'}</span>) : null;
+  const unitLocked = !draft || busy;
   const vatPct = Number(state.settings.vat_pct ?? 20);
   const gross = d.total == null ? null : Math.round(d.total * (1 + vatPct / 100) * 100) / 100;
 
@@ -168,6 +177,12 @@ export function ContractScreen({ id }: { id: number }) {
         <Field label="Дата на сключване">
           <input type="date" value={d.signed_on || ''} disabled title="Записва се при подписване или при потвърден документ в Секция А" readOnly />
         </Field>
+        <Field label="Сроковете се броят в">
+          <select disabled={unitLocked} value={d.days_unit || 'calendar'} title={unitLocked && d.status !== 'signed' ? 'Променя се в проект на договора (след връщане за корекция)' : undefined}
+            onChange={e => patchContract({ days_unit: e.target.value }, e.target.value === 'working' ? 'Сроковете се броят в работни дни' : 'Сроковете се броят в календарни дни')}>
+            <option value="working">Работни дни</option><option value="calendar">Календарни дни</option>
+          </select>
+        </Field>
         {(d.subject_kind === 'other' || d.subject_text) && <Field label="Предмет (свободен текст)" full>
           <input disabled={!write || busy} defaultValue={d.subject_text || ''} key={'subj' + String(d.row_version)}
             onBlur={e => { if ((e.target.value || '') !== (d.subject_text || '')) patchContract({ subject_text: e.target.value || null }); }} />
@@ -176,9 +191,9 @@ export function ContractScreen({ id }: { id: number }) {
 
       <div className="form c3" style={{ marginTop: 8 }}>
         <div className="term-block">
-          <TermDate label="Базова дата (Ден 0)" term={t.base_date} field="base_date" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} />
+          <TermDate label="Базова дата (Ден 0)" term={t.base_date} field="base_date" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} note={day0Note} />
         </div>
-        <Field label="Срок за окончателно плащане, р.д.">
+        <Field label={`Срок за окончателно плащане, ${unit}`}>
           <input type="number" min="0" step="1" disabled={!draft || busy} defaultValue={d.final_payment_days ?? ''} key={'fp' + String(d.row_version)}
             onBlur={e => { const v = e.target.value; if (String(v) !== String(d.final_payment_days ?? '')) patchContract({ final_payment_days: v === '' ? null : num(v) }); }} />
         </Field>
@@ -199,9 +214,9 @@ export function ContractScreen({ id }: { id: number }) {
 
       {!supplyOnly && !serviceOnly && <h4 style={{ margin: '14px 0 4px' }}>Производство и доставка</h4>}
       {!supplyOnly && !serviceOnly && <div className="form c3">
-        {dayInput('prod_delivery_days', 'Договорен срок към клиент: производство и доставка, р.д.', write)}
-        {dayInput('internal_prod_days', 'Вътрешен срок за производство, р.д.', write)}
-        {dayInput('internal_delivery_days', 'Вътрешен срок за доставка, р.д.', write)}
+        {dayInput('prod_delivery_days', `Договорен срок към клиент: производство и доставка, ${unit}`, write)}
+        {dayInput('internal_prod_days', `Вътрешен срок за производство, ${unit}`, write)}
+        {dayInput('internal_delivery_days', `Вътрешен срок за доставка, ${unit}`, write)}
         <div className="term-block"><TermDate label="Крайна дата за производство" term={t.prod_end} field="prod_end" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
         <div className="term-block">
           <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
@@ -219,11 +234,11 @@ export function ContractScreen({ id }: { id: number }) {
 
       {!supplyOnly && <h4 style={{ margin: '14px 0 4px' }}>Монтаж</h4>}
       {!supplyOnly && <div className="form c3">
-        {dayInput('install_days', 'Срок за монтаж, р.д.', write)}
+        {dayInput('install_days', `Срок за монтаж, ${unit}`, write)}
         <div className="term-block"><TermDate label="Начало на монтажа" term={t.install_start} field="install_start" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
         <div className="term-block"><TermDate label="Краен срок за монтаж" term={t.install_end} field="install_end" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
       </div>}
-      {!working && <div className="small muted" style={{ marginTop: 8 }}>Договорът се брои в календарни дни — автоматичните срокове в работни дни и ръчните пинове се включват при превключване на единицата.</div>}
+      {!working && <div className="small muted" style={{ marginTop: 8 }}>Договорът се брои в календарни дни: датите са въведените в договора. Изчисленията в работни дни (Ден 0, ПАУЗА, ръчни корекции със следа) важат за договорите в работни дни.</div>}
     </Card>
 
     <PaymentSchedule d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} />

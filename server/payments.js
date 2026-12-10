@@ -100,7 +100,7 @@ export function milestones(db, contractId, today = localToday()) {
     const last_paid_at = rows.reduce((d, t) => !d || t.tx_date > d ? t.tx_date : d, null);
     return { id: m.id, kind: m.kind, seq: m.seq, label: stageLabel(m, interims), custom_label: m.label, due_on: m.due_on, due_note: m.due_note, pct: m.pct, amount: m.amount, net: m.amount, gross, vat_pct: vat, note: m.note, payment_notes, paid: st.paid, paid_at: st.paid_at,
       over: gross > 0 ? r2(Math.max(0, st.paid - gross)) : 0, reported, unmatched_date: m.paid_at && !rows.length ? m.paid_at : null,
-      last_paid_at, sent_at: pf?.sent_at ?? null, document, status: stageStatus(st, m.due_on, today),
+      last_paid_at, sent_at: pf?.sent_at ?? null, proforma_id: pf?.id ?? null, document, status: stageStatus(st, m.due_on, today),
       remainder: st.paid_at || !(gross > 0) ? 0 : r2(Math.max(0, gross - st.paid)) };
   });
 }

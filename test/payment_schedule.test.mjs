@@ -3,7 +3,7 @@
 // one), what came in, the date of the last payment, and the state with the remainder. Nothing is typed twice.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 /** CTR-2026-005 (DESIGN §5.6): signed 28.11, advance sent 28.11 and booked 01.12, interim proforma issued and sent 18.12,
  *  readiness letter 30.12. The API refuses dates after today (07.12.2026 when this was written), so the later facts are
@@ -83,7 +83,7 @@ test('11 columns from the records', async () => {
 test('a stage past its due date with nothing received is overdue (calendar-day contract: the typed due date)', async () => {
   const t = await start();
   try {
-    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync(); calendarDays(t);
     const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
     for (const x of ['submit', 'approve']) await a.post(`/api/projects/${pid}/contract/${x}`, { advance_pct: 50 });
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-10-01', install_start: '2026-10-20', install_deadline: '2026-11-10' })).status, 200);

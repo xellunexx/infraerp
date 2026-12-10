@@ -2,7 +2,7 @@
 // cost centers), supplier-order countdowns, contract milestones→computed deadline, dashboard buckets, reopen flow.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 const sign = async (t, pid) => {
   await t.admin.patch(`/api/projects/${pid}/contract`, { delivery_deadline: '2026-01-10', install_start: '2025-12-01', install_deadline: '2026-01-31' });
@@ -104,7 +104,7 @@ test('contract milestones + dashboard buckets + reopen flow', async () => {
   const { offer } = await seedOffer(t);
   await t.admin.post(`/api/offers/${offer.id}/send`);
   await t.admin.post(`/api/offers/${offer.id}/confirm`, {});
-  await t.sync();
+  await t.sync(); calendarDays(t);
   const prj = (await t.admin.get('/api/projects')).data[0];
   // milestones exist before signing too — put the terms in the draft
   await t.admin.patch(`/api/projects/${prj.id}/contract`, { contract_kind: 'standard', prod_delivery_days: 30, install_days: 15 });

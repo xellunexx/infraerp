@@ -83,3 +83,12 @@ test('the contract screen shows the version history and opens a version (1.5)', 
     assert.ok(Array.isArray(v.snapshot.lines) && v.snapshot.lines.length > 0 && v.snapshot.total > 0);
   } finally { await t.stop(); }
 });
+
+test('zone 2 chooses the unit of the terms and says „р.д.“ only for working days (2.1/2.2)', () => {
+  const src = fs.readFileSync(new URL('../web/src/pages/contract/ContractScreen.tsx', import.meta.url), 'utf8');
+  assert.ok(src.includes('Сроковете се броят в') && src.includes('<option value="working">Работни дни</option>') && src.includes('<option value="calendar">Календарни дни</option>'));
+  assert.ok(!/label=\{?['"`][^'"`]*р\.д\./.test(src), 'no field label hard-codes р.д.');
+  for (const s of ['(от осчетоводен аванс)', '(от подписване)', 'Очаква аванс']) assert.ok(src.includes(s), s);
+  const sched = fs.readFileSync(new URL('../web/src/pages/contract/PaymentSchedule.tsx', import.meta.url), 'utf8');
+  assert.ok(sched.includes('/proformas/${m.proforma_id}/sent'), 'Accounting records the sending day from the schedule');
+});

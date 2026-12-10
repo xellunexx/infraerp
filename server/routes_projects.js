@@ -11,7 +11,7 @@ import { humanAudit, humanEvent } from './human.js';
 import { lineMaterials } from './materials.js';
 import { amendmentsOf, decideExtraWork } from './amendments.js';
 import { contractCalendar } from './calendar.js';
-import { termsFor } from './terms.js';
+import { termsFor, contractDates } from './terms.js';
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
 import { registerEditor } from './editors.js';
 
@@ -563,7 +563,9 @@ export default function mountProjects(app, db) {
     p.site_questionnaire = JSON.parse(p.site_questionnaire || '{}'); p.customer_questionnaire = JSON.parse(p.customer_questionnaire || '{}');
     return { ...p, customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(p.customer_id),
       offer: p.offer_id ? db.prepare('SELECT id, code, title, confirmed_version, current_version FROM offers WHERE id = ?').get(p.offer_id) : null,
-      contract: db.prepare('SELECT id, code, status, active_version, signed_on, delivery_deadline, install_start, install_deadline FROM contracts WHERE project_id = ?').get(id) || null,
+      // the project card's contract dates: the engine's for a working-day contract (the same reader as everywhere else)
+      contract: (c => c ? { ...pick(c, ['id', 'code', 'status', 'active_version', 'signed_on', 'days_unit']),
+        ...(x => ({ delivery_deadline: x.delivery_deadline, install_start: x.install_start, install_deadline: x.install_end }))(contractDates(db, c)) } : null)(db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(id)),
       progress_pct: s.progress_pct, lines: (mats => s.lines.map(l => ({ ...(money ? l : { ...l, unit_price: null, unit_cost: null }), materials: mats.get(l.id) || [] })))(lineMaterials(db, s.lines.map(l => l.id))),
       finance: money ? finance(db, id) : null,
       // т.45: how urgent the project is — calculated with its reasons, or the Manager's level with his reason

@@ -6,7 +6,7 @@ const parseCookie = header => Object.fromEntries(String(header).split(';').map(p
 import { tx, nextCode } from './db.js';
 import { bootstrap, HttpError, bad, hashPassword, verifyPassword, createSession, userFromToken, need, needAdmin, audit, record, updateRow, reindex, ROLES, RESOURCES } from './core.js';
 import './domain.js';
-import { calendarDay } from './calc.js';
+import { calendarDay, isWorkday as calendarWorkday } from './calc.js';
 import { registerEditor } from './editors.js';
 
 export const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k] === '' ? null : o[k]]));
@@ -183,6 +183,31 @@ export function createApp(db, routeModules = []) {
     const up = db.prepare('UPDATE role_permissions SET can_read = ?, can_write = ?, can_approve = ? WHERE role = ? AND resource = ?');
     for (const r of req.body?.rows || []) { if (r.role === 'admin') continue; up.run(+!!r.can_read, +!!r.can_write, +!!r.can_approve, String(r.role), String(r.resource)); }
     record(db, req.user, { type: 'permissions.changed', entity_type: 'permissions', action: 'update', after: req.body?.rows, module: 'settings' });
+    return { ok: true };
+  })));
+  // 2.4: decree days (Решения на МС) — a day off added on a weekday, or a weekend made a working day. The engine reads this
+  // table on every term (calc.workCalendar), so a decision moves every working-day term at once; nothing stored is rewritten.
+  app.get('/api/holiday-adjustments', h(req => { need(req.user, 'settings');
+    return db.prepare('SELECT h.*, u.full_name AS created_by_name FROM holiday_adjustments h LEFT JOIN users u ON u.id = h.created_by ORDER BY h.day').all(); }));
+  app.post('/api/holiday-adjustments', h(req => tx(db, () => {
+    need(req.user, 'settings', 'write');
+    const b = req.body || {}, day = reqDate(b.day, 'Ден'), name = String(b.name || '').trim();
+    if (!['rest', 'work'].includes(b.kind)) throw bad('Видът е почивен или работен ден');
+    if (!name) throw bad('Въведете решението (напр. РМС № …/година)');
+    const plain = calendarWorkday(day);
+    if (b.kind === 'rest' && !plain) throw bad('Денят и без това е почивен');
+    if (b.kind === 'work' && plain) throw bad('Денят и без това е работен');
+    if (db.prepare('SELECT 1 FROM holiday_adjustments WHERE day = ?').get(day)) throw bad('За този ден вече има решение — махнете го и въведете новото');
+    db.prepare('INSERT INTO holiday_adjustments(day, kind, name, created_by) VALUES (?,?,?,?)').run(day, b.kind, name, req.user.id);
+    record(db, req.user, { type: 'holiday.changed', entity_type: 'holiday', action: 'create', after: { day, kind: b.kind, name }, module: 'settings' });
+    return db.prepare('SELECT * FROM holiday_adjustments WHERE day = ?').get(day);
+  })));
+  app.delete('/api/holiday-adjustments/:day', h(req => tx(db, () => {
+    need(req.user, 'settings', 'write');
+    const row = db.prepare('SELECT * FROM holiday_adjustments WHERE day = ?').get(String(req.params.day));
+    if (!row) throw new HttpError(404, 'Няма решение за този ден');
+    db.prepare('DELETE FROM holiday_adjustments WHERE day = ?').run(row.day);
+    record(db, req.user, { type: 'holiday.changed', entity_type: 'holiday', action: 'delete', before: row, module: 'settings' });
     return { ok: true };
   })));
   app.put('/api/settings', h(req => tx(db, () => {

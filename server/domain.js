@@ -1,8 +1,8 @@
 // Phase 1 business operations and the event handlers that keep departments in sync.
 import { tx, nextCode } from './db.js';
 import { on, emit, notify, audit, reindex, bad, HttpError, setting } from './core.js';
-import { progressSummary, round2, consumption, scheduleStatus } from './calc.js';
-import { montageWindow } from './terms.js';
+import { progressSummary, round2, consumption, scheduleStatus, workCalendar, ADVANCE_DUE_WD } from './calc.js';
+import { montageWindow, contractDates } from './terms.js';
 import { validUntil } from './pricing.js';
 import { splitSchedule, grossOf, stageForProforma } from './payments.js';
 import { parseMaterials } from './materials.js';
@@ -47,7 +47,8 @@ export function confirmOffer(db, user, offerId, chosenSections = []) {
 }
 
 function snapshotContract(db, projectId) {
-  const c = db.prepare('SELECT delivery_deadline, install_start, install_deadline, advance_pct, payment_terms_days, template, special_terms FROM contracts WHERE project_id = ?').get(projectId);
+  const c = db.prepare(`SELECT delivery_deadline, install_start, install_deadline, advance_pct, payment_terms_days, template, special_terms, days_unit, prod_delivery_days,
+    internal_prod_days, install_days, final_payment_days, subject_kind FROM contracts WHERE project_id = ?`).get(projectId);
   const lines = db.prepare('SELECT id, sort, code, description, unit, qty, unit_price, unit_cost FROM project_lines WHERE project_id = ? AND removed = 0 ORDER BY sort, id').all(projectId);
   return { terms: c, lines, total: round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0)) };
 }
@@ -78,8 +79,16 @@ function writeAppendices(db, contractId, projectId, version) {
   const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(contractId);
   const a1 = lines.map((l, i) => `${i + 1}. ${l.code || ''} ${l.description} | ${l.unit} | ${l.qty} | ${l.unit_price.toFixed(2)} | ${(l.qty * l.unit_price).toFixed(2)}`).join('\n');
   const a2 = lines.map((l, i) => `${i + 1}. ${l.description}${l.tech_note ? ' — ' + l.tech_note : ''}`).join('\n');
-  const a3 = [`Срок за доставка: ${c.delivery_deadline || 'не е въведен'}`, `Начало на монтажа: ${c.install_start || 'не е въведено'}`, `Краен срок за монтаж: ${c.install_deadline || 'не е въведен'}`,
-    `Аванс: ${c.advance_pct}%`, `Срок за плащане: ${c.payment_terms_days} дни`].join('\n');
+  // 2.1: a contract counted in working days states its terms as the contract does — working days from Ден 0 — never as empty dates
+  const wd = n => n == null ? 'не е уточнен' : `${n} р.д.`, kind = c.subject_kind || 'supply_install';
+  const a3 = (c.days_unit === 'working' ? [
+    `Сроковете се броят в работни дни от Ден 0 — ${Number(c.advance_pct) > 0 ? 'датата, на която авансът е постъпил' : 'датата на подписване'}.`,
+    ...(kind === 'service_only' ? [] : [`Срок за производство и доставка: ${wd(c.prod_delivery_days)}`]),
+    ...(kind === 'supply_only' ? [] : [`Срок за монтаж: ${wd(c.install_days)}`]),
+    `Окончателно плащане: ${wd(c.final_payment_days)} след ${kind === 'supply_only' ? 'доставката' : 'монтажа'}`,
+    `Аванс: ${c.advance_pct}% — платим до ${ADVANCE_DUE_WD} р.д. от подписване и получена проформа`]
+    : [`Срок за доставка: ${c.delivery_deadline || 'не е въведен'}`, `Начало на монтажа: ${c.install_start || 'не е въведено'}`, `Краен срок за монтаж: ${c.install_deadline || 'не е въведен'}`,
+      `Аванс: ${c.advance_pct}%`, `Срок за плащане: ${c.payment_terms_days} дни`]).join('\n');
   const ins = db.prepare('INSERT INTO contract_appendices(contract_id, number, title, body, contract_version) VALUES (?,?,?,?,?) ON CONFLICT(contract_id, number, contract_version) DO UPDATE SET body = excluded.body');
   ins.run(contractId, 1, 'Приложение №1 — Количествено-стойностна сметка (КС)', a1, version);
   ins.run(contractId, 2, 'Приложение №2 — Техническа спецификация', a2, version);
@@ -101,11 +110,12 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     if (c.status !== 'approved') throw bad('Договорът трябва първо да бъде одобрен');
     // Монтажният прозорец се уточнява при подписване — актът го записва атомарно със статуса,
     // защото печатните клаузи са заключени след изпращане и няма друг легален вход за тях.
-    const instStart = c.install_start || install_start || null;
-    const instEnd = c.install_deadline || install_deadline || null;
     // a contract in working days takes its montage window from the engine after Ден 0 — a typed window would be a second
-    // source for the same dates; a calendar-day contract still fixes its window at signing
-    if (c.days_unit !== 'working' && (!instStart || !instEnd)) throw bad('Въведете начало и краен срок за монтаж при подписване');
+    // source for the same dates, so none is kept; a calendar-day contract still fixes its window at signing
+    const working = c.days_unit === 'working';
+    const instStart = working ? null : c.install_start || install_start || null;
+    const instEnd = working ? null : c.install_deadline || install_deadline || null;
+    if (!working && (!instStart || !instEnd)) throw bad('Въведете начало и краен срок за монтаж при подписване');
     // the one date gate, before any comparison: 2026-02-31 would otherwise be signed and spread to the schedule and tasks
     for (const [d, label] of [[signed_on, 'Дата на подписване'], [instStart, 'Начало на монтажа'], [instEnd, 'Краен срок за монтаж']]) reqDate(d, label, { required: false });
     if (instEnd < instStart) throw bad('Крайният срок е преди началото на монтажа');
@@ -155,7 +165,9 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     if (advAmount > 0 && !db.prepare("SELECT 1 FROM proformas WHERE project_id = ? AND kind = 'advance' AND status != 'cancelled'").get(projectId)) {
       const pfId = Number(db.prepare(`INSERT INTO proformas(code, project_id, kind, amount, vat_pct, issued_on, due_on, status, note, created_by, contract_payment_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(nextCode(db, 'PF'), projectId, 'advance', advAmount, Number(setting(db, 'vat_pct', '20')), signDate,
-          new Date(Date.parse(signDate) + (Number(c.payment_terms_days) || 14) * 86400000).toISOString().slice(0, 10),
+          // 2.3: working days — the engine's advance term counted from today's issue; it moves to the sending day when Accounting records it
+          working ? workCalendar(db).addWorkdays(signDate, ADVANCE_DUE_WD)
+            : new Date(Date.parse(signDate) + (Number(c.payment_terms_days) || 14) * 86400000).toISOString().slice(0, 10),
           'issued', 'Аванс по подписан договор', user?.id ?? null, stageForProforma(db, { project_id: projectId, kind: 'advance' }).id).lastInsertRowid);
       audit(db, user, { project_id: projectId, entity_type: 'proforma', entity_id: pfId, action: 'issue', after: { amount: advAmount, kind: 'advance' }, module: 'accounting' });
       emit(db, user, { type: 'proforma.issued', origin: 'accounting', project_id: projectId, entity_type: 'proforma', entity_id: pfId,
@@ -255,7 +267,8 @@ on('offer.confirmed', 'create_contract_draft', (db, ev) => {
   const exists = db.prepare('SELECT id, code FROM contracts WHERE project_id = ?').get(o.project_id);
   if (exists) return { contract_id: exists.id, reused: true };
   const code = nextCode(db, 'CTR');
-  const cid = Number(db.prepare('INSERT INTO contracts(code, project_id, offer_id, offer_version) VALUES (?,?,?,?)').run(code, o.project_id, o.id, o.confirmed_version).lastInsertRowid);
+  // 2.1: the specification counts contract terms in working days — a new contract starts there; it may be switched until signing
+  const cid = Number(db.prepare("INSERT INTO contracts(code, project_id, offer_id, offer_version, days_unit) VALUES (?,?,?,?, 'working')").run(code, o.project_id, o.id, o.confirmed_version).lastInsertRowid);
   writeAppendices(db, cid, o.project_id, 0); // version 0 = draft, becomes v1 when approved
   reindex(db, 'contract', cid, code, o.title, '');
   setStage(db, o.project_id, 'project_card', 'done');
@@ -312,11 +325,11 @@ for (const type of ['contract.payment_recorded', 'proforma.paid'])
 on('contract.signed', 'open_procurement', (db, ev) => {
   const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(ev.entity_id);
   const key = `procure:${c.project_id}`;
-  const due = c.delivery_deadline || c.install_start;
+  const dd = contractDates(db, c), due = dd.delivery_deadline || dd.install_start;   // working days: empty until Ден 0, never a guessed date
   db.prepare(`INSERT INTO tasks(code, project_id, title, description, assignee_dept, due_date, priority, source_event_id, dedupe_key) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING`)
     .run(nextCode(db, 'TSK'), c.project_id, 'Заявка за материали по подписан договор', 'Договорът е подписан. Създайте заявка за материали и продукти по КС и рецептите.', 'contracts', due, 'high', ev.id, key);
   db.prepare(`INSERT INTO tasks(code, project_id, title, description, assignee_dept, due_date, priority, source_event_id, dedupe_key) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING`)
-    .run(nextCode(db, 'TSK'), c.project_id, 'Технически преглед на обекта с Бригадир', 'Прегледайте Картона на обекта, потвърдете логиката на изпълнение и определете Бригадир.', 'technical', c.install_start, 'high', ev.id, `review:${c.project_id}`);
+    .run(nextCode(db, 'TSK'), c.project_id, 'Технически преглед на обекта с Бригадир', 'Прегледайте Картона на обекта, потвърдете логиката на изпълнение и определете Бригадир.', 'technical', dd.install_start, 'high', ev.id, `review:${c.project_id}`);
   return { tasks: 2 };
 });
 

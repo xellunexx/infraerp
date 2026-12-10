@@ -46,3 +46,7 @@ export async function seedOffer(t) {
     { smr_type_id: smr.id, code: 'S-001', description: 'Полагане на плочи — рампа', unit: 'м2', qty: 20, unit_price: 60, unit_cost: 35, planned_days: 2 }] });
   return { cust, tile, glue, smr, offer, saved };
 }
+/** 2.1 (дизайн „Договорът в екрана“, 10.12.2026): a new contract counts working days. The tests of the calendar-day path —
+ *  the contracts signed before the rule, still in use — switch their draft contracts back explicitly, so those rules stay
+ *  covered. Called right after the offer is confirmed (the contract is a draft then). */
+export function calendarDays(t) { t.db.exec("UPDATE contracts SET days_unit = 'calendar' WHERE status = 'draft'"); }

@@ -24,7 +24,7 @@ export const EVENT_LABEL = {
   'cost_center.created': 'Нов разходен център', 'cost_center.updated': 'Променен разходен център',
   'attendance.recorded': 'Отчетено присъствие', 'message.created': 'Ново съобщение',
   'user.created': 'Нов потребител', 'user.updated': 'Променен потребител', 'user.overrides_changed': 'Променени лични права на потребител',
-  'permissions.changed': 'Променена матрица на правата', 'settings.changed': 'Променени настройки',
+  'permissions.changed': 'Променена матрица на правата', 'settings.changed': 'Променени настройки', 'holiday.changed': 'Решение на МС за почивен или работен ден',
   'contract.updated': 'Променени условия или срокове на договора', 'contract_payment.changed': 'Променен етап от графика за плащане',
   'contract_payment.removed': 'Махнат етап от графика за плащане', 'contract_payment.unmatched_cleared': 'Изчистена непотвърдена дата на плащане',
   'transaction.corrected': 'Поправка на запис в книгата', 'payment.merged': 'Две записани плащания са обединени в едно',

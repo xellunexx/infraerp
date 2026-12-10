@@ -1,8 +1,9 @@
 // DESIGN §9 T4 + ruling R-C1: the contract view computes working-day terms only for contracts with days_unit = 'working';
-// every existing contract and creation path stays 'calendar', and a signed (or paid) contract cannot be switched by PATCH.
+// a signed (or paid) contract cannot be switched by PATCH. Since 2.1 (10.12.2026) a new contract starts in working days;
+// the existing contracts keep their unit (the calendar-day tests below switch their draft back with calendarDays).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 const CONVERT_MSG = 'Смяната към работни дни за подписан договор става с отделна стъпка за преобразуване.';
 async function project(t) {
@@ -25,8 +26,8 @@ test('a working-day contract shows engine terms', async () => {
   try {
     const pid = await project(t), a = t.admin;
     const fresh = (await a.get(`/api/projects/${pid}/contract`)).data;
-    assert.equal(fresh.days_unit, 'calendar', 'a new contract keeps calendar days');
-    assert.equal(fresh.terms, null);
+    assert.equal(fresh.days_unit, 'working', '2.1: a new contract counts working days, as the specification asks');
+    assert.equal(fresh.terms.status, 'awaiting_signature', 'the engine answers from the start: no Ден 0 yet');
     let c = await signWorking(t, pid);
     assert.equal(c.days_unit, 'working');
     assert.equal(c.subject_kind, 'supply_install');
@@ -68,7 +69,7 @@ test('the start-day setting exists with A as the default', async () => {
 test('a signed calendar-day contract cannot be switched to working days by PATCH', async () => {
   const t = await start();
   try {
-    const pid = await project(t), a = t.admin;
+    const pid = await project(t), a = t.admin; calendarDays(t);
     for (const x of ['submit', 'approve']) await a.post(`/api/projects/${pid}/contract/${x}`, { advance_pct: 50 });
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-28', install_start: '2027-01-06', install_deadline: '2027-02-01' })).status, 200);
     t.sync();
@@ -88,7 +89,7 @@ test('a signed calendar-day contract cannot be switched to working days by PATCH
 test('an unsigned contract with booked money cannot be switched either; bad values are refused', async () => {
   const t = await start();
   try {
-    const pid = await project(t), a = t.admin;
+    const pid = await project(t), a = t.admin; calendarDays(t);
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'weeks' })).status, 400);
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { subject_kind: 'x' })).status, 400);
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { internal_prod_days: -1 })).status, 400);

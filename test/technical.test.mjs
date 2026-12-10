@@ -1,14 +1,14 @@
 // Phase 2 slice — Technical: linear schedule, daily progress, consumption watch, tasks, workspace.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 /** offer -> confirm -> contract dates -> submit -> approve -> sign -> drained events. install window is in the past so item 1 is late. */
 async function signedProject(t, dates = { install_start: '2026-01-05', install_deadline: '2026-12-20', delivery_deadline: '2025-12-28' }) {
   const s = await seedOffer(t);
   const conf = await t.admin.post(`/api/offers/${s.offer.id}/confirm`);
   assert.equal(conf.status, 200);
-  t.sync();
+  t.sync(); calendarDays(t);
   const p = (await t.admin.get('/api/projects')).data[0];
   const c0 = (await t.admin.get(`/api/projects/${p.id}/contract`)).data;
   const upd = await t.admin.patch(`/api/projects/${p.id}/contract`, { ...dates, row_version: c0.row_version });
@@ -184,7 +184,7 @@ test('Technical: schedule gate — free-text work lines land on the schedule, pr
       { smr_type_id: s.smr.id, description: 'Полагане на плочи', unit: 'м2', qty: 100, unit_price: 50, unit_cost: 30, planned_days: 5 },
       { description: 'Сертифициране съгласно Наредба', unit: 'бр.', qty: 1, unit_price: 300, unit_cost: 100 },
       { product_id: s.tile.id, description: 'Доставка плочи', unit: 'м2', qty: 100, unit_price: 30, unit_cost: 20 }] });
-    await t.admin.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    await t.admin.post(`/api/offers/${s.offer.id}/confirm`); t.sync(); calendarDays(t);
     const p = (await t.admin.get('/api/projects')).data[0];
     const c0 = (await t.admin.get(`/api/projects/${p.id}/contract`)).data;
     await t.admin.patch(`/api/projects/${p.id}/contract`, { install_start: '2026-12-01', install_deadline: '2026-12-31', row_version: c0.row_version });

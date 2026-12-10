@@ -2,7 +2,7 @@
 // offer crew size, site names on warehouse requests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 
 /** offer -> confirm; returns the project with a draft contract that has dates. */
@@ -150,7 +150,7 @@ test('т.8: with a brigade size, each activity lasts man-days ÷ workers and sho
     const put = await t.admin.put(`/api/offers/${s.offer.id}`, { crew_size: 2, lines, row_version: o0.row_version });
     assert.equal(put.status, 200, JSON.stringify(put.data));
     assert.equal((await t.admin.post(`/api/offers/${s.offer.id}/confirm`)).status, 200);
-    t.sync();
+    t.sync(); calendarDays(t);
     const p = (await t.admin.get('/api/projects')).data[0];
     const planned = t.db.prepare('SELECT name, crew FROM schedule_items WHERE project_id = ? ORDER BY sort, id').all(p.id);
     assert.deepEqual(planned.map(x => x.crew), ['3', '2']);

@@ -2,7 +2,7 @@
 // why), the dates after it follow the pinned value, a date pinned on its own stays put, and clearing returns to the formula.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 /** CTR-2026-005: signed 28.11, advance sent 28.11 and booked 01.12, interim sent 18.12 and booked 21.12 (part) + 29.12 (rest),
  *  readiness letter 30.12. The API refuses dates after today (06.12.2026 when this was written), so the later facts are
@@ -100,7 +100,7 @@ test('a payment stage due date can be pinned and cleared; calendar-day contracts
     assert.equal((await a.del(`/api/contract-payments/${fin.id}/terms/due_on`)).status, 200);
     assert.equal(t.db.prepare("SELECT COUNT(*) n FROM term_overrides WHERE entity_type = 'contract_payment' AND superseded_at IS NULL").get().n, 0);
 
-    const s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync(); calendarDays(t);
     const pid2 = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
     const cal = await a.put(`/api/projects/${pid2}/contract/terms/delivery_deadline`, { value: '2027-01-08' });
     assert.equal(cal.status, 400);

@@ -111,15 +111,17 @@ export function scheduleStatus(db, projectId, today = new Date().toISOString().s
  *  ready_date = advance paid + production days; expected_delivery is real after the final
  *  payment (final_paid_at + transport days) and a forecast before it (ready_date + transport). */
 const addDays = (iso, days) => days == null || !iso ? null : new Date(Date.parse(iso) + Math.round(Number(days)) * 86400000).toISOString().slice(0, 10);
-export function supplierOrderView(row, dates, today = new Date().toISOString().slice(0, 10)) {
+export function supplierOrderView(row, dates, today = new Date().toISOString().slice(0, 10), cal = null) {
   const o = { ...row, ...dates }; // payment dates come from the ledger, never from the order row
-  const ready_date = addDays(o.advance_paid_at, o.prod_days);
+  // 2.3: an order counted in working days moves its readiness and delivery in working days (the order card's orderTerms rule)
+  const add = o.days_unit === 'working' ? (iso, n) => n == null || !iso ? null : (cal || plainCalendar).addWorkdays(iso, Math.round(Number(n))) : addDays;
+  const ready_date = add(o.advance_paid_at, o.prod_days);
   const days_left = ready_date ? Math.round((Date.parse(ready_date) - Date.parse(today)) / 86400000) : null;
   const final_eur = o.total_eur != null && o.advance_eur != null ? r2(o.total_eur - o.advance_eur) : null;
   // paid in full with the advance: nothing more to pay, production end alone sets the delivery
   const full = !!o.advance_paid_at && o.total_eur > 0 && final_eur != null && final_eur <= 0;
-  const expected_delivery = o.final_paid_at && o.transport_days != null ? addDays(o.final_paid_at, o.transport_days)
-    : ready_date && o.transport_days != null ? addDays(ready_date, o.transport_days) : null;
+  const expected_delivery = o.final_paid_at && o.transport_days != null ? add(o.final_paid_at, o.transport_days)
+    : ready_date && o.transport_days != null ? add(ready_date, o.transport_days) : null;
   const forecast = !full && !(o.final_paid_at && o.transport_days != null) && expected_delivery != null;
   let computed_status = 'ordered';
   if (o.status === 'delivered' || o.status === 'cancelled') computed_status = o.status;
@@ -233,6 +235,8 @@ export function dueOf(m, terms, o = null) {
   const formula = terms ? terms[STAGE_TERM[m.kind]]?.value ?? null : m.due_on ?? null;
   return { value: o ? o.value : formula, formula, override: overrideTrace(o) };
 }
+/** The advance falls due this many working days after the later of signing, issuing and sending its proforma (DESIGN §5.2). */
+export const ADVANCE_DUE_WD = 5;
 const CARD4_CAP = 5000;   // working days of pause shift counted at most; past it the shift is shown as unknown
 const TERM_FIELDS = ['advance_due', 'base_date', 'prod_start', 'prod_end', 'planned_delivery_end', 'interim_due', 'delivery_start', 'delivery_deadline',
   'install_start', 'install_end', 'final_due'];
@@ -252,7 +256,7 @@ export function contractTerms(c, ctx = {}) {
   };
   const proformaOf = m => stageProforma(pfs, m, ms);
   const advPct = num(c.advance_pct) || 0, adv = ms.find(m => m.kind === 'advance'), advPf = adv ? proformaOf(adv) : null;
-  pin('advance_due', advPct > 0 && c.signed_on && advPf?.issued_on && advPf?.sent_at ? add(maxIso(c.signed_on, advPf.issued_on, advPf.sent_at), 5) : null);
+  pin('advance_due', advPct > 0 && c.signed_on && advPf?.issued_on && advPf?.sent_at ? add(maxIso(c.signed_on, advPf.issued_on, advPf.sent_at), ADVANCE_DUE_WD) : null);
   const base = pin('base_date', advPct > 0 ? adv?.paid_at ?? null : c.signed_on ?? null);
   const none = { active: false, from: null, lift: null, open: false, reasons: [] };
   if (!base) {

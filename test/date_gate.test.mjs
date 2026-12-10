@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 import * as app from '../server/app.js';
 import * as cr from '../server/routes_change_requests.js';
 
@@ -28,7 +28,7 @@ test('the gate: real days pass, non-existent ones are refused, an empty optional
 test('every route that takes a date refuses 2026-02-31 and writes nothing', async () => {
   const t = await start();
   try {
-    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync(); calendarDays(t);
     const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
     const line = t.db.prepare('SELECT id FROM project_lines WHERE project_id = ? AND removed = 0 ORDER BY id LIMIT 1').get(pid).id;
     const asset = (await a.post('/api/assets', { name: 'Бус', kind: 'vehicle' })).data;

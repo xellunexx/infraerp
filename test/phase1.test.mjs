@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 import { processEvent, emit, on } from '../server/core.js';
 
 test('Phase 1: offer -> contract -> Project Card through the sync engine', async () => {
@@ -24,7 +24,7 @@ test('Phase 1: offer -> contract -> Project Card through the sync engine', async
     assert.equal(conf.status, 200);
     assert.equal(t.db.prepare('SELECT COUNT(*) n FROM projects').get().n, 0);
     assert.equal((await t.admin.post(`/api/offers/${offer.id}/confirm`)).status, 400, 'double confirm rejected');
-    t.sync();
+    t.sync(); calendarDays(t);
 
     const projects = (await t.admin.get('/api/projects')).data;
     assert.equal(projects.length, 1);

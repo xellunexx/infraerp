@@ -1,14 +1,14 @@
 // Phase 4 slice — Счетоводство: proformas, transactions, payment requests with approval, accommodations, finance views.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 /** offer -> confirm -> contract draft -> submit -> approve -> sign. Returns project + clients. */
 async function signedProject(t, dates = { install_start: '2026-01-05', install_deadline: '2026-12-20', delivery_deadline: '2025-12-28' }) {
   const s = await seedOffer(t);
   const conf = await t.admin.post(`/api/offers/${s.offer.id}/confirm`);
   assert.equal(conf.status, 200);
-  t.sync();
+  t.sync(); calendarDays(t);
   const p = (await t.admin.get('/api/projects')).data[0];
   const c0 = (await t.admin.get(`/api/projects/${p.id}/contract`)).data;
   const upd = await t.admin.patch(`/api/projects/${p.id}/contract`, { ...dates, row_version: c0.row_version });

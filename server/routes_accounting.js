@@ -8,6 +8,7 @@ import { proformaState, orderDates, localToday, stageForProforma } from './payme
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2, orderTerms, orderPhase, workCalendar } from './calc.js';
+import { termsFor, contractDates } from './terms.js';
 import { h, pick, num, reqStr, reqDate, typed, bool } from './app.js';
 import { registerEditor } from './editors.js';
 
@@ -49,11 +50,11 @@ export default function mountAccounting(app, db) {
     const dates = orderDates(db, o), items = orderItems(o.id);
     const merged = { ...o, ...dates };
     const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
-    const contract = db.prepare('SELECT install_deadline FROM contracts WHERE project_id = ?').get(o.project_id);
-    const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today: localToday(), contract_deadline: contract?.install_deadline || null });
+    const contract = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(o.project_id), cal = workCalendar(db);
+    const terms = orderTerms(merged, { cal, overrides, today: localToday(), contract_deadline: contract ? contractDates(db, contract).install_end : null });
     const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
     const ph = orderPhase(merged, items, deliveries, terms, localToday());
-    return { ...supplierOrderView(o, dates), items, terms, phase: ph.phase, phase_label: ph.label, late: ph.late };
+    return { ...supplierOrderView(o, dates, undefined, cal), items, terms, phase: ph.phase, phase_label: ph.label, late: ph.late };
   };
   const prView = `SELECT r.*, p.code AS project_code, p.name AS project_name, c.name AS customer_name, u.full_name AS requested_by_name,
       a.decided_by AS approval_decided_by, du.full_name AS decided_by_name, a.decision_note AS approval_note
@@ -170,8 +171,13 @@ export default function mountAccounting(app, db) {
       if (sent > localToday()) throw bad('Датата на изпращане не може да е в бъдещето');
       if (sent < pf.issued_on) throw bad('Проформата не може да е изпратена преди датата на издаване');
       db.prepare('UPDATE proformas SET sent_at = ?, row_version = row_version + 1 WHERE id = ?').run(sent, pf.id);
+      // 2.3: the advance of a working-day contract falls due when the engine says — 5 р.д. from the later of signing, issue and this day
+      const ctr = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pf.project_id), t = termsFor(db, ctr);
+      const stageKind = pf.contract_payment_id ? db.prepare('SELECT kind FROM contract_payments WHERE id = ?').get(pf.contract_payment_id)?.kind : pf.kind;
+      const due = t && stageKind === 'advance' ? t.advance_due?.value ?? null : null, moved = !!due && due !== pf.due_on;
+      if (moved) db.prepare('UPDATE proformas SET due_on = ? WHERE id = ?').run(due, pf.id);
       record(db, req.user, { type: 'contract_payment.changed', project_id: pf.project_id, entity_type: 'proforma', entity_id: pf.id, action: 'sent',
-        before: { sent_at: null }, after: { sent_at: sent }, module: 'accounting' });
+        before: { sent_at: null, ...(moved ? { due_on: pf.due_on } : {}) }, after: { sent_at: sent, ...(moved ? { due_on: due } : {}) }, module: 'accounting' });
       return pfView(db.prepare(`${proformaView} WHERE f.id = ?`).get(pf.id));
     }
     if (action !== 'paid') throw bad('Непозната операция');

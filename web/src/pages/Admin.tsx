@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api, fmtDateTime } from '../api';
+import { api, fmtDate, fmtDateTime } from '../api';
 import { Card, DeptBadge, Empty, Field, Loader, Modal, Status, Table, Tabs, navigate, useAction, useAuth, useCan, useForm, useLoad } from '../ui';
 
 const ROLE_LABEL: Record<string, string> = { admin: 'Администратор', manager: 'Управител', commercial: 'Оферти', contracts: 'Договори', technical: 'Техник', accounting: 'Счетоводство',
@@ -154,6 +154,30 @@ function Events() {
   </Loader></Card>;
 }
 
+// 2.4: Решения на МС — the decree days the working-day terms count with (a day off added, a working Saturday). The official
+// holidays are built in; only the decisions are typed here, and every contract term follows them on its next reading.
+function HolidayAdjustments({ write }: { write: boolean }) {
+  const rows = useLoad<any[]>('/holiday-adjustments');
+  const { run, busy } = useAction();
+  const f = useForm({ day: '', kind: 'rest', name: '' });
+  return <Card title="Решения на МС за почивни и работни дни" pad={false} actions={write && <span className="row" style={{ gap: 6 }}>
+      <input type="date" {...f.bind('day')} disabled={busy} />
+      <select {...f.bind('kind')} disabled={busy}><option value="rest">Почивен ден</option><option value="work">Работен ден (събота/неделя)</option></select>
+      <input {...f.bind('name')} disabled={busy} placeholder="РМС № …/година" />
+      <button className="primary sm" disabled={busy || !f.v.day || !f.v.name.trim()} onClick={() => run(async () => {
+        await api.post('/holiday-adjustments', f.v); f.set('day', ''); f.set('name', ''); await rows.reload();
+      }, 'Решението е записано — сроковете в работни дни го отчитат')}>Добави</button></span>}>
+    <div className="small muted" style={{ padding: '8px 12px' }}>Официалните празници са вградени. Тук се въвеждат само допълнителните решения — всеки срок в работни дни ги отчита веднага.</div>
+    <Loader state={rows}><Table rows={rows.data || []} empty={<Empty title="Няма въведени решения" />} cols={[
+      { key: 'day', title: 'Ден', render: (r: any) => fmtDate(r.day) },
+      { key: 'kind', title: 'Вид', render: (r: any) => r.kind === 'rest' ? <span className="badge warn">почивен</span> : <span className="badge ok">работен</span> },
+      { key: 'name', title: 'Решение' }, { key: 'created_by_name', title: 'Въведено от', render: (r: any) => <>{r.created_by_name || '—'}<div className="small muted">{fmtDateTime(r.created_at)}</div></> },
+      ...(write ? [{ key: 'x', title: '', width: 60, render: (r: any) => <button className="ghost sm" disabled={busy} title="Махни решението"
+        onClick={() => { if (window.confirm(`Решението за ${fmtDate(r.day)} ще бъде махнато. Сроковете ще се преизчислят без него. Да продължа?`)) run(async () => { await api.del(`/holiday-adjustments/${r.day}`); await rows.reload(); }, 'Решението е махнато'); }}>✕</button> }] : []),
+    ]} /></Loader>
+  </Card>;
+}
+
 export function Settings() {
   const { state, reload } = useAuth();
   const can = useCan();
@@ -165,13 +189,14 @@ export function Settings() {
   const write = can('settings', 'write');
   return <>
     <div className="page-head"><h1>Настройки</h1><span className="spacer" />{tab === 'users' && can('users', 'write') && <button className="primary" onClick={() => setEdit({})}>Нов потребител</button>}</div>
-    <Tabs tabs={[['users', 'Потребители'], ['perms', 'Права'], ['company', 'Фирма и параметри'], ...(can('events') ? [['events', 'Синхронизация'] as [string, string]] : [])]} value={tab} onChange={setTab} />
+    <Tabs tabs={[['users', 'Потребители'], ['perms', 'Права'], ['company', 'Фирма и параметри'], ['holidays', 'Почивни и работни дни'], ...(can('events') ? [['events', 'Синхронизация'] as [string, string]] : [])]} value={tab} onChange={setTab} />
     {tab === 'users' && <Card pad={false}><Loader state={users}><Table rows={users.data || []} onRow={can('users', 'write') ? setEdit : undefined} cols={[
       { key: 'full_name', title: 'Име' }, { key: 'username', title: 'Потребител' }, { key: 'role', title: 'Роля', render: r => ROLE_LABEL[r.role] || r.role },
       { key: 'department', title: 'Отдел', render: r => <DeptBadge code={r.department} /> }, { key: 'phone', title: 'Телефон' }, { key: 'email', title: 'Имейл' }, { key: 'offer_letter', title: 'Буква оферти' }, { key: 'office', title: 'Офис' },
       { key: 'active', title: 'Статус', render: r => r.active ? <span className="badge ok">активен</span> : <span className="badge">деактивиран</span> }]} /></Loader></Card>}
     {tab === 'perms' && <Permissions />}
     {tab === 'events' && <Events />}
+    {tab === 'holidays' && <HolidayAdjustments write={write} />}
     {tab === 'company' && <Card title="Фирма и параметри" actions={write && <button className="primary" disabled={busy} onClick={() => run(async () => { const { offer_last_number, ...body } = f.v as any; await api.put('/settings', body); f.set('offer_next_number', ''); await reload(); }, 'Настройките са записани')}>Запис</button>}>
       <div className="form c3">
         <Field label="Фирма" full><input {...f.bind('company_name')} disabled={!write} /></Field>

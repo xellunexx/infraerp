@@ -3,14 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 import { splitSchedule, paidState } from '../server/payments.js';
 import { sweepReminders } from '../server/reminders.js';
 
 async function signed(t, { advance_pct = 50, days = true } = {}) {
   const a = t.admin, s = await seedOffer(t);
-  await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+  await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync(); calendarDays(t);
   const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
   if (days) await a.patch(`/api/projects/${pid}/contract`, { prod_delivery_days: 30, install_days: 15 });
   assert.equal((await a.post(`/api/projects/${pid}/contract/submit`, { advance_pct })).status, 200);

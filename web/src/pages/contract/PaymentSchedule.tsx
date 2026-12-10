@@ -133,7 +133,11 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
                 : fmtMoney(m.net, cur)}</td>
               <td className="num">{m.gross != null ? fmtMoney(m.gross, cur) : <span className="muted">—</span>}</td>
               <td>{m.virtual ? <span className="muted">—</span> : <span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span>}</td>
-              <td>{m.virtual ? <span className="muted">—</span> : m.sent_at ? `Да (${dmy2(m.sent_at)})` : 'Не'}</td>
+              <td>{m.virtual ? <span className="muted">—</span> : m.sent_at ? `Да (${dmy2(m.sent_at)})` : <>Не
+                {/* 2.2: the day the proforma went to the client starts the advance term and the interim grace — Accounting records it once */}
+                {finance && m.proforma_id && <button className="ghost sm" disabled={busy} title="Запиши деня, в който проформата е изпратена на клиента"
+                  onClick={() => { const v = window.prompt('Дата на изпращане на проформата (ГГГГ-ММ-ДД):', new Date().toISOString().slice(0, 10));
+                    if (v) run(async () => { await api.post(`/proformas/${m.proforma_id}/sent`, { sent_at: v }); await reload(); }, 'Записано е изпращането'); }}>Изпратена…</button>}</>}</td>
               <td>
                 {calendar && editable
                   ? <>

@@ -43,7 +43,9 @@ test('sent date is recorded once and drives the advance due', async () => {
     assert.equal((await a.post(`/api/proformas/${pf2.data.id}/sent`, { sent_at: '2026-12-03' })).status, 200);
     const audit = t.db.prepare("SELECT * FROM audit_log WHERE entity_type = 'proforma' AND entity_id = ? AND action = 'sent'").all(pf.id);
     assert.equal(audit.length, 1);
-    assert.deepEqual(JSON.parse(audit[0].after), { sent_at: '2026-11-30' });
+    // 2.3 (10.12.2026): the advance proforma of a working-day contract now falls due on the engine's date — the move is in the record
+    assert.deepEqual(JSON.parse(audit[0].after), { sent_at: '2026-11-30', due_on: '2026-12-07' });
+    assert.equal(t.db.prepare('SELECT due_on FROM proformas WHERE id = ?').get(pf.id).due_on, '2026-12-07');
     assert.ok(t.db.prepare("SELECT COUNT(*) n FROM events WHERE entity_type = 'proforma' AND entity_id = ?").get(pf.id).n >= 2, 'issued + sent');
   } finally { await t.stop(); }
 });
