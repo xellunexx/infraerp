@@ -9,7 +9,7 @@ import { refreshProject, weatherView } from './weather.js';
 import { recordLink } from './links.js';
 import { humanAudit, humanEvent } from './human.js';
 import { lineMaterials } from './materials.js';
-import { amendmentsOf, decideExtraWork } from './amendments.js';
+import { amendmentsOf, decideExtraWork, closeAmendment } from './amendments.js';
 import { contractCalendar } from './calendar.js';
 import { termsFor, contractDates } from './terms.js';
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
@@ -302,10 +302,7 @@ export default function mountProjects(app, db) {
       setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value: term.value, formula_value: term.formula ?? term.value,
         kind: 'annex', reason: `Актуализирано по Анекс ${am.code}`, amendment_id: am.id });
     }
-    db.prepare("UPDATE amendments SET status = 'approved', decided_by = ?, decided_at = datetime('now') WHERE id = ?").run(req.user.id, am.id);
-    audit(db, req.user, { project_id: pid, entity_type: 'amendment', entity_id: am.id, action: 'approve', after: { status: 'approved' }, module: 'contracts' });
-    emit(db, req.user, { type: 'amendment.decided', origin: 'contracts', project_id: pid, entity_type: 'amendment', entity_id: am.id, dedupe_key: `amendment.decided:${am.id}`,
-      next: { code: am.code, title: am.title, status: 'approved' }, affected: ['technical', 'contracts', 'accounting', 'brigadier'] });
+    closeAmendment(db, req.user, am, 'approved');
     return { status: 'approved', amendment_id: am.id };
   })));
   // DESIGN §5.5: a person pins a contract date over its formula (contracts write). The pin keeps the formula value of that

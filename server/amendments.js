@@ -3,7 +3,7 @@
 //   • над лимита — Управител.
 // Одобреният анекс добавя ред в КС (маркиран „извън договора"), нова версия на договора и проформа към Счетоводство;
 // плащането, фактурата и изпълнението вървят по обичайния път. Отказаният анекс маха дейността от графика.
-import { HttpError, bad, can, audit, emit, setting } from './core.js';
+import { HttpError, bad, can, audit, emit, setting, resolveApproval } from './core.js';
 import { nextCode } from './db.js';
 import { newContractVersion, linesChanged } from './domain.js';
 import { cleanMaterials, parseMaterials } from './materials.js';
@@ -50,8 +50,19 @@ export function decideExtraWork(db, user, id, decision, note) {
   return finish(db, user, am, 'approved', note);
 }
 
-function finish(db, user, am, status, note) {
+/** Every amendment's decision closes the same way, whatever its kind (extra work, terms and value): the row, the audit,
+ *  the request leaves the Manager's queue (dashboard, timeline badge, the 12h reminder) and the decided notice goes out.
+ *  One step, so no decision path can forget a part of it. */
+export function closeAmendment(db, user, am, status, note = null) {
   db.prepare("UPDATE amendments SET status = ?, decided_by = ?, decision_note = ?, decided_at = datetime('now') WHERE id = ?").run(status, user.id, note || null, am.id);
+  audit(db, user, { project_id: am.project_id, entity_type: 'amendment', entity_id: am.id, action: status === 'approved' ? 'approve' : 'reject', after: { status, note: note || null }, module: 'contracts' });
+  resolveApproval(db, 'amendment', am.id, status);
+  emit(db, user, { type: 'amendment.decided', origin: 'contracts', project_id: am.project_id, entity_type: 'amendment', entity_id: am.id, dedupe_key: `amendment.decided:${am.id}`,
+    next: { code: am.code, title: am.title, status, note: note || null }, affected: ['technical', 'contracts', 'accounting', 'brigadier'] });
+}
+
+function finish(db, user, am, status, note) {
+  closeAmendment(db, user, am, status, note);
   const si = db.prepare('SELECT * FROM schedule_items WHERE id = ?').get(am.schedule_item_id);
   let result = { status };
   if (status === 'rejected') {
@@ -71,10 +82,6 @@ function finish(db, user, am, status, note) {
       .run(nextCode(db, 'PF'), am.project_id, am.amount, Number(setting(db, 'vat_pct', '20')), `Анекс ${am.code}: ${am.title}`, user.id, am.id).lastInsertRowid);
     result = { ...result, project_line_id: lid, proforma_id: pf };
   }
-  audit(db, user, { project_id: am.project_id, entity_type: 'amendment', entity_id: am.id, action: status === 'approved' ? 'approve' : 'reject', after: { status, note: note || null }, module: 'contracts' });
-  db.prepare("UPDATE events SET approval_status = ? WHERE entity_type = 'amendment' AND entity_id = ? AND approval_status = 'pending'").run(status, am.id);
-  emit(db, user, { type: 'amendment.decided', origin: 'contracts', project_id: am.project_id, entity_type: 'amendment', entity_id: am.id, dedupe_key: `amendment.decided:${am.id}`,
-    next: { code: am.code, title: am.title, status, note: note || null }, affected: ['technical', 'contracts', 'accounting', 'brigadier'] });
   return result;
 }
 

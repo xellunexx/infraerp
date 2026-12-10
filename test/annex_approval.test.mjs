@@ -57,3 +57,25 @@ test('an advance paid through its proforma keeps its amount, Ден 0 and every 
     assert.equal(Math.round((advAfter.net + open) * 100) / 100, next, 'the open stages carry the rest of the annexed value');
   } finally { await t.stop(); }
 });
+
+// част 3 т.2: deciding an amendment closes it the same way whatever its kind. The terms annex forgot the Manager's queue:
+// after the approval it still showed as „чака одобрение“ on the dashboard and the timeline, and the 12h reminder kept firing.
+test('an approved terms annex leaves the Manager\'s approval queue', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' })).status, 200); t.sync();
+    const up = await upload(t, pid, await docx('АНЕКС №1. Срокът за монтаж се променя на 25 работни дни.'), { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid });
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { install_days: 25 } })).status, 200); t.sync();
+    const am = t.db.prepare("SELECT id FROM amendments WHERE project_id = ? AND kind = 'annex_terms'").get(pid).id;
+    const queue = async () => (await a.get('/api/management')).data.kpis.pending_approvals;
+    assert.equal(await queue(), 1, 'the request waits in the queue');
+    assert.equal((await a.post(`/api/annex-terms/${am}/approve`, {})).status, 200); t.sync();
+    assert.equal(await queue(), 0, 'decided: out of the queue');
+    assert.equal(t.db.prepare("SELECT approval_status s FROM events WHERE type = 'amendment.requested' AND entity_id = ?").get(am).s, 'approved');
+  } finally { await t.stop(); }
+});
