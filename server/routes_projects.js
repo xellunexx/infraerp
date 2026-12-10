@@ -85,6 +85,14 @@ export default function mountProjects(app, db) {
     c.schedule_gap = c.status === 'signed' && value.agreed != null && c.payments.length && c.payments.every(p => p.net != null) ? Math.round((c.payments.reduce((s, p) => s + p.net, 0) - value.plan_total) * 100) / 100 : null;
     return c;
   };
+  // The montage window runs start..end. Every change that moves it (a hand-set date, its removal, the day terms) is refused
+  // when IT inverts the window or makes an inversion worse; an inversion that came another way (a pause, a holiday) does not
+  // block a change that leaves the window alone (review 10.12.2026: the rule sat on the pin routes and judged the state).
+  const inversion = v => { const s = v.terms?.install_start?.value, e = v.terms?.install_end?.value; return s && e && e < s ? Date.parse(s) - Date.parse(e) : 0; };
+  const keepsWindow = (before, after) => {
+    if (inversion(after) > inversion(before)) throw bad(`Крайният срок е преди началото на монтажа (${after.terms.install_end.value} < ${after.terms.install_start.value})`);
+    return after;
+  };
   app.get('/api/contracts', h(req => { need(req.user, 'contracts'); return scopeRows(db, req.user, db.prepare(`SELECT c.*, p.code AS project_code, p.name AS project_name, cu.name AS customer_name,
     (SELECT COALESCE(SUM(qty * unit_price), 0) FROM project_lines l WHERE l.project_id = c.project_id AND l.removed = 0) AS total
     FROM contracts c JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id ORDER BY c.id DESC`).all()); }));
@@ -180,7 +188,9 @@ export default function mountProjects(app, db) {
     if (f.advance_pct !== undefined) { if (f.advance_pct === null) f.advance_set = 0; else f.advance_set = 1; f.advance_pct = f.advance_pct === null ? 0 : advancePct(f.advance_pct); }
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
+    const before = c.status === 'signed' ? contractView(pid) : null;   // after signing the day terms move the engine's window
     updateRow(db, 'contracts', c.id, f, body?.row_version);
+    if (before) keepsWindow(before, contractView(pid));
     if (f.advance_pct !== undefined) advanceRowFollows(c.id, pid, f.advance_set ? f.advance_pct : null);
     record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
     return contractView(pid);
@@ -341,22 +351,16 @@ export default function mountProjects(app, db) {
     if (!TERM_PINS.includes(req.params.field)) throw bad('Този срок не се задава ръчно');
     return { pid, c, field: req.params.field };
   };
-  // a hand-set date (or its removal) moves the dates computed after it: the window it leaves must still run start..end
-  const windowInOrder = v => {
-    const s = v.terms?.install_start?.value, e = v.terms?.install_end?.value;
-    if (s && e && e < s) throw bad(`Крайният срок е преди началото на монтажа (${e} < ${s})`);
-    return v;
-  };
   app.put('/api/projects/:pid/contract/terms/:field', h(req => tx(db, () => {
-    const { pid, c, field } = pinnedContract(req), value = pinDate(req);
-    setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value, formula_value: contractView(pid).terms[field].formula,
+    const { pid, c, field } = pinnedContract(req), value = pinDate(req), before = contractView(pid);
+    setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value, formula_value: before.terms[field].formula,
       reason: String(req.body?.reason ?? '').trim() || null });
-    return windowInOrder(contractView(pid));
+    return keepsWindow(before, contractView(pid));
   })));
   app.delete('/api/projects/:pid/contract/terms/:field', h(req => tx(db, () => {
-    const { pid, c, field } = pinnedContract(req, { clearing: true });
+    const { pid, c, field } = pinnedContract(req, { clearing: true }), before = contractView(pid);
     clearOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field });
-    return windowInOrder(contractView(pid));
+    return keepsWindow(before, contractView(pid));
   })));
   // a payment stage's due date (Accounting or Contracts, as for the payment plan); amounts are corrected in the plan itself
   const pinnedStage = (req, { clearing = false } = {}) => {

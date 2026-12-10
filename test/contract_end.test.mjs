@@ -86,3 +86,25 @@ for (const [field, value] of [['install_end', 'before the start'], ['install_sta
     assert.equal(t.db.prepare("SELECT COUNT(*) n FROM events WHERE type = 'contract.updated' AND new_value LIKE ?").get(`%${shifted}%`).n, 0, 'no event for a refused pin');
   } finally { await t.stop(); }
 });
+
+// Review 10.12.2026 (#9, #10, #24): the rule „the montage window runs start..end“ sat on the two pin routes only, and judged
+// the whole window instead of the change. A PATCH of the day terms after signing inverted the window against a hand-set end
+// (200); once inverted, every unrelated pin (an interim due date) was refused.
+test('the day terms cannot invert the window; an unrelated pin is not blocked by an inversion it did not make', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, pid = await working(t, { subject_kind: 'supply_install', install_days: 5 });
+    const cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const w = (await a.get(`/api/projects/${pid}/contract`)).data.terms;
+    assert.equal((await a.put(`/api/projects/${pid}/contract/terms/install_end`, { value: w.install_end.formula, reason: 'заключен' })).status, 200);
+    const rv = (await a.get(`/api/projects/${pid}/contract`)).data.row_version;
+    const r = await a.patch(`/api/projects/${pid}/contract`, { internal_delivery_days: 10, row_version: rv });
+    assert.equal(r.status, 400, 'the delivery moves the start past the hand-set end');
+    assert.match(r.data.error, /преди началото на монтажа/);
+    // an inversion that came another way (a pause, a holiday) does not block a change that leaves the window alone
+    t.db.prepare("UPDATE term_overrides SET value = ? WHERE entity_type = 'contract' AND entity_id = ? AND field = 'install_end' AND superseded_at IS NULL")
+      .run(new Date(Date.parse(w.install_start.formula) - 3 * 86400000).toISOString().slice(0, 10), cid);
+    assert.equal((await a.put(`/api/projects/${pid}/contract/terms/interim_due`, { value: w.interim_due.formula, reason: 'по договорка' })).status, 200, 'an interim due date does not touch the montage window');
+    assert.equal((await a.del(`/api/projects/${pid}/contract/terms/install_end`)).status, 200, 'clearing the hand-set end repairs the window');
+  } finally { await t.stop(); }
+});
