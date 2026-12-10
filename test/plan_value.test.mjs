@@ -24,7 +24,7 @@ const upload = async (t, pid, buf, fields, name = 'aneks-1.docx') => {
 
 
 import { stageRows, withAmount, settleFinal } from '../web/src/pages/contract/schedulePlan.ts';
-import { stageNet } from '../server/payments.js';
+import { stageNet, grossOf } from '../server/payments.js';
 
 async function signedPaid(t) {
   const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
@@ -96,5 +96,23 @@ test('extra work after a value annex keeps the annex value in the new version', 
     assert.equal(d.versions.find(v => v.version === d.active_version).total_value, 7220, 'КС 6 600 + the annex 620');
     assert.equal(d.plan_total, 6820);
     assert.equal(d.schedule_gap, 0);
+  } finally { await t.stop(); }
+});
+
+// Review 10.12.2026 (#17, #18): the annex re-split wrote negative stages for a value below the money already paid, and
+// rounded each stage's gross on its own, so the plan's gross missed the contract's gross by a cent.
+test('an annex value below the paid money is refused; the re-split gross adds up to the contract gross', async () => {
+  const t = await start();
+  try {
+    const x = await signedPaid(t);
+    const up = await upload(t, x.pid, await docx('АНЕКС №1. Общата стойност на договора става 3 000,00 евро без ДДС.'), { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: x.cid }, 'aneks-1.docx');
+    const r = await x.a.post(`/api/projects/${x.pid}/annexes/${up.data.id}/apply`, { rows: { total_net: 3000 } });
+    assert.equal(r.status, 400, 'below the paid advance (3 100)');
+    assert.match(r.data.error, /платен/);
+    assert.equal(t.db.prepare('SELECT COUNT(*) n FROM contract_payments WHERE amount < 0').get().n, 0);
+    await valueAnnex(t, x, 6820.03, 2);
+    const ps = t.db.prepare('SELECT amount, gross FROM contract_payments WHERE contract_id = ?').all(x.cid);
+    assert.equal(Math.round(ps.reduce((s, p) => s + p.amount, 0) * 100) / 100, 6820.03);
+    assert.equal(Math.round(ps.reduce((s, p) => s + p.gross, 0) * 100) / 100, grossOf(6820.03, 20), 'the gross parts add up to the contract gross');
   } finally { await t.stop(); }
 });

@@ -234,6 +234,35 @@ export default function mountProjects(app, db) {
   // input days onto the contract, a new contract version for the amount with the payment plan re-split, and the derived
   // end-dates pinned as term_overrides kind 'annex' — the legal freeze of what the annex agreed, with its trace.
   const ANNEX_INPUTS = ['install_days', 'prod_delivery_days', 'internal_prod_days', 'internal_delivery_days'];
+  /** The plan re-split onto a new plan value: a stage with booked money keeps its history, the open stages share the
+   *  remainder in proportion to their percents; the last open stage absorbs the rounding of the net AND of the gross, so the
+   *  gross parts add up to the contract gross (as at signing). A value below the money already booked is refused: the
+   *  stages would go negative. */
+  const resplit = (c, planTotal) => {
+    const vat = Number(setting(db, 'vat_pct', '20'));
+    const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
+    // „booked“ = what the plan itself counts for the stage (named, through its proforma, or reported), from the one reader:
+    // a payment booked on the proforma names no stage, yet it paid this one
+    const received = new Map(milestones(db, c.id).map(m => [m.id, (m.paid || 0) + (m.reported || 0)]));
+    const booked = stages.filter(m => received.get(m.id) > 0);
+    const open = stages.filter(m => !booked.includes(m) && m.pct != null);
+    const fixed = stages.filter(m => !open.includes(m));
+    const kept = Math.round(fixed.reduce((s, m) => s + (m.amount || 0), 0) * 100) / 100;
+    const remainder = Math.round((planTotal - kept) * 100) / 100;
+    if (remainder < 0 || (remainder > 0 && !open.length)) throw bad(remainder < 0
+      ? `Новата стойност ${planTotal.toFixed(2)} е под вече платеното и записаното по графика (${kept.toFixed(2)} без ДДС) — така анексът не може да се приложи`
+      : 'В графика няма неплатен етап, който да поеме новата стойност');
+    const pctSum = open.reduce((s, m) => s + (m.pct || 0), 0), oneVat = stages.every(m => (m.vat_pct ?? vat) === (stages[0]?.vat_pct ?? vat));
+    let acc = 0, accGross = 0;
+    const out = open.map((m, i) => {
+      const last = i === open.length - 1, mv = m.vat_pct ?? vat;
+      const net = last || !pctSum ? Math.round((remainder - acc) * 100) / 100 : Math.round((m.pct || 0) / pctSum * remainder * 100) / 100;
+      const gross = last && oneVat ? Math.round((grossOf(planTotal, mv) - fixed.reduce((s, f) => s + (f.gross ?? grossOf(f.amount || 0, mv)), 0) - accGross) * 100) / 100 : grossOf(net, mv);
+      acc = Math.round((acc + net) * 100) / 100; accGross = Math.round((accGross + gross) * 100) / 100;
+      return { m, net, gross };
+    });
+    return out;
+  };
   app.post('/api/projects/:pid/annexes/:docId/apply', h(req => tx(db, () => {
     need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
     const pid = Number(req.params.pid);
@@ -266,6 +295,7 @@ export default function mountProjects(app, db) {
       } else throw bad(`Полето ${k} не се уточнява с анекс`);
     }
     if (!Object.keys(changes).length) throw bad('Няма промяна за прилагане');
+    if (changes.total_net) resplit(c, Math.round((changes.total_net.new - planValue(db, pid).annexed) * 100) / 100);   // refused here, not at the approval
     const code = nextCode(db, 'ANX');
     const id = Number(db.prepare(`INSERT INTO amendments(code, project_id, kind, title, description, changes, status, created_by, amount) VALUES (?,?, 'annex_terms', ?,?,?, 'pending', ?, ?)`)
       .run(code, pid, `Анекс към ${c.code}`, null, JSON.stringify({ ...changes, _document: doc.id, _version: doc.current_version }), req.user.id, changes.total_net?.new ?? null).lastInsertRowid);
@@ -296,27 +326,12 @@ export default function mountProjects(app, db) {
     }
     if (ch.total_net) {
       newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id, agreed_total: ch.total_net.new });
-      // the plan re-splits onto the new total: a stage with booked money keeps its history, the open stages share
-      // the remainder in proportion to their percents (the last one absorbs the rounding)
-      const vat = Number(setting(db, 'vat_pct', '20'));
-      const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
-      // „booked“ = what the plan itself counts for the stage (named, through its proforma, or reported), from the one reader:
-      // a payment booked on the proforma names no stage, yet it paid this one
-      const received = new Map(milestones(db, c.id).map(m => [m.id, (m.paid || 0) + (m.reported || 0)]));
-      const booked = stages.filter(m => received.get(m.id) > 0);
-      const kept = Math.round(booked.reduce((s, m) => s + (m.amount || 0), 0) * 100) / 100;
-      const open = stages.filter(m => !booked.includes(m) && m.pct != null);
-      // the new plan value: the annexed contract value without the annex work billed on its own proforma
-      const remainder = Math.round((planValue(db, pid).plan_total - kept - stages.filter(m => !booked.includes(m) && m.pct == null).reduce((s, m) => s + (m.amount || 0), 0)) * 100) / 100;
-      const pctSum = open.reduce((s, m) => s + (m.pct || 0), 0);
-      let acc = 0;
-      open.forEach((m, i) => {
-        const net = i === open.length - 1 || !pctSum ? Math.round((remainder - acc) * 100) / 100 : Math.round((m.pct || 0) / pctSum * remainder * 100) / 100;
-        acc = Math.round((acc + net) * 100) / 100;
-        db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, Math.round(net * (1 + (m.vat_pct ?? vat) / 100) * 100) / 100, m.id);
+      // the plan re-splits onto the new plan value (the annexed value without the annex work billed on its own proforma)
+      for (const { m, net, gross } of resplit(c, planValue(db, pid).plan_total)) {
+        db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, gross, m.id);
         if (net !== m.amount) record(db, req.user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan',
           before: { kind: m.kind, amount: m.amount }, after: { kind: m.kind, seq: m.seq, amount: net, annex: am.code }, module: 'contracts' });
-      });
+      }
     }
     const pins = [];
     if (ch.install_days) pins.push('install_end');
@@ -397,7 +412,10 @@ export default function mountProjects(app, db) {
       if (action === 'submit') {
         need(req.user, 'contracts', 'write');
         if (c.status !== 'draft') throw bad('Договорът не е в статус „проект“');
-        if (req.body?.advance_pct !== undefined) { c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id); }
+        if (req.body?.advance_pct !== undefined) {
+          c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id);
+          advanceRowFollows(c.id, pid, c.advance_pct);   // 1.3: one number — the advance stage follows the contract
+        }
         if (!c.advance_set) throw bad('Въведете „Аванс %“ в разплащателния график (0 = без аванс), после изпратете договора.');
         db.prepare("UPDATE contracts SET status = 'review', row_version = row_version + 1 WHERE id = ?").run(c.id);
         setStage(db, pid, 'contract_generation', 'done', req.user); setStage(db, pid, 'contract_approval', 'active');
@@ -464,8 +482,10 @@ export default function mountProjects(app, db) {
     // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
     // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
     const advanceMoves = kind === 'advance' && c.status !== 'signed' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null);
-    if (advanceMoves) need(user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
-    if (advanceMoves && c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
+    // the same clause in money (review 10.12.2026: the amount bypassed the rights and the sent-contract lock)
+    const advanceAmountMoves = kind === 'advance' && c.status !== 'signed' && b.amount !== undefined && num(b.amount) !== (base?.amount ?? null);
+    if (advanceMoves || advanceAmountMoves) need(user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
+    if ((advanceMoves || advanceAmountMoves) && c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
     if (advanceMoves) {
       const pct = num(b.pct) == null ? null : advancePct(num(b.pct));
       db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = ?, row_version = row_version + 1 WHERE id = ?').run(pct ?? 0, pct == null ? 0 : 1, c.id);

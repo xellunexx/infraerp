@@ -75,3 +75,26 @@ test('every field a stage change touches is in its audit row, before and after',
     assert.equal(JSON.parse(b.after).due_on, '2027-03-01');
   } finally { await t.stop(); }
 });
+
+// Review 10.12.2026 (#16, #19): the advance stage is one clause in % and in money (1.3). The amount bypassed the clause
+// rights (Accounting in draft, anyone after sending), and submit with advance_pct moved the contract but not the stage — in
+// both cases signing was refused later for a mismatch nobody could see.
+test('the advance amount is the advance clause; submit moves the advance stage with the contract', async () => {
+  const t = await start();
+  try {
+    const { pid, c } = await draft(t), acc = await t.mkUser('acc1', 'accounting'), dog = await t.mkUser('dog1', 'contracts');
+    assert.equal((await t.admin.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, row_version: c().row_version })).status, 200);
+    assert.equal((await dog.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50 })).status, 200);
+    const adv = () => t.db.prepare("SELECT pct, amount FROM contract_payments WHERE contract_id = ? AND kind = 'advance'").get(c().id);
+    const was = { ...adv() };
+    assert.equal((await acc.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 1000 })).status, 403, 'Accounting: not in draft');
+    assert.deepEqual({ ...adv() }, was);
+    // submit with a new advance: the stage follows the contract
+    assert.equal((await t.admin.post(`/api/projects/${pid}/contract/submit`, { advance_pct: 40 })).status, 200);
+    assert.equal(adv().pct, 40, 'the stage follows the submitted advance');
+    assert.equal((await dog.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 1000 })).status, 400, 'a sent clause');
+    assert.equal(adv().pct, 40);
+    assert.equal((await t.admin.post(`/api/projects/${pid}/contract/approve`, {})).status, 200);
+    assert.equal((await t.admin.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20' })).status, 200, 'signing finds one advance');
+  } finally { await t.stop(); }
+});
