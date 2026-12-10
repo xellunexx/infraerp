@@ -49,34 +49,61 @@ function factKindOf(text) {
   if (low.includes('готовност')) return 'readiness_date';
   return null;
 }
-// §8.3: an annex carries terms, not one date — every „N работни дни" takes the term word nearest to it in its own sentence
-// (before it, else after it): монтаж → install_days, производство (и доставка) → prod_delivery_days, доставка →
-// internal_delivery_days; and every amount in евро near „стойност" → total_net. Bulgarian numbers (27 910,02) parse with
-// the space thousands and comma decimals.
+// §8.3: an annex carries terms, not one date — every „N работни дни" (also „25 (двадесет и пет) работни дни“ and „двадесет и
+// пет (25) работни дни“) takes the term its own clause names: монтаж → install_days, производство (и доставка) →
+// prod_delivery_days, доставка → internal_delivery_days; and every amount in евро near „стойност" → total_net. Bulgarian
+// numbers (27 910,02) parse with the space thousands and comma decimals. A reading only proposes: a person confirms it.
 const bgNum = s => { const n = Number(String(s).replace(/[ \s]/g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
-// A sentence ends at „;“ „!“ „?“ or „. “ — not after an abbreviation: „т. 4“, „чл. 3, ал. 1“, „2027 г.“ are clause references
-// and dates inside one sentence. A line break is no end either: table cells and scanned lines break one sentence into lines.
+// A sentence ends at „;“ „!“ „?“ or „. “ — not after a clause reference or a name that follows its abbreviation („т. 4“,
+// „чл. 3, ал. 1“, „гр. София“); „г.“ after a year ends one only when a new sentence starts („2027 г. Страните“, not „2026 г.
+// за доставка“). A line break ends one when the next line starts a sentence (a capital letter) and the line before does not
+// stop on a word that needs its continuation („по\nДоговора“): headings and paragraphs end, wrapped table and scan lines do not.
 // Dates like 01.12.2026 have no space after their dots, so they never end one.
-const ABBR = new Set(['т', 'чл', 'ал', 'г', 'гр', 'бр', 'ул', 'вкл', 'напр', 'пр', 'др', 'стр', 'т.е', 'т.н', 'р', 'изр']);
-function sentenceEnds(low) {
+const REF_ABBR = new Set(['т', 'чл', 'ал', 'гр', 'бр', 'ул', 'вкл', 'напр', 'пр', 'др', 'стр', 'т.е', 'т.н', 'р', 'изр']);
+const CONTINUES = /(?:^|\s)(?:по|за|на|и|от|в|във|с|със|към|до|при|след|че|а|или|като|който|която|което|които)$/;
+function sentenceEnds(text, low) {
   const ends = [];
-  for (const b of low.matchAll(/[.;!?](?=\s)/g)) {
-    if (b[0] === '.' && ABBR.has(low.slice(Math.max(0, b.index - 12), b.index).match(/[^\s(„"“]*$/)[0])) continue;
+  for (const b of text.matchAll(/[.;!?](?=\s)|\n/g)) {
+    const capital = /^\s*[А-ЯЁA-Z]/.test(text.slice(b.index + 1));
+    if (b[0] === '\n') { if (capital && !CONTINUES.test(low.slice(Math.max(0, b.index - 20), b.index).trimEnd())) ends.push(b.index); continue; }
+    if (b[0] === '.') {
+      const word = low.slice(Math.max(0, b.index - 12), b.index).match(/[^\s(„"“]*$/)[0];
+      if (word === 'г' ? !capital : REF_ABBR.has(word)) continue;
+    }
     ends.push(b.index);
   }
   return ends;
 }
 const TERM_WORD = /производств[а-я]*(?:\s+и\s+доставк[а-я]*)?|монтаж[а-я]*|доставк[а-я]*/g;
 const termOf = w => w.startsWith('монтаж') ? 'install_days' : w.startsWith('производств') ? 'prod_delivery_days' : 'internal_delivery_days';
+// a term word right after „от/след/при/преди“ is a reference point („считано от доставката“, „след доставката“), not the term
+const isReference = (low, at) => /(?:^|\s)(?:от|след|при|преди)\s+(?:\S+\s+)?$/.test(low.slice(Math.max(0, at - 30), at));
+const CLAUSE_BREAK = /[,;:–—]|\s-\s/;
+/** Which term each number belongs to (second review 10.12.2026, C8/C9: the nearest word before the number lost to side
+ *  mentions and to the previous sentence). In order: the subject of its clause („Срокът за монтаж[, считано от доставката,]
+ *  се променя на 25“ — the first term word after the nearest „срок…“ before the number); the term right after the number in
+ *  its clause („18 работни дни е новият срок за монтаж“, „24 работни дни за производство и доставка и 25 …“); the nearest
+ *  term before it in its span; else the sentence's (a later number of the same clause, „от 20 … на 25 работни дни“). A number's
+ *  span ends where the next number's begins. */
 export function annexTerms(text) {
-  const low = text.toLowerCase(), out = {}, ends = sentenceEnds(low);
-  for (const m of low.matchAll(/(\d{1,3})\s*работни дни/g)) {
-    const to = m.index + m[0].length;
-    const start = ends.filter(i => i < m.index).reduce((s, i) => i + 1, 0), end = ends.find(i => i >= to) ?? low.length;
-    // the term word nearest before the number (a later one in the sentence belongs to the next number), else the first after
-    const word = [...low.slice(start, m.index).matchAll(TERM_WORD)].pop()?.[0] ?? low.slice(to, end).match(TERM_WORD)?.[0];
-    if (word) out[termOf(word)] = Number(m[1]);
-  }
+  const low = [...text].map(ch => { const l = ch.toLowerCase(); return l.length === 1 ? l : ch; }).join(''), out = {};
+  const ends = sentenceEnds(text, low);
+  const nums = [...low.matchAll(/\(?(\d{1,3})\)?\s*(?:\([^)\d]{1,40}\)\s*)?работни\s+дни/g)];
+  nums.forEach((m, i) => {
+    const at = m.index, to = at + m[0].length;
+    const sStart = ends.filter(e => e < at).reduce((x, e) => e + 1, 0), sEnd = ends.find(e => e >= to) ?? low.length;
+    const from = Math.max(sStart, i ? nums[i - 1].index + nums[i - 1][0].length : 0), till = Math.min(sEnd, nums[i + 1]?.index ?? low.length);
+    const words = (x, y) => [...low.slice(x, y).matchAll(TERM_WORD)].map(w => ({ w: w[0], at: x + w.index }));
+    const own = list => list.filter(w => !isReference(low, w.at));
+    const span = words(from, till), before = own(span.filter(w => w.at < at));
+    const srok = [...low.slice(from, at).matchAll(/(?:^|[^а-я])срок[а-я]*/g)].pop();
+    const subject = srok ? before.find(w => w.at > from + srok.index) : undefined;
+    const brk = low.slice(to, till).search(CLAUSE_BREAK), clauseEnd = brk < 0 ? till : to + brk;
+    const after = own(span.filter(w => w.at >= to && w.at < clauseEnd))[0];
+    const sentence = words(sStart, at);
+    const word = subject ?? after ?? before.at(-1) ?? own(sentence).at(-1) ?? sentence.at(-1);
+    if (word) out[termOf(word.w)] = Number(m[1]);
+  });
   for (const m of text.matchAll(/(\d[\d\s ]*\d[.,]\d{2})\s*(?:евро|EUR|€)/gi)) {
     const near = low.slice(Math.max(0, m.index - 120), m.index + m[0].length + 60);
     const v = bgNum(m[1]);
