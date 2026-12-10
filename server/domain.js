@@ -140,19 +140,27 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     const vat = Number(setting(db, 'vat_pct', '20')), plan = splitSchedule(total || 0, vat, Number(c.advance_pct));
     // т.7: the interim stages typed with the contract are kept as they are (any number); without them one interim of 30%; final = the rest
     const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq').all(c.id);
-    const typedAdv = stages.find(m => m.kind === 'advance' && m.amount != null)?.amount;
-    const typedInts = stages.filter(m => m.kind === 'interim' && m.amount != null);
-    const typedFinal = stages.find(m => m.kind === 'final' && m.amount != null)?.amount;
+    // 1.4: a stage is typed by its amount or by its percent alone (the table types the percent; the amount follows it).
+    // Taking only the amount as „typed“ replaced a stage given by percent with the default 30% and moved the difference
+    // into the final without a word (found in the browser check, 10.12.2026)
+    const typed = m => m.amount != null || m.pct != null;
+    const netOfStage = m => m.amount != null ? m.amount : round2(total * m.pct / 100);
+    const advRow = stages.find(m => m.kind === 'advance' && typed(m)), typedAdv = advRow && total ? netOfStage(advRow) : undefined;
+    const typedInts = stages.filter(m => m.kind === 'interim' && typed(m));
+    const finalRow = stages.find(m => m.kind === 'final' && typed(m));
     const [a, n, f] = plan;
     const upsert = (kind, seq, p) => db.prepare(`INSERT INTO contract_payments(contract_id, kind, seq, pct, amount, vat_pct, gross) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(contract_id, kind, seq) DO UPDATE SET pct = excluded.pct, amount = excluded.amount, vat_pct = excluded.vat_pct, gross = excluded.gross`)
       .run(c.id, kind, seq, p.pct, total ? p.net : null, vat, total ? p.gross : null);
     if (total) {
       if (typedAdv !== undefined && Math.abs(typedAdv - a.net) > 0.01) throw bad(`Авансът в разплащателния график (${typedAdv.toFixed(2)}) не отговаря на ${c.advance_pct}% от договора (${a.net.toFixed(2)})`);
-      const ints = typedInts.length ? typedInts.map(m => ({ seq: m.seq, net: m.amount, gross: grossOf(m.amount, vat), pct: round2(m.amount / total * 100) })) : [{ seq: 1, ...n }];
+      const ints = typedInts.length ? typedInts.map(m => { const net = netOfStage(m);
+        return { seq: m.seq, net, gross: grossOf(net, vat), pct: m.amount != null ? round2(m.amount / total * 100) : m.pct }; }) : [{ seq: 1, ...n }];
       const intNet = round2(ints.reduce((s, x) => s + x.net, 0)), intGross = round2(ints.reduce((s, x) => s + x.gross, 0));
       const rest = round2(total - a.net - intNet);
-      if (rest < 0 || (typedFinal !== undefined && Math.abs(typedFinal - rest) > 0.01)) throw bad('Разплащателният график не е равен на договорната стойност');
+      // a final typed by amount must be the rest to the cent; one typed by percent, the rest's percent
+      const finalOff = finalRow && (finalRow.amount != null ? Math.abs(finalRow.amount - rest) > 0.01 : Math.abs(finalRow.pct - rest / total * 100) > 0.01);
+      if (rest < 0 || finalOff) throw bad('Разплащателният график не е равен на договорната стойност');
       f.net = rest; f.gross = round2(grossOf(round2(total), vat) - a.gross - intGross); f.pct = round2(rest / total * 100);
       upsert('advance', 1, a);
       for (const x of ints) upsert('interim', x.seq, x);

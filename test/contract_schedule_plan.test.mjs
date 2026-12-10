@@ -76,3 +76,41 @@ test('1.3: the three stages show before signing; the plan rules', () => {
   const plan = [{ kind: 'advance', pct: '33.33', amount: '333.34', touched: false }, { kind: 'interim', pct: '33.33', amount: '333.34', touched: false }, { kind: 'final', pct: '33.34', amount: '333.41', touched: false }];
   assert.equal(settleFinal(plan, 1000.07)[2].amount, '333.39');
 });
+
+// Found in the browser check (10.12.2026): signing took a stage as „typed“ only by its amount, so a stage given by its
+// percent alone (a row saved while the contract value was not known yet, or an older row) was replaced by the default
+// 30% interim and the final silently took the difference. 1.4 makes the percent the input; signing must keep it.
+test('signing keeps the stages typed by percent only; the final stays the rest', async () => {
+  const t = await start();
+  try {
+    const { a, pid } = await draft(t);
+    for (const body of [{ kind: 'advance', pct: 30 }, { kind: 'interim', pct: 40, label: 'След доставка' }]) {
+      const r = await a.put(`/api/projects/${pid}/contract/payments`, body);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+    }
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200);
+    const s = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-10' });
+    assert.equal(s.status, 200, JSON.stringify(s.data)); t.sync();
+    const total = (await a.get(`/api/projects/${pid}/contract`)).data.total;
+    const rows = t.db.prepare('SELECT kind, seq, label, pct, amount FROM contract_payments WHERE contract_id = (SELECT id FROM contracts WHERE project_id = ?) ORDER BY id').all(pid)
+      .map(r => ({ ...r }));
+    assert.deepEqual(rows.map(r => [r.kind, r.pct]), [['advance', 30], ['interim', 40], ['final', 30]], 'the typed 40% stays');
+    const r2 = n => Math.round(n * 100) / 100;
+    assert.deepEqual(rows.map(r => r.amount), [r2(total * 0.3), r2(total * 0.4), r2(total - r2(total * 0.3) - r2(total * 0.4))]);
+    assert.equal(rows[1].label, 'След доставка');
+  } finally { await t.stop(); }
+});
+
+test('a final typed by percent that does not leave the rest is refused at signing, not overwritten', async () => {
+  const t = await start();
+  try {
+    const { a, pid } = await draft(t);
+    for (const body of [{ kind: 'advance', pct: 30 }, { kind: 'interim', pct: 40 }, { kind: 'final', pct: 20 }])
+      assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, body)).status, 200);
+    for (const x of ['submit', 'approve']) await a.post(`/api/projects/${pid}/contract/${x}`, {});
+    const s = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-10' });
+    assert.equal(s.status, 400, JSON.stringify(s.data));
+    assert.match(s.data.error, /не е равен на договорната стойност/);
+    assert.equal(t.db.prepare("SELECT status FROM contracts WHERE project_id = ?").get(pid).status, 'approved', 'not signed');
+  } finally { await t.stop(); }
+});
