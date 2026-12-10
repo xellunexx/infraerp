@@ -260,7 +260,9 @@ export function contractTerms(c, ctx = {}) {
   const base = pin('base_date', advPct > 0 ? adv?.paid_at ?? null : c.signed_on ?? null);
   const none = { active: false, from: null, lift: null, open: false, reasons: [] };
   if (!base) {
-    out.status = advPct > 0 ? 'awaiting_advance' : 'awaiting_signature';
+    // what the contract waits for, in its order: the signature first, then the advance (a contract row always has its
+    // status; an engine call without one keeps the advance rule)
+    out.status = c.status != null && c.status !== 'signed' ? 'awaiting_signature' : advPct > 0 ? 'awaiting_advance' : 'awaiting_signature';
     for (const f of TERM_FIELDS) if (!out[f]) pin(f, null);
     // the end of the contract by its kind (a hand-set date counts): the delivery for supply only, else the montage end
     const contract_end = (supplyOnly ? out.delivery_deadline : out.install_end)?.value ?? null;

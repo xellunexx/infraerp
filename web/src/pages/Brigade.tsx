@@ -2,6 +2,7 @@
 import React, { useRef, useState } from 'react';
 import { Gantt } from '../Gantt';
 import { api, fmtDate, fmtDateTime, fmtNum, today } from '../api';
+import { docKindLabel } from '../docKinds';
 import { Card, LineSelect, Empty, Field, Link, Loader, Modal, NewVersionButton, Progress, Status, Table, Tabs, useAction, useAuth, useCan, useForm, useLoad, useMessages, usePath, useToast, VersionLinks, useFocus } from '../ui';
 
 const KIND: Record<string, string> = { problem: 'Проблем', delay: 'Закъснение', material_shortage: 'Липса на материал', damage: 'Повреда', additional_work: 'Допълнителна работа', other: 'Друго' };
@@ -241,7 +242,7 @@ function PhotosTab({ pid, docs, write, onChanged }: { pid: number; docs: any; wr
     </div></Card>}
     <Card pad={false}><Loader state={docs}><Table rows={rows} empty={<Empty title="Няма файлове">Качвайте снимки от обекта и документи.</Empty>} cols={[
       { key: 'title', title: 'Файл', render: (r: any) => { const v = latest(r); return <>{r.title}<div className="small muted">{v?.filename} · {v ? Math.round(v.size / 1024) + ' KB' : ''} · {fmtDateTime(v?.created_at)}</div></> } },
-      { key: 'category', title: 'Вид', render: (r: any) => ({ photo: 'Снимка', document: 'Документ', act: 'Акт', contract: 'Договор', appendix: 'Приложение', other: 'Друго' } as any)[r.category] || r.category },
+      { key: 'category', title: 'Вид', render: (r: any) => docKindLabel(r.category) },
       { key: 'versions', title: 'Версии', render: (r: any) => <VersionLinks doc={r} /> },
       { key: 'uploaded_by_name', title: 'Качил' },
       { key: 'x', title: '', width: 140, render: (r: any) => { const v = latest(r); return <span style={{ display: 'inline-flex', gap: 4 }}>{v ? <a className="btn sm" href={`/api/documents/${v.id}/file`} target="_blank" rel="noreferrer">Отвори</a> : null}{write && <NewVersionButton doc={r} onDone={onChanged} />}</span>; } },

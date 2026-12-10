@@ -15,7 +15,9 @@ const ISSUE_KINDS = ['problem', 'delay', 'material_shortage', 'damage', 'additio
 const SEVERITIES = ['low', 'medium', 'high', 'critical'];
 const ISSUE_STATUSES = ['open', 'in_progress', 'resolved', 'cancelled'];
 const ISSUE_FLOW = { open: ['in_progress', 'cancelled'], in_progress: ['resolved', 'cancelled', 'open'], resolved: ['open'], cancelled: ['open'] };
-const DOC_CATEGORIES = ['photo', 'document', 'act', 'contract', 'appendix', 'annex', 'other'];
+// the kinds of documents; their Bulgarian names live in one place, web/src/docKinds.ts. „document“ is the generic kind,
+// a readiness letter is a kind of its own (it was „document“, so every working file read as a readiness letter)
+export const DOC_CATEGORIES = ['photo', 'document', 'act', 'contract', 'appendix', 'annex', 'readiness_letter', 'other'];
 const DOC_ENTITIES = { contract: 'contracts', appendix: 'contract_appendices', amendment: 'amendments', project_line: 'project_lines', offer_line: 'offer_lines', issue: 'issues', smr: 'smr_types', material_request: 'material_requests', supplier_order: 'supplier_orders', delivery: 'deliveries' };
 const OK_MIME = /^(image\/(jpeg|png|gif|webp|heic|heif|vnd\.dwg)|application\/(pdf|json|msword|vnd\.openxmlformats-officedocument\.[\w.]+|vnd\.ms-excel|vnd\.ms-powerpoint|vnd\.oasis\.opendocument\.[\w.]+|acad|dxf)|text\/(plain|csv))/i;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 }, defParamCharset: 'utf8' });
@@ -424,7 +426,8 @@ export default function mountBrigade(app, db) {
     need(req.user, 'contracts', 'write');
     const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(req.params.id));
     if (!d) throw new HttpError(404, 'Няма такъв документ');
-    if (d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null) throw bad('Ръчна дата се въвежда само за договор в Секция А');
+    // the contract's signing date comes from the contract file only: on an annex or an appendix it rewrote contracts.signed_on
+    if (d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null || d.category !== 'contract') throw bad('Ръчна дата се въвежда само за файл „Договор“ в Секция А');
     if (d.project_id != null && !canSeeProject(db, req.user, d.project_id)) throw new HttpError(403, 'Нямате достъп до този обект');
     // т.8 (Добавка 10.12.2026): the file's evidence stays correctable until the contract is signed — the date (one per file,
     // corrected in place) and the bilateral mark on its own. A date confirmed without the tick left no control at all.

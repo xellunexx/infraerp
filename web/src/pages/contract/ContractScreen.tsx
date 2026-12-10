@@ -67,7 +67,7 @@ export function ContractScreen({ id }: { id: number }) {
   // 2.2: where Ден 0 comes from, or what it waits for
   const day0Note = working ? (t.base_date?.value
     ? <span className="small muted">{t.base_date.override ? '(ръчно)' : Number(d.advance_pct) > 0 ? '(от осчетоводен аванс)' : '(от подписване)'}</span>
-    : <span className="badge warn">{t.status === 'awaiting_signature' || !d.advance_set || Number(d.advance_pct) === 0 ? 'Очаква подпис' : 'Очаква аванс'}</span>) : null;
+    : <span className="badge warn">{t.status === 'awaiting_advance' ? 'Очаква аванс' : 'Очаква подпис'}</span>) : null;
   const unitLocked = !draft || busy;
   const vatPct = Number(state.settings.vat_pct ?? 20);
   const gross = d.total == null ? null : Math.round(d.total * (1 + vatPct / 100) * 100) / 100;

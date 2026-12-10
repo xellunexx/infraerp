@@ -1,6 +1,7 @@
 // Картон на обекта: the single project workspace. Every tab reads the shared project records; nothing is copied.
 import React, { useEffect, useRef, useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney, fmtNum } from '../api';
+import { docKindLabel } from '../docKinds';
 import { WeatherCard } from './Weather';
 import { MILESTONE, PaymentForm, milestoneChoices } from './PaymentForm';
 import { deliveryCols } from './Logistics';
@@ -476,7 +477,7 @@ function DocsTab({ docs, pid, write: docsWrite }: { docs: any; pid: number; writ
       ...(docsWrite ? [{ key: 'sel', title: '', width: 32, render: (r: any) => <input type="checkbox" checked={!!sel[r.id]} onChange={e => setSel(x => ({ ...x, [r.id]: e.target.checked }))} /> }] : []),
       { key: 'shared_with_brigade', title: 'Бригадир', width: 90, render: (r: any) => r.shared_with_brigade ? <span className="badge ok" title={r.shared_at ? `от ${fmtDateTime(r.shared_at)}` : ''}>изпратен</span> : <span className="muted small">—</span> },
       { key: 'title', title: 'Файл', render: (r: any) => { const v = latest(r); return <>{r.title}<div className="small muted">{v?.filename} · {v ? Math.round(v.size / 1024) + ' KB' : ''} · {fmtDateTime(v?.created_at)}{r.entity_type ? ` · към ${r.entity_type} #${r.entity_id}` : ''}</div></> } },
-      { key: 'category', title: 'Вид', render: (r: any) => ({ photo: 'Снимка', document: 'Документ', act: 'Акт', contract: 'Договор', appendix: 'Приложение', other: 'Друго' } as any)[r.category] || r.category },
+      { key: 'category', title: 'Вид', render: (r: any) => docKindLabel(r.category) },
       { key: 'versions', title: 'Версии', render: (r: any) => <VersionLinks doc={r} /> },
       { key: 'uploaded_by_name', title: 'Качил' },
       { key: 'x', title: '', width: 140, render: (r: any) => { const v = latest(r); return <span style={{ display: 'inline-flex', gap: 4 }}>{v ? <a className="btn sm" href={`/api/documents/${v.id}/file`} target="_blank" rel="noreferrer">Отвори</a> : null}{docsWrite && <NewVersionButton doc={r} onDone={() => docs.reload()} />}</span>; } },

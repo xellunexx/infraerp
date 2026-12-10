@@ -1,16 +1,15 @@
 import React, { useRef, useState } from 'react';
 import { api, fmtDate, fmtDateTime } from '../../api';
 import { Card, Empty, Link, Loader, VersionLinks, useAction, useCan, useLoad } from '../../ui';
+import { SECTION_A_KINDS, SECTION_A_OPTION, docKindLabel } from '../../docKinds';
 
 // 1.2 (дизайн „Договорът в екрана“): най-долу в екрана на договора — Секция А (двустранно подписани: договор, приложения,
 // ППП, писма за готовност, анекси) и Секция Б (работни файлове). Само Word и PDF. Файл в Секция А се прочита на сървъра:
 // намерената дата идва като ПРЕДЛОЖЕНИЕ с откъса, от който е взета; човек я потвърждава (или поправя) и едва тогава
 // тя става факт. Секция Б никога не се чете и не мени дати. Нищо тук не пресмята — показва и пише през съществуващите API.
 
-const A_KINDS: [string, string][] = [['contract', 'Договор'], ['appendix', 'Приложение / КС'], ['act', 'Приемо-предавателен протокол (ППП)'], ['document', 'Писмо за готовност'], ['annex', 'Анекс']];
 const FACT_LABEL: Record<string, string> = { signed_date: 'Дата на сключване', readiness_date: 'Писмо за готовност — дата', ppp_date: 'ППП — дата на доставка', annex_terms: 'Анекс — нови условия', bilateral_signed: 'Подписан от двете страни' };
 const ACCEPT = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const kindLabel = (k: string) => (Object.fromEntries(A_KINDS) as Record<string, string>)[k] || ({ photo: 'Снимка', other: 'Друго' } as Record<string, string>)[k] || 'Документ';
 
 function upload(pid: number, fd: FormData) {
   return fetch(`/api/projects/${pid}/documents`, { method: 'POST', credentials: 'same-origin', body: fd })
@@ -99,14 +98,17 @@ export function ContractDocuments({ d, onChange }: { d: any; onChange: () => voi
     fd.append('entity_type', 'contract'); fd.append('entity_id', String(d.id));
     fd.append('category', section === 'A' ? kindA : 'document');
     const res = await upload(pid, fd);
-    setReading(section === 'A' ? (res?.reading === 'proposed' ? 'Файлът е прочетен — потвърдете предложената дата по-долу.' : 'От файла не е прочетена дата — въведете я ръчно по-долу.') : null);
+    // the message promises only what the screen offers: manual entry exists for a contract file and the contracts right
+    setReading(section === 'A' ? (res?.reading === 'proposed' ? 'Файлът е прочетен — потвърдете предложението по-долу.'
+      : kindA === 'contract' && writeFacts ? 'От файла не е прочетена дата — въведете я ръчно по-долу.'
+      : kindA === 'annex' ? 'От файла не са прочетени условия на анекс.' : 'От файла не е прочетена дата.') : null);
     await docs.reload(); onChange();
   }, section === 'A' ? 'Файлът е качен в Секция А' : 'Файлът е качен в Секция Б');
 
   const list = (rows: any[], section: 'A' | 'B' | null) => rows.length
     ? <div className="doc-list">{rows.map((r: any) => { const v = r.versions?.[r.versions.length - 1]; return <div key={r.id} className="doc-item">
       <div className="row" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
-        <b>{r.title}</b><span className="badge">{kindLabel(r.category)}</span>
+        <b>{r.title}</b><span className="badge">{docKindLabel(r.category)}</span>
         <span className="small muted">{v?.filename} · v{r.current_version} · {fmtDateTime(v?.created_at)} · {r.uploaded_by_name || ''}</span>
         <span className="spacer" />
         <VersionLinks doc={r} />
@@ -118,7 +120,7 @@ export function ContractDocuments({ d, onChange }: { d: any; onChange: () => voi
 
   return <Loader state={docs}>
     <Card title="Секция А — двустранно подписани договор и приложения" actions={writeDocs && <>
-      <select value={kindA} disabled={busy} onChange={e => setKindA(e.target.value)}>{A_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+      <select value={kindA} disabled={busy} onChange={e => setKindA(e.target.value)}>{SECTION_A_KINDS.map(v => <option key={v} value={v}>{SECTION_A_OPTION[v] || docKindLabel(v)}</option>)}</select>
       <input ref={fileA} type="file" accept={ACCEPT} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) send(f, 'A'); e.target.value = ''; }} />
       <button className="primary" disabled={busy} onClick={() => fileA.current?.click()}>Качи в Секция А</button></>}>
       <div className="small muted" style={{ marginBottom: 8 }}>Само финални, двустранно подписани документи (Word или PDF). Датата в тях се прочита и чака потвърждение — едва потвърдената влиза в сроковете.</div>
