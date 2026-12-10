@@ -1,10 +1,10 @@
 // Phase 1 business operations and the event handlers that keep departments in sync.
 import { tx, nextCode } from './db.js';
-import { on, onNotify, emit, notify, audit, reindex, bad, HttpError, setting } from './core.js';
+import { on, onNotify, emit, notify, audit, record, reindex, bad, HttpError, setting } from './core.js';
 import { progressSummary, round2, consumption, scheduleStatus, workCalendar, ADVANCE_DUE_WD } from './calc.js';
 import { montageWindow, contractDates } from './terms.js';
 import { validUntil } from './pricing.js';
-import { splitSchedule, grossOf, stageForProforma, stageNet } from './payments.js';
+import { splitSchedule, grossOf, stageForProforma, stageNet, stageLabel } from './payments.js';
 import { parseMaterials } from './materials.js';
 import { reqDate } from './app.js'; // cycle app.js → domain.js → app.js is safe: reqDate is only called while a request runs
 
@@ -71,22 +71,72 @@ export function newContractVersion(db, projectId, reason, { amendment_id = null,
   return { version, total: snap.agreed_total ?? snap.total };
 }
 // annex work billed with its own proforma: part of the contract's value, never part of its payment plan
-const ANNEXED_SQL = "SELECT COALESCE(SUM(l.qty * l.unit_price), 0) v FROM project_lines l WHERE l.project_id = ? AND l.removed = 0 AND l.amendment_id IS NOT NULL AND EXISTS (SELECT 1 FROM proformas f WHERE f.amendment_id = l.amendment_id AND f.status != 'cancelled')";
+const BILLED_APART_SQL = "SELECT l.id, l.qty * l.unit_price v FROM project_lines l WHERE l.project_id = ? AND l.removed = 0 AND l.amendment_id IS NOT NULL AND EXISTS (SELECT 1 FROM proformas f WHERE f.amendment_id = l.amendment_id AND f.status != 'cancelled')";
 /** The value the payment plan adds up to — one source for the server and the screen (добавка т.9, review 10.12.2026): the
  *  agreed value of the active version (before the first version, the КС lines), without the annex work billed on its own
- *  proforma. */
+ *  proforma that this value holds. Work comes off only the value that holds it: extra work approved after the approval and
+ *  before signing writes no version, so the version never held it (second review 10.12.2026, C1: it came off anyway, and
+ *  the plan fell short by the extra work, or signing was refused for good). */
 export function planValue(db, projectId) {
   const c = db.prepare('SELECT id, active_version FROM contracts WHERE project_id = ?').get(projectId);
   const lines = progressSummary(db, projectId).contract_value;
-  const agreed = c?.active_version ? db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value ?? null : null;
-  const annexed = db.prepare(ANNEXED_SQL).get(projectId).v;
+  const ver = c?.active_version ? db.prepare('SELECT total_value, snapshot FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version) : null;
+  const agreed = ver?.total_value ?? null;
+  const apart = db.prepare(BILLED_APART_SQL).all(projectId);
+  const held = ver ? JSON.parse(ver.snapshot || '{}').lines : null;   // the lines the version's value was counted from
+  const annexed = round2(Array.isArray(held)
+    ? held.filter(l => apart.some(x => x.id === l.id)).reduce((s, l) => s + l.qty * l.unit_price, 0)
+    : apart.reduce((s, x) => s + x.v, 0));
   return { lines, agreed, annexed, plan_total: round2((agreed ?? lines) - annexed) };
 }
+/** The plan as signing counts it (signContract): the plan value, the advance (its stored amount, else its % of the value)
+ *  and the interims (typed by amount or by percent; none typed, the default interim). Taken before a change, it is what
+ *  planFollows measures the change against. */
+export function planShape(db, contractId, projectId) {
+  const c = contractId != null ? db.prepare('SELECT * FROM contracts WHERE id = ?').get(contractId) : db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
+  const total = planValue(db, projectId).plan_total, pct = c?.advance_set ? Number(c.advance_pct) : null;
+  const stages = c ? db.prepare('SELECT * FROM contract_payments WHERE contract_id = ?').all(c.id) : [];
+  const adv = stages.find(m => m.kind === 'advance' && m.seq === 1);
+  const ints = stages.filter(m => m.kind === 'interim' && (m.amount != null || m.pct != null));
+  return { total, pct,
+    adv: adv?.amount ?? (pct != null ? stageNet(total, pct) : 0),
+    ints: ints.length ? round2(ints.reduce((s, m) => s + (m.amount != null ? m.amount : stageNet(total, m.pct)), 0)) : pct != null && total ? splitSchedule(total, 0, pct)[1].net : 0 };
+}
+/** Before signing the stored plan follows the contract where the system moves it — the advance clause (its field, the
+ *  sending) and the plan value (a КС line changed before the approval): the advance stage is its % of the value and the
+ *  final takes up exactly what moved (value, advance, interims typed by percent). A difference a person typed stays as typed:
+ *  signing refuses a plan that does not add up (second review 10.12.2026, C2/C4/C17: the advance alone was rewritten at
+ *  sending, a final settled against the old advance no longer added up, a value moved after sending left an advance no
+ *  route could correct, and no move was recorded). Each move is recorded as a plan edit is. */
+export function planFollows(db, user, contractId, projectId, was) {
+  const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(contractId);
+  if (!c || c.status === 'signed' || !was) return;
+  const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
+  if (!stages.length) return;
+  const now = planShape(db, c.id, projectId), vat = Number(setting(db, 'vat_pct', '20'));
+  const advNow = now.pct != null ? stageNet(now.total, now.pct) : null, moves = new Map();
+  const adv = stages.find(m => m.kind === 'advance' && m.seq === 1), fin = stages.find(m => m.kind === 'final' && m.seq === 1);
+  if (adv) moves.set(adv, { pct: now.pct, amount: advNow });
+  if (fin?.amount != null && now.pct != null && now.total) {
+    const amount = round2(fin.amount + (now.total - was.total) - (advNow - was.adv) - (now.ints - was.ints));
+    if (amount >= 0) moves.set(fin, { pct: round2(amount / now.total * 100), amount });
+  }
+  const interims = stages.filter(m => m.kind === 'interim').length, cents = x => x == null ? null : Math.round(x * 100);
+  for (const [m, v] of moves) {
+    if (cents(v.amount) === cents(m.amount) && (m.kind === 'final' || (v.pct ?? null) === (m.pct ?? null))) continue;
+    db.prepare("UPDATE contract_payments SET pct = ?, amount = ?, gross = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(v.pct, v.amount, v.amount == null ? null : grossOf(v.amount, m.vat_pct ?? vat), m.id);
+    record(db, user, { type: 'contract_payment.changed', project_id: projectId, entity_type: 'contract', entity_id: c.id, action: 'payment_plan',
+      before: { pct: m.pct, amount: m.amount }, after: { stage: stageLabel(m, interims), pct: v.pct, amount: v.amount, source: 'стойността и авансът на договора' }, module: 'contracts' });
+  }
+}
 /** The contract's lines changed before signing (change request): the draft appendices are rewritten from the lines,
- *  so the contract never shows a second, stale copy; if it was already sent or approved, Contracts and the Manager are told. */
-export function linesChanged(db, user, projectId) {
+ *  so the contract never shows a second, stale copy; if it was already sent or approved, Contracts and the Manager are told.
+ *  `was` (planShape before the change): the stored plan follows the moved value. */
+export function linesChanged(db, user, projectId, was = null) {
   const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
   if (!c || c.status === 'signed') return null;
+  if (was) planFollows(db, user, c.id, projectId, was);
   writeAppendices(db, c.id, projectId, 0);
   if (c.status !== 'draft') emit(db, user, { type: 'contract.lines_changed', origin: 'contracts', project_id: projectId, entity_type: 'contract', entity_id: c.id,
     dedupe_key: `contract.lines_changed:${c.id}:${Date.now()}`, next: { status: c.status, total: round2(db.prepare('SELECT COALESCE(SUM(qty * unit_price), 0) t FROM project_lines WHERE project_id = ? AND removed = 0').get(projectId).t) },

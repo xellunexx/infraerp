@@ -3,7 +3,7 @@
 import { need, needAdmin, needProject, scopeRows, canSeeMoney, redactMoney, audit, emit, HttpError, bad } from './core.js';
 import { h, reqStr, reqDate, bool } from './app.js';
 import { tx, nextCode } from './db.js';
-import { advancePct, linesChanged } from './domain.js';
+import { advancePct, linesChanged, planShape } from './domain.js';
 import { editorOf } from './editors.js';
 
 // ---- колони с числови стойности (по име — общ механизъм, не по конкретен запис)
@@ -83,8 +83,9 @@ const ENT = {
     // a КС line is never erased (progress, schedule and materials point to it): it is marked removed and the draft appendix follows
     remove: (db, id, user) => {
       const l = db.prepare('SELECT project_id FROM project_lines WHERE id = ?').get(id);
+      const was = planShape(db, null, l.project_id);
       db.prepare('UPDATE project_lines SET removed = 1, row_version = row_version + 1 WHERE id = ?').run(id);
-      linesChanged(db, user, l.project_id);
+      linesChanged(db, user, l.project_id, was);
       return { removed: true };
     } },
   contract: { table: 'contracts', resource: 'contracts', label: 'Договор', labelOf: r => r.code,

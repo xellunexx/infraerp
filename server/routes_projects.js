@@ -2,7 +2,7 @@
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
 import { milestones, grossOf, localToday, stageStatus, stageNet, stageLabel } from './payments.js';
-import { signContract, advancePct, newContractVersion, planValue, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
+import { signContract, advancePct, newContractVersion, planValue, planShape, planFollows, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
@@ -189,21 +189,16 @@ export default function mountProjects(app, db) {
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
     const before = c.status === 'signed' ? contractView(pid) : null;   // after signing the day terms move the engine's window
+    const was = f.advance_pct !== undefined ? planShape(db, c.id, pid) : null;
     updateRow(db, 'contracts', c.id, f, body?.row_version);
     if (before) keepsWindow(before, contractView(pid));
-    if (f.advance_pct !== undefined) advanceRowFollows(c.id, pid, f.advance_set ? f.advance_pct : null);
+    if (was) planFollows(db, user, c.id, pid, was);
     record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
     return contractView(pid);
   };
-  /** 1.3: „Аванс %“ is one number — contracts.advance_pct (Ден 0, Приложение 3, signing) and the advance stage of the plan
-   *  carry it together. The schedule table writes the stage and the contract follows (PUT …/contract/payments); the contract
-   *  field (API) writes the contract and an existing advance stage follows here, its amount from the contract value. */
-  const advanceRowFollows = (contractId, pid, pct) => {
-    const row = db.prepare("SELECT * FROM contract_payments WHERE contract_id = ? AND kind = 'advance' AND seq = 1").get(contractId);
-    if (!row) return;
-    const total = planValue(db, pid).plan_total, amount = pct == null ? null : stageNet(total, pct);
-    db.prepare("UPDATE contract_payments SET pct = ?, amount = ?, gross = ?, updated_at = datetime('now') WHERE id = ?").run(pct, amount, amount == null ? null : grossOf(amount, row.vat_pct), row.id);
-  };
+  // 1.3: „Аванс %“ is one number — contracts.advance_pct (Ден 0, Приложение 3, signing) and the advance stage of the plan
+  // carry it together. The schedule table writes the stage and the contract follows (PUT …/contract/payments); the contract
+  // field (API) writes the contract and the stored plan follows it (domain.js planFollows).
   registerEditor(db, 'contract', CONTRACT_EDIT, editContract);
   app.patch('/api/projects/:pid/contract', h(req => tx(db, () => {
     need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
@@ -413,11 +408,12 @@ export default function mountProjects(app, db) {
       if (action === 'submit') {
         need(req.user, 'contracts', 'write');
         if (c.status !== 'draft') throw bad('Договорът не е в статус „проект“');
+        const was = planShape(db, c.id, pid);
         if (req.body?.advance_pct !== undefined) { c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id); }
         if (!c.advance_set) throw bad('Въведете „Аванс %“ в разплащателния график (0 = без аванс), после изпратете договора.');
-        // 1.3: one number. Sending freezes the advance clause, in % and in money: the advance stage is set to the contract's
-        // advance here, so no draft amount typed apart from the % is locked in to be refused at signing (review 10.12.2026)
-        advanceRowFollows(c.id, pid, c.advance_pct);
+        // 1.3: one number. Sending freezes the advance clause, in % and in money: the plan follows the contract here, so no
+        // draft amount typed apart from the % is locked in to be refused at signing (review 10.12.2026)
+        planFollows(db, req.user, c.id, pid, was);
         db.prepare("UPDATE contracts SET status = 'review', row_version = row_version + 1 WHERE id = ?").run(c.id);
         setStage(db, pid, 'contract_generation', 'done', req.user); setStage(db, pid, 'contract_approval', 'active');
         emit(db, req.user, { type: 'contract.submitted', origin: 'contracts', project_id: pid, entity_type: 'contract', entity_id: c.id, dedupe_key: `contract.submitted:${c.id}:${c.row_version}`,
@@ -742,9 +738,10 @@ export default function mountProjects(app, db) {
     if ((f.qty !== undefined || f.unit_price !== undefined) && db.prepare("SELECT 1 FROM contracts WHERE project_id = ? AND status = 'signed'").get(l.project_id))
       throw bad('Договорът е подписан — количества и цени се менят само с анекс');
     if (!Object.keys(f).length) return l;
+    const was = planShape(db, null, l.project_id);   // the plan before the value moves: it follows the line (domain.js planFollows)
     updateRow(db, 'project_lines', l.id, f);
     record(db, user, { type: 'project_line.updated', project_id: l.project_id, entity_type: 'project_line', entity_id: l.id, action: 'update', before: pick(l, Object.keys(f)), after: f, module: 'projects' });
-    linesChanged(db, user, l.project_id);
+    linesChanged(db, user, l.project_id, was);
     return db.prepare('SELECT * FROM project_lines WHERE id = ?').get(l.id);
   };
   registerEditor(db, 'project_line', LINE_EDIT, editProjectLine);
