@@ -22,12 +22,16 @@ export { confirmedFact };
 
 /** The contract dates every reader outside the contract screen shows (tasks, linear schedule, supplier orders, project card):
  *  for a working-day contract the engine's (empty until Ден 0), for a calendar-day one the dates typed on the contract.
- *  One function, so no reader keeps a second copy of the rule. `terms` may be passed when the caller already has them. */
+ *  One function, so no reader keeps a second copy of the rule. `terms` may be passed when the caller already has them.
+ *  install_end is the montage end and nothing else: empty while the montage days are unknown or there is no montage.
+ *  contract_end is the end of the contract as the engine decides it by the contract's kind (the delivery for supply only).
+ *  Calendar days keep the live rule: both are the typed montage deadline. */
 export function contractDates(db, c, terms = undefined) {
   const t = terms === undefined ? termsFor(db, c) : terms;
   if (t) return { engine: true, delivery_deadline: t.delivery_deadline?.value ?? null, install_start: t.install_start?.value ?? null,
-    install_end: t.install_end?.value ?? t.delivery_deadline?.value ?? null };
-  return { engine: false, delivery_deadline: c?.delivery_deadline ?? null, install_start: c?.install_start ?? null, install_end: c?.install_deadline ?? null };
+    install_end: t.install_end?.value ?? null, contract_end: t.contract_end ?? null };
+  return { engine: false, delivery_deadline: c?.delivery_deadline ?? null, install_start: c?.install_start ?? null, install_end: c?.install_deadline ?? null,
+    contract_end: c?.install_deadline ?? null };
 }
 /** The montage window a project plans with: the engine's for a working-day contract, the typed one otherwise. */
 export function montageWindow(db, c) {

@@ -55,7 +55,7 @@ export default function mountProjects(app, db) {
       c.deadline_start = c.terms.base_date.value;
       c.delivery_due = c.terms.delivery_deadline.value;
       c.delivery_due_real = !!c.terms.delivery_deadline.value && !c.terms.forecast;
-      c.final_deadline = c.terms.install_end.value ?? c.terms.delivery_deadline.value;
+      c.final_deadline = c.terms.contract_end;   // the engine's end by kind: never a delivery date standing in for an unknown montage end
       // §8.3: a date the annex froze names its source — „Актуализирано по Анекс №<code>/<date>"
       for (const k of Object.keys(c.terms)) {
         const o = c.terms[k]?.override;
@@ -326,16 +326,22 @@ export default function mountProjects(app, db) {
     if (!TERM_PINS.includes(req.params.field)) throw bad('Този срок не се задава ръчно');
     return { pid, c, field: req.params.field };
   };
+  // a hand-set date (or its removal) moves the dates computed after it: the window it leaves must still run start..end
+  const windowInOrder = v => {
+    const s = v.terms?.install_start?.value, e = v.terms?.install_end?.value;
+    if (s && e && e < s) throw bad(`Крайният срок е преди началото на монтажа (${e} < ${s})`);
+    return v;
+  };
   app.put('/api/projects/:pid/contract/terms/:field', h(req => tx(db, () => {
     const { pid, c, field } = pinnedContract(req), value = pinDate(req);
     setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value, formula_value: contractView(pid).terms[field].formula,
       reason: String(req.body?.reason ?? '').trim() || null });
-    return contractView(pid);
+    return windowInOrder(contractView(pid));
   })));
   app.delete('/api/projects/:pid/contract/terms/:field', h(req => tx(db, () => {
     const { pid, c, field } = pinnedContract(req, { clearing: true });
     clearOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field });
-    return contractView(pid);
+    return windowInOrder(contractView(pid));
   })));
   // a payment stage's due date (Accounting or Contracts, as for the payment plan); amounts are corrected in the plan itself
   const pinnedStage = (req, { clearing = false } = {}) => {

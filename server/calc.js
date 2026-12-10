@@ -262,7 +262,9 @@ export function contractTerms(c, ctx = {}) {
   if (!base) {
     out.status = advPct > 0 ? 'awaiting_advance' : 'awaiting_signature';
     for (const f of TERM_FIELDS) if (!out[f]) pin(f, null);
-    return { ...out, pause: none, delivery_anchor: null, internal_delivery_days: null, card4: { from: null, to: null, shift_wd: 0 } };
+    // the end of the contract by its kind (a hand-set date counts): the delivery for supply only, else the montage end
+    const contract_end = (supplyOnly ? out.delivery_deadline : out.install_end)?.value ?? null;
+    return { ...out, contract_end, pause: none, delivery_anchor: null, internal_delivery_days: null, card4: { from: null, to: null, shift_wd: 0 } };
   }
   const P = num(c.internal_prod_days), I = num(c.install_days), F = num(c.final_payment_days);
   const D0 = service ? null : num(c.internal_delivery_days) ?? (num(c.prod_delivery_days) != null && P != null ? num(c.prod_delivery_days) - P : null);
@@ -294,7 +296,7 @@ export function contractTerms(c, ctx = {}) {
   const unpausedEnd = service || !planned ? end : supplyOnly ? planned : I > 0 ? add(next(planned), I - 1) : null;
   let shift = 0;
   if (unpausedEnd && end && end > unpausedEnd) for (let d = unpausedEnd; d < end; d = next(d)) if (++shift > CARD4_CAP) { shift = null; break; }
-  return { ...out, pause, delivery_anchor: anchor, internal_delivery_days: D, card4: { from: base, to: end, shift_wd: shift } };
+  return { ...out, contract_end: end, pause, delivery_anchor: anchor, internal_delivery_days: D, card4: { from: base, to: end, shift_wd: shift } };
 }
 /** PAUSE (DESIGN §5.3), judged at d0 = first working day after production. A condition met before d0 does not hold.
  *  Financial: an interim stage not fully booked, whose proforma was not sent or whose 3 working days of grace are over.

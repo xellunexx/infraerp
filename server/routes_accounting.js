@@ -51,7 +51,7 @@ export default function mountAccounting(app, db) {
     const merged = { ...o, ...dates };
     const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
     const contract = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(o.project_id), cal = workCalendar(db);
-    const terms = orderTerms(merged, { cal, overrides, today: localToday(), contract_deadline: contract ? contractDates(db, contract).install_end : null });
+    const terms = orderTerms(merged, { cal, overrides, today: localToday(), contract_deadline: contract ? contractDates(db, contract).contract_end : null });
     const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
     const ph = orderPhase(merged, items, deliveries, terms, localToday());
     return { ...supplierOrderView(o, dates, undefined, cal), items, terms, phase: ph.phase, phase_label: ph.label, late: ph.late };
