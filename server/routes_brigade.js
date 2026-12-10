@@ -85,6 +85,9 @@ const CLAUSE_BREAK = /[,;:–—]|\s-\s/;
  *  its clause („18 работни дни е новият срок за монтаж“, „24 работни дни за производство и доставка и 25 …“); the nearest
  *  term before it in its span; else the sentence's (a later number of the same clause, „от 20 … на 25 работни дни“). A number's
  *  span ends where the next number's begins. */
+/** The version an annex file is applied from: the newest version that carries a reading of its terms (a signed scan saved as
+ *  the next version reads nothing and must not hide the reading before it — second review 10.12.2026, C6), else the current. */
+export const annexVersion = (db, doc) => db.prepare("SELECT MAX(version) v FROM document_facts WHERE document_id = ? AND fact = 'annex_terms'").get(doc.id)?.v ?? doc.current_version;
 export function annexTerms(text) {
   const low = [...text].map(ch => { const l = ch.toLowerCase(); return l.length === 1 ? l : ch; }).join(''), out = {};
   const ends = sentenceEnds(text, low);
@@ -114,8 +117,14 @@ export function annexTerms(text) {
 /** Section А .docx reading: at most one primary fact per file — its kind by content, the first date in it;
  *  an annex instead yields one annex_terms fact with the JSON of the terms it carries.
  *  Returns 'proposed' when rows were written, 'manual' when a person must type the date, undefined for Section Б. */
+// The kind chosen at upload decides what a Section А file is read for (second review 10.12.2026, C7 — the identity and the
+// signing evidence already go by it): a contract its signing date, a ППП its date, a readiness letter its date, an annex its
+// terms; an appendix carries none. A file of no Section А kind (older uploads, „Документ“) is read by its own words.
+const KIND_FACT = { contract: 'signed_date', act: 'ppp_date', readiness_letter: 'readiness_date', annex: 'annex_terms', appendix: null };
 function readProposal(db, user, doc, versionNo, text, method) {
   if (doc.section !== 'A') return undefined;
+  const stated = Object.hasOwn(KIND_FACT, doc.category) ? KIND_FACT[doc.category] : undefined;
+  if (stated === null) return undefined;   // nothing to read: no date to confirm, none to type
   if (!text) return 'manual';
   if (doc.entity_type !== 'contract' || doc.entity_id == null) return 'manual'; // a fact lands on the contract it belongs to
   const scanned = method === 'ocr' ? '[скан] ' : '';
@@ -124,14 +133,14 @@ function readProposal(db, user, doc, versionNo, text, method) {
       .run(doc.id, versionNo, 'contract', doc.entity_id, fact, value, scanned + snippet);
     audit(db, user, { project_id: doc.project_id, entity_type: 'document', entity_id: doc.id, action: 'fact_proposed', after: { fact, value }, module: 'contracts' });
   };
-  const isAnnex = doc.category === 'annex' || text.toLowerCase().slice(0, 400).includes('анекс');
+  const isAnnex = stated ? stated === 'annex_terms' : text.toLowerCase().slice(0, 400).includes('анекс');
   if (isAnnex) {
     const terms = annexTerms(text);
     if (!terms) return 'manual';
     ins('annex_terms', JSON.stringify(terms), text.replace(/\s+/g, ' ').slice(0, 200));
     return 'proposed';
   }
-  const kind = factKindOf(text), date = firstDate(text);
+  const kind = stated ?? factKindOf(text), date = firstDate(text);
   if (!kind || !date) return 'manual';
   ins(kind, date.iso, date.snippet);
   return 'proposed';
@@ -337,7 +346,7 @@ export default function mountBrigade(app, db) {
     needField(req, Number(req.params.pid), { resource: 'documents' });
     return db.prepare(`${docView} WHERE d.project_id = ? ORDER BY d.shared_with_brigade DESC, d.id DESC`).all(Number(req.params.pid))
       .map(d => { const versions = docVersions(d.id); return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name,
-        annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND version = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id, d.current_version).n }; });
+        annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND version = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id, annexVersion(db, d)).n }; });
   }));
   // §8.3: the annex review window reads what the file proposed — facts of one document, newest first
   app.get('/api/documents/:id/facts', h(req => {
@@ -403,7 +412,7 @@ export default function mountBrigade(app, db) {
         audit(db, req.user, { project_id: pid, entity_type: 'document', entity_id: did, action: 'upload', after: { title, category, filename: req.file.originalname, size: req.file.size }, module: 'documents' });
         emit(db, req.user, { type: 'document.uploaded', origin: 'brigade', project_id: pid, entity_type: 'document', entity_id: did,
           dedupe_key: `document.uploaded:${did}`, next: { title, category }, affected: ['technical', 'brigadier'] });
-        const reading = readProposal(db, req.user, { id: did, project_id: pid, entity_type: entityType, entity_id: entityId, section }, 1, read?.text, read?.method);
+        const reading = readProposal(db, req.user, db.prepare('SELECT * FROM documents WHERE id = ?').get(did), 1, read?.text, read?.method);
         return { ...db.prepare(`${docView} WHERE d.id = ?`).get(did), versions: docVersions(did), ...(reading ? { reading, reading_method: read?.method || null } : {}) };
       });
     } catch (e) { try { fs.unlinkSync(path.join(FILES_DIR, stored)); } catch {} throw e; }

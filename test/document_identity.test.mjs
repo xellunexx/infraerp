@@ -90,3 +90,51 @@ test('a file of another kind is a document of its own; a new annex version can b
     assert.equal(two.r.status, 200, JSON.stringify(two.r.data));
   } finally { await t.stop(); }
 });
+
+const factsOf = (t, doc) => t.db.prepare('SELECT fact, value, status, version FROM document_facts WHERE document_id = ? ORDER BY id').all(doc).map(r => [r.fact, r.value, r.status, r.version]);
+
+// Second review 10.12.2026 (C7): the first upload read a file by its words only — the kind chosen at upload was not passed
+// to the reader (a new version passed it), so an annex that did not say „анекс“ became a signing date proposal, and an
+// appendix that names its contract proposed a signing date nobody may confirm. The kind decides what a file is read for.
+test('the kind chosen at upload decides what a Section А file is read for', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const link = { section: 'A', entity_type: 'contract', entity_id: cid };
+    const ann = await upload(t, pid, await docx('ДОПЪЛНИТЕЛНО СПОРАЗУМЕНИЕ № 1 към Договор № 7 от 01.12.2026 г. Срокът за монтаж се променя на 25 работни дни.'), { title: 'Допълнително споразумение', category: 'annex', ...link }, 'dop-spor.docx');
+    assert.equal(ann.status, 200, JSON.stringify(ann.data));
+    assert.deepEqual(factsOf(t, ann.data.id), [['annex_terms', '{"install_days":25}', 'proposed', 1]], 'read as an annex, not as a contract');
+    const app = await upload(t, pid, await docx('ПРИЛОЖЕНИЕ № 1 към Договор № 1. КСС, изготвена на 20.11.2026 г.'), { title: 'Приложение 1', category: 'appendix', ...link }, 'prilozhenie.docx');
+    assert.equal(app.status, 200, JSON.stringify(app.data));
+    assert.deepEqual(factsOf(t, app.data.id), [], 'an appendix carries no date the contract takes');
+    assert.equal(app.data.reading, undefined, 'nothing to confirm, nothing to type');
+  } finally { await t.stop(); }
+});
+
+// Second review 10.12.2026 (C6): the open annex reading was looked up on the current version only, so a signed scan
+// uploaded as the next version (nothing read from it) hid the reading of the version before — no screen could apply it.
+// The annex is the newest version that carries a reading; it is applied once.
+test('an annex version that reads nothing keeps the reading before it open, applied once', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, { advance_pct: 50 })).status, 200, x);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' })).status, 200); t.sync();
+    const link = { section: 'A', entity_type: 'contract', entity_id: cid };
+    const v1 = await upload(t, pid, await docx('АНЕКС №1. Срокът за монтаж се променя на 25 работни дни.'), { title: 'Анекс №1', category: 'annex', ...link }, 'aneks.docx');
+    const v2 = await upload(t, pid, await docx('Подписан екземпляр.'), { title: 'Анекс №1', category: 'annex', ...link }, 'aneks.docx');
+    assert.equal(v2.data.id, v1.data.id, 'the next version of the annex file');
+    assert.equal(v2.data.current_version, 2);
+    const listed = (await a.get(`/api/projects/${pid}/documents`)).data.find(d => d.id === v1.data.id);
+    assert.equal(listed.annex_terms_pending, 1, 'the reading of version 1 is still open');
+    const r = await a.post(`/api/projects/${pid}/annexes/${v1.data.id}/apply`, { rows: { install_days: 25 } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(JSON.parse(r.data.changes)._version, 1, 'the version whose reading was applied');
+    assert.deepEqual(factsOf(t, v1.data.id).map(f => f[2]), ['confirmed'], 'the reading is decided');
+    const am = t.db.prepare("SELECT id FROM amendments WHERE kind = 'annex_terms' AND status = 'pending'").get().id;
+    assert.equal((await a.post(`/api/annex-terms/${am}/approve`, {})).status, 200); t.sync();
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${v1.data.id}/apply`, { rows: { install_days: 26 } })).status, 400, 'applied once');
+  } finally { await t.stop(); }
+});
