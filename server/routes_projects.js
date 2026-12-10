@@ -435,12 +435,11 @@ export default function mountProjects(app, db) {
     record(db, req.user, { type: 'contract_payment.removed', project_id: m.project_id, entity_type: 'contract', entity_id: m.contract_id, action: 'payment_plan', before: { kind: m.kind, seq: m.seq, amount: m.amount }, after: { removed: true }, module: 'contracts' });
     return { ok: true };
   })));
-  app.put('/api/projects/:pid/contract/payments', h(req => tx(db, () => {
-    if (!can(req.user, 'finance', 'write')) need(req.user, 'contracts', 'write'); // Accounting corrects the signed plan
-    needProject(db, req.user, req.params.pid);
-    const pid = Number(req.params.pid), c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
+  /** One stage of the payment plan, written with every rule of the plan (rights per field, the advance clause, the amount
+   *  rule). Runs inside the caller's transaction: the stage route writes one stage, the plan route the whole plan. */
+  const saveStage = (user, pid, b) => {
+    const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
     if (!c) throw new HttpError(404, 'Няма договор');
-    const b = req.body || {};
     // т.7: a stage is edited by id; without an id, advance/final are the single stage of their kind and an interim is a new stage №n
     let before = b.id != null ? db.prepare('SELECT * FROM contract_payments WHERE id = ? AND contract_id = ?').get(Number(b.id), c.id) : null;
     if (b.id != null && !before) throw bad('Няма такъв етап на плащане');
@@ -463,16 +462,16 @@ export default function mountProjects(app, db) {
     // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
     // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
     const advanceMoves = kind === 'advance' && c.status !== 'signed' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null);
-    if (advanceMoves) need(req.user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
+    if (advanceMoves) need(user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
     if (advanceMoves && c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
     if (advanceMoves) {
       const pct = num(b.pct) == null ? null : advancePct(num(b.pct));
       db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = ?, row_version = row_version + 1 WHERE id = ?').run(pct ?? 0, pct == null ? 0 : 1, c.id);
-      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: { advance_pct: c.advance_set ? c.advance_pct : null },
+      record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: { advance_pct: c.advance_set ? c.advance_pct : null },
         after: { advance_pct: pct, from: 'payment_plan' }, module: 'contracts' });
     }
     // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct it
-    if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(req.user, 'finance', 'write');
+    if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(user, 'finance', 'write');
     // 1.4: a percent sent without an amount carries its amount by the one rule; a typed amount stays as typed
     const pctMoved = b.pct !== undefined && b.amount === undefined && num(b.pct) !== (base?.pct ?? null);
     const vat = before?.vat_pct ?? Number(setting(db, 'vat_pct', '20')), amount = pctMoved ? (num(b.pct) == null ? null : stageNet(planTotal, num(b.pct))) : keep('amount', num(b.amount));
@@ -484,8 +483,35 @@ export default function mountProjects(app, db) {
       db.prepare('INSERT INTO contract_payments(contract_id, kind, seq, pct, amount, vat_pct, gross, note, label, due_on, due_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(c.id, kind, seq, ...vals);
     }
     const STAGE_FIELDS = ['kind', 'pct', 'amount', 'label', 'note', 'due_on', 'due_note'];   // every field a person edits in the plan
-    record(db, req.user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan', before: before ? pick(before, STAGE_FIELDS) : null,
+    record(db, user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan', before: before ? pick(before, STAGE_FIELDS) : null,
       after: { kind, seq: before?.seq ?? null, pct: vals[0], amount, note: vals[4], label: vals[5], due_on: vals[6], due_note: vals[7] }, module: 'contracts' });
+  };
+  const planAccess = req => {
+    if (!can(req.user, 'finance', 'write')) need(req.user, 'contracts', 'write'); // Accounting corrects the signed plan
+    needProject(db, req.user, req.params.pid);
+    return Number(req.params.pid);
+  };
+  app.put('/api/projects/:pid/contract/payments', h(req => tx(db, () => {
+    const pid = planAccess(req);
+    saveStage(req.user, pid, req.body || {});
+    return contractView(pid);
+  })));
+  // т.5 (Добавка 10.12.2026): „Запиши графика“ is one save — every stage is written, or none is. Row by row, a refused row
+  // left the rows before it written and the retry wrote the unwritten interim a second time.
+  app.put('/api/projects/:pid/contract/payments/plan', h(req => tx(db, () => {
+    const pid = planAccess(req), list = req.body?.stages;
+    if (!Array.isArray(list) || !list.length) throw bad('Няма етапи за записване');
+    const cid = db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid)?.id;
+    const seen = new Set();
+    for (const b of list) {
+      // the same stage twice in one save is a screen error, not two edits: advance/final without an id are their one stage
+      const one = b?.id != null ? `id:${Number(b.id)}` : b?.kind !== 'interim'
+        ? (db.prepare('SELECT id FROM contract_payments WHERE contract_id = ? AND kind = ? AND seq = 1').get(cid, b?.kind)?.id ?? null) : null;
+      const key = typeof one === 'string' ? one : one != null ? `id:${one}` : b?.kind !== 'interim' ? `new:${b?.kind}` : null;
+      if (key && seen.has(key)) throw bad('Един етап е изпратен два пъти в един запис');
+      if (key) seen.add(key);
+    }
+    for (const b of list) saveStage(req.user, pid, b || {});
     return contractView(pid);
   })));
 

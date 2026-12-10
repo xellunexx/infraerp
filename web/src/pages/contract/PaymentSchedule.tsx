@@ -72,8 +72,9 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
       const settled = settleFinal(list.map(x => ({ ...x.e, kind: x.m.kind })), d.total);
       list = list.map((x, i) => ({ m: x.m, e: { ...x.e, amount: settled[i].amount } }));
     }
-    run(async () => {
-      for (const { m, e } of list) {
+    // т.5: the plan is saved in one request — every stage or none, so a refused row never leaves half a plan behind
+    const stages: any[] = [];
+    for (const { m, e } of list) {
         const i = init(m);
         if (!edit[keyOf(m)] && !moneyChanged({ m, e })) continue;
         const body: any = m.id != null ? { id: m.id } : { kind: m.kind };
@@ -84,15 +85,17 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
         // 1.6: a contract in calendar days keeps its typed due date and condition; a working-day one gets them from the terms
         if (calendar && e.due_on !== i.due_on) body.due_on = e.due_on || null;
         if (calendar && e.due_note !== i.due_note) body.due_note = e.due_note.trim() || null;
-        await api.put(`/projects/${pid}/contract/payments`, body);
-      }
+        stages.push(body);
+    }
+    if (!stages.length) { setEdit({}); return; }
+    run(async () => {
+      await api.put(`/projects/${pid}/contract/payments/plan`, { stages });
       setEdit({}); setErr(null); await reload();
     }, 'Разплащателният график е записан');
   };
   // „+ междинно“: a new stage №n; while the only interim row is the unwritten one, it is written first, so the click visibly adds a row
   const addInterim = () => run(async () => {
-    if (!interims) await api.put(`/projects/${pid}/contract/payments`, { kind: 'interim' });
-    await api.put(`/projects/${pid}/contract/payments`, { kind: 'interim' });
+    await api.put(`/projects/${pid}/contract/payments/plan`, { stages: interims ? [{ kind: 'interim' }] : [{ kind: 'interim' }, { kind: 'interim' }] });
     await reload();
   }, 'Добавен е междинен етап');
   const remove = (m: any) => { if (window.confirm(`Етапът „${m.label}“ ще бъде махнат от графика. Да продължа?`))
