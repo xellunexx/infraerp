@@ -54,30 +54,27 @@ export function writeRoutes(serverDir) {
 /** Every event type emitted with a literal `type:` (emit) or recorded (record). */
 /** Every emit()/record() call with a literal type: where it is, and whether it names the departments to tell
  *  (`affected:` with anything but a literal empty list; a variable counts as naming someone). */
+// The calls that record an event: emit/record, and the helpers that pass their `type` on to record() (setOverride,
+// clearOverride). A type may be chosen by a ternary (`type: ok ? 'a.x' : 'a.y'`): every literal with a dot in the `type:`
+// expression is an event type (review 10.12.2026: types passed through a helper or a ternary were invisible to the guards).
+const EVENT_CALL = /(?<![\w$.])(emit|record|setOverride|clearOverride)\s*\(/g;
+function typesIn(call) {
+  const m = call.match(/(?<![\w$])type:\s*([^,}\n]+)/);
+  return m ? [...m[1].matchAll(/['`]([\w:-]+\.[\w.:-]+)['`]/g)].map(x => x[1]) : [];
+}
 export function emitSites(serverDir) {
   const out = [];
   for (const f of fs.readdirSync(serverDir).filter(f => f.endsWith('.js'))) {
     const s = fs.readFileSync(path.join(serverDir, f), 'utf8');
-    for (const m of s.matchAll(/(?<![\w$.])(emit|record)\s*\(/g)) {
+    for (const m of s.matchAll(EVENT_CALL)) {
       if (/function\s+$/.test(s.slice(Math.max(0, m.index - 9), m.index))) continue;
       const call = s.slice(m.index, match(s, m.index + m[0].length - 1, '(', ')') + 1);
-      const type = call.match(/(?<![\w$])type:\s*['`]([\w.:-]+)['`]/)?.[1];
-      if (type) out.push({ type, file: f, affected: /(?<![\w$])affected:\s*(?!\[\s*\])\S/.test(call) });
+      for (const type of typesIn(call)) out.push({ type, file: f, affected: /(?<![\w$])affected:\s*(?!\[\s*\])\S/.test(call) });
     }
   }
   return out;
 }
 
 export function emittedTypes(serverDir) {
-  const out = new Set();
-  for (const f of fs.readdirSync(serverDir).filter(f => f.endsWith('.js'))) {
-    const s = fs.readFileSync(path.join(serverDir, f), 'utf8');
-    for (const m of s.matchAll(/(?<![\w$.])(emit|record)\s*\(/g)) {
-      if (/function\s+$/.test(s.slice(Math.max(0, m.index - 9), m.index))) continue;
-      const call = s.slice(m.index, match(s, m.index + m[0].length - 1, '(', ')') + 1);
-      const t = call.match(/(?<![\w$])type:\s*['`]([\w.:-]+)['`]/)?.[1];
-      if (t) out.add(t);
-    }
-  }
-  return out;
+  return new Set(emitSites(serverDir).map(e => e.type));
 }

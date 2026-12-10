@@ -9,6 +9,7 @@ import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, no
 import { progressSummary } from './calc.js';
 import { h, pick, num, reqStr, reqDate, refId } from './app.js';
 import { registerEditor } from './editors.js';
+import { confirmedFact } from './terms.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const ISSUE_KINDS = ['problem', 'delay', 'material_shortage', 'damage', 'additional_work', 'other'];
@@ -425,7 +426,12 @@ export default function mountBrigade(app, db) {
     const value = status === 'confirmed' && req.body?.value != null ? String(req.body.value).trim() : f.value;
     if (status === 'confirmed' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
     if (status === 'confirmed' && f.fact === 'signed_date') signingEvidence(db.prepare('SELECT * FROM documents WHERE id = ?').get(f.document_id));
+    // the engine reads the latest confirmed letter date: what it was before this confirm, for the notice
+    const readinessBefore = status === 'confirmed' && f.fact === 'readiness_date' && f.entity_type === 'contract' ? confirmedFact(db, f.entity_id, 'readiness_date') : undefined;
     db.prepare('UPDATE document_facts SET value = ?, status = ?, decided_by = ?, decided_at = datetime(\'now\') WHERE id = ?').run(value, status, req.user.id, f.id);
+    // review 10.12.2026: the letter date lifts the PAUSE and moves the contract's dates — announced as the typed date is
+    if (readinessBefore !== undefined) record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'fact',
+      before: { readiness_date: readinessBefore }, after: { readiness_date: value, source: 'документ в Секция А' }, module: 'contracts' });
     if (status === 'confirmed' && f.fact === 'signed_date' && req.body?.bilateral === true) {
       db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`)
         .run(f.document_id, f.version, f.entity_type, f.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id);
@@ -468,7 +474,9 @@ export default function mountBrigade(app, db) {
     const prev = confirmed('signed_date');
     let fid;
     if (prev) {
-      db.prepare("UPDATE document_facts SET value = ?, snippet = 'поправено ръчно', decided_by = ?, decided_at = datetime('now') WHERE id = ?").run(value, req.user.id, prev.id);
+      // the excerpt the date was read from stays with the row (review 10.12.2026); the correction is marked once
+      const snippet = !prev.snippet ? 'поправено ръчно' : prev.snippet.includes('поправено ръчно') ? prev.snippet : `${prev.snippet} · поправено ръчно`;
+      db.prepare("UPDATE document_facts SET value = ?, snippet = ?, decided_by = ?, decided_at = datetime('now') WHERE id = ?").run(value, snippet, req.user.id, prev.id);
       fid = prev.id;
       record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed', before: { signed_date: prev.value }, after: { signed_date: value }, module: 'contracts' });
     } else fid = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'signed_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);

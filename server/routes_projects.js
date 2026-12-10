@@ -1,7 +1,7 @@
 // Договори + Картон на обекта (core view) + engine visibility, notifications, search.
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
-import { milestones, grossOf, localToday, stageStatus, stageNet } from './payments.js';
+import { milestones, grossOf, localToday, stageStatus, stageNet, stageLabel } from './payments.js';
 import { signContract, advancePct, newContractVersion, planValue, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
@@ -327,10 +327,11 @@ export default function mountProjects(app, db) {
     if (ch.total_net) {
       newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id, agreed_total: ch.total_net.new });
       // the plan re-splits onto the new plan value (the annexed value without the annex work billed on its own proforma)
+      const interims = db.prepare("SELECT COUNT(*) n FROM contract_payments WHERE contract_id = ? AND kind = 'interim'").get(c.id).n;
       for (const { m, net, gross } of resplit(c, planValue(db, pid).plan_total)) {
         db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, gross, m.id);
         if (net !== m.amount) record(db, req.user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan',
-          before: { kind: m.kind, amount: m.amount }, after: { kind: m.kind, seq: m.seq, amount: net, annex: am.code }, module: 'contracts' });
+          before: { amount: m.amount }, after: { stage: stageLabel(m, interims), amount: net, annex: am.code }, module: 'contracts' });
       }
     }
     const pins = [];

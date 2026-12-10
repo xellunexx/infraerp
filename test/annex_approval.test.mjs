@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { start, seedOffer } from './helpers.mjs';
+import { changes } from '../server/human.js';
 
 const docx = async text => {
   const zip = new JSZip();
@@ -151,6 +152,7 @@ test('the approval announces the old and new value, each re-split stage and each
     const before = (await a.get(`/api/projects/${pid}/contract`)).data;
     const oldTotal = before.versions.find(v => v.version === before.active_version).total_value, next = Math.round(oldTotal * 1.1 * 100) / 100;
     const oldEnd = before.terms.install_end.value, oldStages = Object.fromEntries(before.payments.map(m => [m.id, m.net]));
+    const evA = t.db.prepare('SELECT MAX(id) m FROM events').get().m;   // the annex flow starts here (the request included)
     const up = await upload(t, pid, await docx(`АНЕКС №1. Срокът за монтаж се променя на 25 работни дни. Общата стойност на договора става ${String(next).replace('.', ',')} евро без ДДС.`),
       { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid });
     assert.equal((await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { install_days: 25, total_net: next } })).status, 200);
@@ -171,7 +173,14 @@ test('the approval announces the old and new value, each re-split stage and each
     assert.equal(pin.prev.install_end, oldEnd, 'with the date it had before the annex');
     assert.notEqual(pin.next.install_end, oldEnd);
     const bodies = t.db.prepare('SELECT body FROM notifications WHERE event_id IN (SELECT id FROM events WHERE id > ?)').all(ev0).map(n => n.body || '');
-    assert.ok(!bodies.some(b => /by_amendment|undefined/.test(b)), 'no raw keys in the notices');
+    // review 10.12.2026 (#30): every field a notice or the timeline shows has its Bulgarian name — no raw key of any kind
+    // (install_end, seq, approver, …), across every event of the flow, the request included
+    const RAW = /(?:^|[\s·;(])[a-z][a-z_]*: /;
+    const all = t.db.prepare('SELECT type, prev_value, new_value FROM events WHERE id > ?').all(evA);
+    const raw = all.flatMap(e => changes(t.db, e.prev_value, e.new_value).filter(x => RAW.test(x)).map(x => `${e.type}: ${x}`));
+    assert.deepEqual(raw, [], 'raw keys in the timeline');
+    assert.deepEqual(t.db.prepare('SELECT body FROM notifications WHERE event_id > ?').all(evA).map(n => n.body || '').filter(b => RAW.test(b)), [], 'raw keys in the notices');
+    assert.ok(stages.every(e => e.next.stage), 'each re-split stage notice names its stage');
     assert.ok(bodies.some(b => b.includes(am.code)), 'the notices name the annex');
   } finally { await t.stop(); }
 });

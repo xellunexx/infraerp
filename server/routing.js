@@ -111,6 +111,8 @@ export const ROUTING = {
   'asset_allocation.updated': () => to([...SITE, 'logistics']),
   'supplier_order.created': () => to(['accounting', 'logistics', 'warehouse']),
   'supplier_order.updated': () => to(['accounting', 'logistics', 'warehouse']),
+  // the producer's ready date moved: the same people as its confirmed readiness (supplier_order.ready_confirmed)
+  'supplier_order.ready_delayed': () => to(['logistics', 'technical', 'accounting']),
 
   // ---- offers
   'offer.send': () => to(['management']), 'offer.revise': () => to(['management']), 'offer.reject': () => to(['management', 'contracts']),

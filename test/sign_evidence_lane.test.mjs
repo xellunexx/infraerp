@@ -61,6 +61,10 @@ test('a confirmed date is corrected in place before signing: one date per file, 
     const fix = await a.post(`/api/documents/${doc}/facts`, { fact: 'signed_date', value: '2026-12-02' });
     assert.equal(fix.status, 200, JSON.stringify(fix.data));
     assert.deepEqual(facts(t, doc), [['signed_date', '2026-12-02'], ['bilateral_signed', '1']], 'the same row, corrected');
+    // review 10.12.2026 (#7): the excerpt the date was read from stays with the row
+    const row = t.db.prepare("SELECT snippet FROM document_facts WHERE document_id = ? AND fact = 'signed_date'").get(doc);
+    assert.match(row.snippet, /01\.12\.2026/, 'the excerpt is kept');
+    assert.match(row.snippet, /поправено ръчно/);
     assert.equal(t.db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(cid).signed_on, '2026-12-02');
     const ev = t.db.prepare("SELECT new_value FROM events WHERE type = 'contract.updated' ORDER BY id DESC LIMIT 1").get();
     assert.doesNotMatch(ev.new_value, /by_fact/, 'no raw keys in the notice');

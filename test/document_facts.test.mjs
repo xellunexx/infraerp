@@ -76,6 +76,9 @@ test('a .docx readiness letter in Section А proposes its date; the confirm feed
     assert.equal(t.db.prepare('SELECT status FROM document_facts WHERE id = ?').get(fact.id).status, 'confirmed');
     const after = (await a.get(`/api/projects/${pid}/contract`)).data;
     assert.deepEqual([after.terms.pause.from, after.terms.pause.lift], ['2026-12-30', '2026-12-30'], 'the confirmed letter closes the pause exactly as the typed date does');
+    // review 10.12.2026 (#25): the letter moves the contract's dates, so it is announced as the typed date is
+    const ev = t.db.prepare("SELECT new_value FROM events WHERE type = 'contract.updated' AND entity_id = ? ORDER BY id DESC LIMIT 1").get(cid);
+    assert.ok(ev && /2026-12-30/.test(ev.new_value) && /readiness_date/.test(ev.new_value), 'contract.updated carries the confirmed letter date');
   } finally { await t.stop(); }
 });
 

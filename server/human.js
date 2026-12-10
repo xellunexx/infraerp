@@ -38,7 +38,8 @@ export const EVENT_LABEL = {
   'delivery.updated': 'Променена доставка', 'asset.created': 'Нова техника', 'asset.updated': 'Променена техника',
   'asset_allocation.updated': 'Променено разпределение на техника', 'supplier_order.updated': 'Променена поръчка към доставчик',
   'supplier.created': 'Нов доставчик', 'project_line.supplier_changed': 'Сменен доставчик по ред от КС',
-  'supplier_order.ready_confirmed': 'Потвърдена готовност на поръчка към доставчик', 'supplier_order.transformed': 'Поръчката към доставчик е превозена в доставка',
+  'supplier_order.ready_confirmed': 'Потвърдена готовност на поръчка към доставчик', 'supplier_order.ready_delayed': 'Забавена готовност на поръчка към доставчик',
+  'payment.reported': 'Докладвано плащане от клиента', 'supplier_order.transformed': 'Поръчката към доставчик е превозена в доставка',
 };
 const ACTION = {
   create: 'създаде', add: 'добави', update: 'промени', write: 'промени', upsert: 'записа', replace: 'замени', save_lines: 'записа редовете на',
@@ -72,6 +73,12 @@ const FIELD = {
   due_on: 'Падеж', due_note: 'Условие за падеж', label: 'Име', assigned_dept: 'Отдел', severity: 'Спешност', vehicle_asset_id: 'Превозно средство',
   date_from: 'От', date_to: 'До', cost_per_night: 'Цена на нощувка', prod_days: 'Дни за производство', transport_days: 'Дни за транспорт',
   unloading: 'Разтоварване', address: 'Адрес', courier_pallets: 'Офисът приема палети',
+  // the contract's terms (every date a person or an annex sets by hand) and the keys the annex and plan records carry
+  advance_due: 'Падеж на аванса', base_date: 'Ден 0', prod_start: 'Начало на производството', prod_end: 'Край на производството',
+  planned_delivery_end: 'Планиран край на доставката', interim_due: 'Падеж на междинното плащане', delivery_start: 'Начало на доставката',
+  delivery_deadline: 'Срок за доставка', install_end: 'Край на монтажа', final_due: 'Падеж на окончателното плащане',
+  internal_prod_days: 'Вътрешен срок за производство (дни)', internal_delivery_days: 'Вътрешен срок за доставка (дни)', final_payment_days: 'Дни до окончателното плащане',
+  readiness_date: 'Писмо за готовност', ppp_date: 'Дата на ППП', ready_date: 'Готовност', total_net: 'Стойност без ДДС', approver: 'Одобрява', stage: 'Етап',
 };
 const STATUS = { draft: 'чернова', sent: 'изпратена', confirmed: 'потвърдена', submitted: 'подадена', approved: 'одобрена', rejected: 'отхвърлена', signed: 'подписан',
   pending: 'чака', paid: 'платено', reported: 'докладвано', committed: 'дължимо', planned: 'планирано', in_transit: 'на път', delivered: 'доставено',
