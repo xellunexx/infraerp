@@ -22,7 +22,14 @@ export function ContractVersions({ d }: { d: any }) {
         { key: 'qty', title: 'Количество', num: true, render: (r: any) => fmtNum(r.qty, 3) },
         { key: 'unit_price', title: 'Ед. цена', num: true, render: (r: any) => fmtMoney(r.unit_price) },
         { key: 't', title: 'Стойност', num: true, render: (r: any) => fmtMoney(r.qty * r.unit_price) }]}
-        foot={<tr><td colSpan={4}>Общо без ДДС</td><td className="num">{fmtMoney(ver.snapshot?.total)}</td></tr>} />
+        foot={<>
+          {/* т.9: the version's agreed value; when an annex agreed a value apart from the КС lines, both are shown */}
+          {ver.total_value != null && Math.abs(ver.total_value - (ver.snapshot?.total ?? 0)) > 0.005 && <>
+            <tr><td colSpan={4} className="muted">по КС</td><td className="num muted">{fmtMoney(ver.snapshot?.total)}</td></tr>
+            <tr><td colSpan={4} className="muted">по анекс</td><td className="num muted">{(ver.total_value - ver.snapshot.total > 0 ? '+' : '') + fmtMoney(ver.total_value - ver.snapshot.total)}</td></tr>
+          </>}
+          <tr><td colSpan={4}>Договорена стойност без ДДС</td><td className="num">{fmtMoney(ver.total_value ?? ver.snapshot?.total)}</td></tr>
+        </>} />
     </Modal>}
   </>;
 }

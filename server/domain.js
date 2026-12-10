@@ -52,16 +52,19 @@ function snapshotContract(db, projectId) {
   const lines = db.prepare('SELECT id, sort, code, description, unit, qty, unit_price, unit_cost FROM project_lines WHERE project_id = ? AND removed = 0 ORDER BY sort, id').all(projectId);
   return { terms: c, lines, total: round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0)) };
 }
-export function newContractVersion(db, projectId, reason, { amendment_id = null, approved_by = null } = {}) {
+/** The one writer of a contract version and its value. `agreed_total`: the value agreed by an annex, when it differs from
+ *  the КС lines; the record keeps both (snapshot.total = the lines, snapshot.agreed_total = the agreed value). */
+export function newContractVersion(db, projectId, reason, { amendment_id = null, approved_by = null, agreed_total = null } = {}) {
   const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
   const snap = snapshotContract(db, projectId);
+  if (agreed_total != null) snap.agreed_total = agreed_total;
   const version = (db.prepare('SELECT MAX(version) AS v FROM contract_versions WHERE contract_id = ?').get(c.id).v || 0) + 1;
   db.prepare('INSERT INTO contract_versions(contract_id, version, reason, snapshot, total_value, amendment_id, approved_by) VALUES (?,?,?,?,?,?,?)')
-    .run(c.id, version, reason, JSON.stringify(snap), snap.total, amendment_id, approved_by);
+    .run(c.id, version, reason, JSON.stringify(snap), snap.agreed_total ?? snap.total, amendment_id, approved_by);
   db.prepare('UPDATE contracts SET active_version = ?, row_version = row_version + 1 WHERE id = ?').run(version, c.id);
   db.prepare('UPDATE projects SET baseline_version = ?, row_version = row_version + 1 WHERE id = ?').run(version, projectId);
   writeAppendices(db, c.id, projectId, version);
-  return { version, total: snap.total };
+  return { version, total: snap.agreed_total ?? snap.total };
 }
 /** The contract's lines changed before signing (change request): the draft appendices are rewritten from the lines,
  *  so the contract never shows a second, stale copy; if it was already sent or approved, Contracts and the Manager are told. */

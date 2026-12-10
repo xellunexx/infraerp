@@ -175,3 +175,28 @@ test('the approval announces the old and new value, each re-split stage and each
     assert.ok(bodies.some(b => b.includes(am.code)), 'the notices name the annex');
   } finally { await t.stop(); }
 });
+
+// част 1 т.9 (the part that needs no decision): a version is written with its agreed value by the one writer, and its record
+// says both numbers — the КС lines and the agreed value. The annex version stored the line sum in its snapshot and was then
+// patched, so the history window showed 6 200 for a 6 820 version.
+test('a value annex writes its version with the agreed value and the line sum side by side', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' })).status, 200); t.sync();
+    const lines = (await a.get(`/api/projects/${pid}/contract`)).data.total;
+    const up = await upload(t, pid, await docx('АНЕКС №1. Общата стойност на договора става 6 820,00 евро без ДДС.'), { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid });
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { total_net: 6820 } })).status, 200);
+    const am = t.db.prepare("SELECT id FROM amendments WHERE kind = 'annex_terms'").get().id;
+    assert.equal((await a.post(`/api/annex-terms/${am}/approve`, {})).status, 200);
+    const d = (await a.get(`/api/projects/${pid}/contract`)).data;
+    const v = await a.get(`/api/contract-versions/${d.versions.find(x => x.version === d.active_version).id}`);
+    assert.equal(v.data.total_value, 6820);
+    assert.equal(v.data.snapshot.agreed_total, 6820, 'the record carries the agreed value');
+    assert.equal(v.data.snapshot.total, lines, 'and the КС line sum beside it');
+  } finally { await t.stop(); }
+});

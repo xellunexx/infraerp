@@ -285,8 +285,7 @@ export default function mountProjects(app, db) {
         before: Object.fromEntries(agreed.map(k => [k, was(k)])), after: { ...Object.fromEntries(agreed.map(k => [k, now(k)])), annex: am.code }, module: 'contracts' });
     }
     if (ch.total_net) {
-      const v = newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id });
-      db.prepare('UPDATE contract_versions SET total_value = ? WHERE contract_id = ? AND version = ?').run(ch.total_net.new, c.id, v.version);
+      newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id, agreed_total: ch.total_net.new });
       // the plan re-splits onto the new total: a stage with booked money keeps its history, the open stages share
       // the remainder in proportion to their percents (the last one absorbs the rounding)
       const vat = Number(setting(db, 'vat_pct', '20'));
