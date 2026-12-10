@@ -2,7 +2,7 @@
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
 import { milestones, grossOf, localToday, stageStatus, stageNet } from './payments.js';
-import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
+import { signContract, advancePct, newContractVersion, planValue, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
@@ -79,11 +79,10 @@ export default function mountProjects(app, db) {
     const progress = progressSummary(db, projectId);
     c.total = progress.contract_value;
     c.progress_pct = progress.progress_pct;
-    // annex work is billed with its own proforma, so the payment plan is measured against the contract without it
-    const annexed = db.prepare("SELECT COALESCE(SUM(l.qty * l.unit_price), 0) v FROM project_lines l WHERE l.project_id = ? AND l.removed = 0 AND l.amendment_id IS NOT NULL AND EXISTS (SELECT 1 FROM proformas f WHERE f.amendment_id = l.amendment_id AND f.status != 'cancelled')").get(projectId).v;
-    const agreedAll = c.versions.find(v => v.version === c.active_version)?.total_value;
-    const agreed = agreedAll == null ? null : agreedAll - annexed;
-    c.schedule_gap = c.status === 'signed' && agreed != null && c.payments.length && c.payments.every(p => p.net != null) ? Math.round((c.payments.reduce((s, p) => s + p.net, 0) - agreed) * 100) / 100 : null;
+    // the value the payment plan adds up to (one source: the screen settles and splits against it, the server writes by it)
+    const value = planValue(db, projectId);
+    c.plan_total = value.plan_total;
+    c.schedule_gap = c.status === 'signed' && value.agreed != null && c.payments.length && c.payments.every(p => p.net != null) ? Math.round((c.payments.reduce((s, p) => s + p.net, 0) - value.plan_total) * 100) / 100 : null;
     return c;
   };
   app.get('/api/contracts', h(req => { need(req.user, 'contracts'); return scopeRows(db, req.user, db.prepare(`SELECT c.*, p.code AS project_code, p.name AS project_name, cu.name AS customer_name,
@@ -192,7 +191,7 @@ export default function mountProjects(app, db) {
   const advanceRowFollows = (contractId, pid, pct) => {
     const row = db.prepare("SELECT * FROM contract_payments WHERE contract_id = ? AND kind = 'advance' AND seq = 1").get(contractId);
     if (!row) return;
-    const total = progressSummary(db, pid).contract_value, amount = pct == null ? null : stageNet(total, pct);
+    const total = planValue(db, pid).plan_total, amount = pct == null ? null : stageNet(total, pct);
     db.prepare("UPDATE contract_payments SET pct = ?, amount = ?, gross = ?, updated_at = datetime('now') WHERE id = ?").run(pct, amount, amount == null ? null : grossOf(amount, row.vat_pct), row.id);
   };
   registerEditor(db, 'contract', CONTRACT_EDIT, editContract);
@@ -296,7 +295,8 @@ export default function mountProjects(app, db) {
       const booked = stages.filter(m => received.get(m.id) > 0);
       const kept = Math.round(booked.reduce((s, m) => s + (m.amount || 0), 0) * 100) / 100;
       const open = stages.filter(m => !booked.includes(m) && m.pct != null);
-      const remainder = Math.round((ch.total_net.new - kept - stages.filter(m => !booked.includes(m) && m.pct == null).reduce((s, m) => s + (m.amount || 0), 0)) * 100) / 100;
+      // the new plan value: the annexed contract value without the annex work billed on its own proforma
+      const remainder = Math.round((planValue(db, pid).plan_total - kept - stages.filter(m => !booked.includes(m) && m.pct == null).reduce((s, m) => s + (m.amount || 0), 0)) * 100) / 100;
       const pctSum = open.reduce((s, m) => s + (m.pct || 0), 0);
       let acc = 0;
       open.forEach((m, i) => {
@@ -451,9 +451,7 @@ export default function mountProjects(app, db) {
     const num = v => v == null || v === '' ? null : Number(v);
     for (const k of ['pct', 'amount']) if (num(b[k]) != null && !(Number.isFinite(num(b[k])) && num(b[k]) >= 0)) throw bad('Невалидна стойност');
     reqDate(b.due_on, 'Падеж', { required: false });
-    // the value the plan adds up to: the agreed value of the active version once there is one, else the КС lines (as signing)
-    const planTotal = db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value
-      ?? progressSummary(db, pid).contract_value;
+    const planTotal = planValue(db, pid).plan_total;   // the value the plan adds up to
     // a stage not written yet is what the screen shows for it: the advance row carries the contract's advance (1.3)
     const projected = !before && kind === 'advance' && c.advance_set ? { pct: Number(c.advance_pct), amount: stageNet(planTotal, Number(c.advance_pct)) } : null;
     const base = before ?? projected;

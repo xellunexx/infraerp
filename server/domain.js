@@ -53,11 +53,15 @@ function snapshotContract(db, projectId) {
   return { terms: c, lines, total: round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0)) };
 }
 /** The one writer of a contract version and its value. `agreed_total`: the value agreed by an annex, when it differs from
- *  the КС lines; the record keeps both (snapshot.total = the lines, snapshot.agreed_total = the agreed value). */
+ *  the КС lines; the record keeps both (snapshot.total = the lines, snapshot.agreed_total = the agreed value). A later version
+ *  keeps what an earlier annex agreed above or below the lines (част 3 т.6: extra work after a value annex dropped it). */
 export function newContractVersion(db, projectId, reason, { amendment_id = null, approved_by = null, agreed_total = null } = {}) {
   const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
   const snap = snapshotContract(db, projectId);
+  const prev = c.active_version ? db.prepare('SELECT total_value, snapshot FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version) : null;
+  const carried = prev ? round2(prev.total_value - (JSON.parse(prev.snapshot || '{}').total ?? prev.total_value)) : 0;
   if (agreed_total != null) snap.agreed_total = agreed_total;
+  else if (Math.abs(carried) > 0.005) snap.agreed_total = round2(snap.total + carried);
   const version = (db.prepare('SELECT MAX(version) AS v FROM contract_versions WHERE contract_id = ?').get(c.id).v || 0) + 1;
   db.prepare('INSERT INTO contract_versions(contract_id, version, reason, snapshot, total_value, amendment_id, approved_by) VALUES (?,?,?,?,?,?,?)')
     .run(c.id, version, reason, JSON.stringify(snap), snap.agreed_total ?? snap.total, amendment_id, approved_by);
@@ -65,6 +69,18 @@ export function newContractVersion(db, projectId, reason, { amendment_id = null,
   db.prepare('UPDATE projects SET baseline_version = ?, row_version = row_version + 1 WHERE id = ?').run(version, projectId);
   writeAppendices(db, c.id, projectId, version);
   return { version, total: snap.agreed_total ?? snap.total };
+}
+// annex work billed with its own proforma: part of the contract's value, never part of its payment plan
+const ANNEXED_SQL = "SELECT COALESCE(SUM(l.qty * l.unit_price), 0) v FROM project_lines l WHERE l.project_id = ? AND l.removed = 0 AND l.amendment_id IS NOT NULL AND EXISTS (SELECT 1 FROM proformas f WHERE f.amendment_id = l.amendment_id AND f.status != 'cancelled')";
+/** The value the payment plan adds up to — one source for the server and the screen (добавка т.9, review 10.12.2026): the
+ *  agreed value of the active version (before the first version, the КС lines), without the annex work billed on its own
+ *  proforma. */
+export function planValue(db, projectId) {
+  const c = db.prepare('SELECT id, active_version FROM contracts WHERE project_id = ?').get(projectId);
+  const lines = progressSummary(db, projectId).contract_value;
+  const agreed = c?.active_version ? db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value ?? null : null;
+  const annexed = db.prepare(ANNEXED_SQL).get(projectId).v;
+  return { lines, agreed, annexed, plan_total: round2((agreed ?? lines) - annexed) };
 }
 /** The contract's lines changed before signing (change request): the draft appendices are rewritten from the lines,
  *  so the contract never shows a second, stale copy; if it was already sent or approved, Contracts and the Manager are told. */
@@ -138,8 +154,7 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
 
     // Разплащателен график се ражда при подписване: аванс % от договора,
     // междинно 30, окончателно — остатъкът. Ръчно въведени редове не се презаписват.
-    const total = db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value
-      ?? progressSummary(db, projectId).contract_value;
+    const total = planValue(db, projectId).plan_total;   // the value the plan adds up to (one source with the screen)
     const vat = Number(setting(db, 'vat_pct', '20')), plan = splitSchedule(total || 0, vat, Number(c.advance_pct));
     // т.7: the interim stages typed with the contract are kept as they are (any number); without them one interim of 30%; final = the rest
     const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq').all(c.id);

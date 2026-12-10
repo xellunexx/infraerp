@@ -64,7 +64,7 @@ test('1.4: the amount follows the percent until the amount is typed in the same 
 });
 
 test('1.3: the three stages show before signing; the plan rules', () => {
-  const rows = stageRows([], { advance_set: 1, advance_pct: 40, total: 6200 });
+  const rows = stageRows([], { advance_set: 1, advance_pct: 40, plan_total: 6200 });
   assert.deepEqual(rows.map(r => [r.kind, r.id ?? null, r.pct, r.net]), [['advance', null, 40, 2480], ['interim', null, null, null], ['final', null, null, null]]);
   assert.deepEqual(stageRows([{ id: 7, kind: 'interim', seq: 2, pct: 10 }, { id: 9, kind: 'final', seq: 1 }, { id: 6, kind: 'interim', seq: 1 }], { advance_set: 0 }).map(r => [r.kind, r.id ?? null]),
     [['advance', null], ['interim', 6], ['interim', 7], ['final', 9]]);

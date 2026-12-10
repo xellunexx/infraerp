@@ -11,11 +11,11 @@ const str = (n: number) => String(r2(n));
 
 /** One row per stage, in contract order. Before signing a kind with no stage yet still gets its row (no id), so the plan
  *  is visible and filled in from the start; the advance row shows the contract's advance when it is already decided. */
-export function stageRows(payments: any[], d: { advance_set?: number | boolean; advance_pct?: number | null; total?: number | null }): any[] {
+export function stageRows(payments: any[], d: { advance_set?: number | boolean; advance_pct?: number | null; plan_total?: number | null }): any[] {
   const rows = [...payments];
   for (const kind of Object.keys(ORDER)) if (!rows.some(p => p.kind === kind)) {
     const pct = kind === 'advance' && d.advance_set ? Number(d.advance_pct) : null;
-    rows.push({ kind, seq: 1, pct, net: pct != null && d.total != null ? r2(d.total * pct / 100) : null, gross: null, paid: 0, virtual: true });
+    rows.push({ kind, seq: 1, pct, net: pct != null && d.plan_total != null ? r2(d.plan_total * pct / 100) : null, gross: null, paid: 0, virtual: true });
   }
   return rows.sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || (a.seq ?? 1) - (b.seq ?? 1));
 }

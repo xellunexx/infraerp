@@ -69,7 +69,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
     if (list.some(moneyChanged)) {
       const problem = planError(list.map(x => ({ pct: x.e.pct })), signed);
       if (problem) { setErr(problem); return; }
-      const settled = settleFinal(list.map(x => ({ ...x.e, kind: x.m.kind })), d.total);
+      const settled = settleFinal(list.map(x => ({ ...x.e, kind: x.m.kind })), d.plan_total);   // the value the plan adds up to
       list = list.map((x, i) => ({ m: x.m, e: { ...x.e, amount: settled[i].amount } }));
     }
     // т.5: the plan is saved in one request — every stage or none, so a refused row never leaves half a plan behind
@@ -131,7 +131,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
               <td className="num">{editable
                 ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={e.pct} disabled={locked}
                     title={advanceClause(m) ? (write ? 'Авансът е част от изпратения договор' : 'Авансът е договорна клауза — задава се от Договори') : undefined}
-                    onChange={ev => setRow(m, withPct(e, ev.target.value, d.total))} />
+                    onChange={ev => setRow(m, withPct(e, ev.target.value, d.plan_total))} />
                 : (m.pct ?? '—')}</td>
               <td className="num">{editable
                 ? <input className="cell-input" type="number" min="0" step="0.01" value={e.amount} disabled={locked} onChange={ev => setRow(m, withAmount(e, ev.target.value))} />
