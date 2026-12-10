@@ -104,3 +104,29 @@ test('only a contract file, and only until signing, decides the signing date', a
     assert.equal(signedOn(), '2026-12-01');
   } finally { await t.stop(); }
 });
+
+// Second review 10.12.2026 (C5): the evidence is one file's — its date and its bilateral mark. Signing took the date from
+// the oldest contract file and the mark from any of them, so a date confirmed without the tick opened the 0%-advance gate
+// with another file's mark and silently replaced the date confirmed last. Two contract files with different confirmed
+// dates are refused until a person makes them agree (which of two dates counts is the operator's decision Д2).
+test('the signing date and the bilateral mark come from one file; two contract files that disagree are refused', async () => {
+  const t = await start();
+  try {
+    const { a, pid, cid, doc, fact } = await zeroAdvance(t);
+    assert.equal((await a.post(`/api/document-facts/${fact}/confirm`, { value: '2026-12-01', bilateral: false })).status, 200);
+    const two = await upload(t, pid, await docx('ДОГОВОР № 1, сключен на 02.12.2026 г.'), { title: 'Договор (подписан)', category: 'contract', section: 'A', entity_type: 'contract', entity_id: cid }, 'dogovor-podpisan.docx');
+    assert.equal(two.status, 200, JSON.stringify(two.data));
+    assert.notEqual(two.data.id, doc, 'another file, another document');
+    const f2 = t.db.prepare("SELECT id FROM document_facts WHERE document_id = ? AND fact = 'signed_date'").get(two.data.id).id;
+    assert.equal((await a.post(`/api/document-facts/${f2}/confirm`, { value: '2026-12-02', bilateral: true })).status, 200);
+    const s = await a.post(`/api/projects/${pid}/contract/sign`, {});
+    assert.equal(s.status, 400, JSON.stringify(s.data));
+    assert.match(s.data.error, /различни потвърдени дати/);
+    assert.equal(t.db.prepare('SELECT status FROM contracts WHERE id = ?').get(cid).status, 'approved');
+    // a person makes the files agree: the first file's date is corrected
+    assert.equal((await a.post(`/api/documents/${doc}/facts`, { fact: 'signed_date', value: '2026-12-02' })).status, 200);
+    const ok = await a.post(`/api/projects/${pid}/contract/sign`, {});
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.equal(t.db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(cid).signed_on, '2026-12-02', 'the date the bilateral file carries');
+  } finally { await t.stop(); }
+});
