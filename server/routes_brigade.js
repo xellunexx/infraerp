@@ -48,25 +48,33 @@ function factKindOf(text) {
   if (low.includes('готовност')) return 'readiness_date';
   return null;
 }
-// §8.3: an annex carries terms, not one date — every „N работни дни" takes the term named in its own sentence
-// (монтаж → install_days, else производств → prod_delivery_days, else доставк → internal_delivery_days) and every amount
-// in евро near „стойност" → total_net. Bulgarian numbers (27 910,02) parse with the space thousands and comma decimals.
-const bgNum = s => { const n = Number(String(s).replace(/[ \s]/g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
-// a sentence ends at „. " (also after a clause number such as „2. "), „;" or a line break; dates like 01.12.2026 do not end it
-const SENTENCE_END = /\.\s|;|\n/g;
-function sentenceAround(low, from, to) {
-  let start = 0, end = low.length;
-  for (const b of low.matchAll(SENTENCE_END)) { if (b.index < from) start = b.index + b[0].length; else if (b.index >= to) { end = b.index; break; } }
-  return low.slice(start, end);
+// §8.3: an annex carries terms, not one date — every „N работни дни" takes the term word nearest to it in its own sentence
+// (before it, else after it): монтаж → install_days, производство (и доставка) → prod_delivery_days, доставка →
+// internal_delivery_days; and every amount in евро near „стойност" → total_net. Bulgarian numbers (27 910,02) parse with
+// the space thousands and comma decimals.
+const bgNum = s => { const n = Number(String(s).replace(/[ \s]/g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
+// A sentence ends at „;“ „!“ „?“ or „. “ — not after an abbreviation: „т. 4“, „чл. 3, ал. 1“, „2027 г.“ are clause references
+// and dates inside one sentence. A line break is no end either: table cells and scanned lines break one sentence into lines.
+// Dates like 01.12.2026 have no space after their dots, so they never end one.
+const ABBR = new Set(['т', 'чл', 'ал', 'г', 'гр', 'бр', 'ул', 'вкл', 'напр', 'пр', 'др', 'стр', 'т.е', 'т.н', 'р', 'изр']);
+function sentenceEnds(low) {
+  const ends = [];
+  for (const b of low.matchAll(/[.;!?](?=\s)/g)) {
+    if (b[0] === '.' && ABBR.has(low.slice(Math.max(0, b.index - 12), b.index).match(/[^\s(„"“]*$/)[0])) continue;
+    ends.push(b.index);
+  }
+  return ends;
 }
-function annexTerms(text) {
-  const low = text.toLowerCase(), out = {};
+const TERM_WORD = /производств[а-я]*(?:\s+и\s+доставк[а-я]*)?|монтаж[а-я]*|доставк[а-я]*/g;
+const termOf = w => w.startsWith('монтаж') ? 'install_days' : w.startsWith('производств') ? 'prod_delivery_days' : 'internal_delivery_days';
+export function annexTerms(text) {
+  const low = text.toLowerCase(), out = {}, ends = sentenceEnds(low);
   for (const m of low.matchAll(/(\d{1,3})\s*работни дни/g)) {
-    const near = sentenceAround(low, m.index, m.index + m[0].length);
-    const days = Number(m[1]);
-    if (near.includes('монтаж')) out.install_days = days;
-    else if (near.includes('производств')) out.prod_delivery_days = days;
-    else if (near.includes('доставк')) out.internal_delivery_days = days;
+    const to = m.index + m[0].length;
+    const start = ends.filter(i => i < m.index).reduce((s, i) => i + 1, 0), end = ends.find(i => i >= to) ?? low.length;
+    // the term word nearest before the number (a later one in the sentence belongs to the next number), else the first after
+    const word = [...low.slice(start, m.index).matchAll(TERM_WORD)].pop()?.[0] ?? low.slice(to, end).match(TERM_WORD)?.[0];
+    if (word) out[termOf(word)] = Number(m[1]);
   }
   for (const m of text.matchAll(/(\d[\d\s ]*\d[.,]\d{2})\s*(?:евро|EUR|€)/gi)) {
     const near = low.slice(Math.max(0, m.index - 120), m.index + m[0].length + 60);
