@@ -219,15 +219,17 @@ function supersedeOverride(db, user, { entity_type, entity_id, field }) {
   if (cur) db.prepare("UPDATE term_overrides SET superseded_at = datetime('now'), superseded_by = ? WHERE id = ?").run(user?.id ?? null, cur.id);
   return cur;
 }
+/** `shown`: what readers saw before this change, when the same step already moved the formula (an annex changes the days
+ *  and then pins the date they give: the formula is already the new date, the notice must still say the old one). */
 export function setOverride(db, user, { project_id = null, entity_type, entity_id, field, value, formula_value = null, kind = 'override', reason = null, amendment_id = null,
-  type = 'contract.updated', module = 'contracts' }) {
+  type = 'contract.updated', module = 'contracts', shown = null }) {
   if (value == null || String(value).trim() === '') throw new HttpError(400, 'Въведете стойност за ръчната промяна');
   return tx(db, () => {
     const cur = supersedeOverride(db, user, { entity_type, entity_id, field });
     const id = Number(db.prepare(`INSERT INTO term_overrides (entity_type, entity_id, field, formula_value, value, kind, reason, amendment_id, created_by)
       VALUES (?,?,?,?,?,?,?,?,?)`).run(entity_type, entity_id, field, formula_value == null ? null : String(formula_value), String(value), kind, reason, amendment_id, user?.id ?? null).lastInsertRowid);
     record(db, user, { type, project_id, entity_type, entity_id, action: 'override', module,
-      before: { [field]: cur ? cur.value : formula_value }, after: { [field]: String(value) } });
+      before: { [field]: cur ? cur.value : shown ?? formula_value }, after: { [field]: String(value) } });
     return db.prepare('SELECT * FROM term_overrides WHERE id = ?').get(id);
   });
 }

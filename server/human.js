@@ -1,7 +1,7 @@
 // Хронология и одит, четими от човек: изречение + списък „поле: старо → ново" на български.
 // Едно място за имената на събития, действия, записи и полета — страниците само показват готовия текст.
 export const EVENT_LABEL = {
-  'offer.confirmed': 'Потвърдена оферта', 'amendment.requested': 'Работа извън договора — анекс за одобрение', 'amendment.first_approval': 'Анекс — първи подпис', 'amendment.decided': 'Решение по анекс', 'project_line.materials_changed': 'Променени материали по ред от КС', 'contract.submitted': 'Договорът е изпратен за одобрение', 'contract.lines_changed': 'Редовете на договора са променени след изпращането', 'contract.signed': 'Подписан договор',
+  'offer.confirmed': 'Потвърдена оферта', 'amendment.requested': 'Анекс за одобрение', 'amendment.first_approval': 'Анекс — първи подпис', 'amendment.decided': 'Решение по анекс', 'project_line.materials_changed': 'Променени материали по ред от КС', 'contract.submitted': 'Договорът е изпратен за одобрение', 'contract.lines_changed': 'Редовете на договора са променени след изпращането', 'contract.signed': 'Подписан договор',
   'contract.payment_recorded': 'Плащане по договора', 'payment.rejected': 'Отказано плащане', 'project.assigned': 'Смяна на отговорник',
   'stage.changed': 'Промяна на етап', 'progress.recorded': 'Отчетено изпълнение', 'progress.voided': 'Анулиран отчет', 'schedule.changed': 'Промяна в линейния график',
   'issue.reported': 'Докладван проблем', 'issue.resolved': 'Решен проблем', 'task.assigned': 'Нова задача',
@@ -65,7 +65,7 @@ const FIELD = {
   site_address: 'Адрес', planned_date: 'Планирана дата', planned_start: 'Начало', planned_end: 'Край', start_date: 'Начало', end_date: 'Край',
   signed_on: 'Подписан на', install_start: 'Начало на монтажа', install_deadline: 'Краен срок за монтаж', paid_at: 'Платено на', tx_date: 'Дата',
   pct: '%', kind: 'Вид', payee: 'Получател', supplier: 'Доставчик', carrier: 'Превозвач', pallets: 'Палети', work_date: 'Дата на работа',
-  stage_code: 'Етап', advance_pct: 'Аванс %', total: 'Общо', total_value: 'Стойност', vat_pct: 'ДДС %', exceptional: 'Над лимита', size: 'Размер',
+  stage_code: 'Етап', advance_pct: 'Аванс %', total: 'Общо', total_value: 'Стойност', annex: 'По анекс', vat_pct: 'ДДС %', exceptional: 'Над лимита', size: 'Размер',
   access_notes: 'Достъп', unloading_notes: 'Разтоварване', storage_notes: 'Съхранение', parking_notes: 'Паркиране', courier_office: 'Куриерски офис',
   payment_urgency: 'Спешност', materials: 'Материали', shared_with_brigade: 'За бригадира', crew: 'Хора', depends_on: 'Зависи от', items: 'Артикули',
   urgency: 'Спешност', body: 'Текст', install_days: 'Дни за монтаж', prod_delivery_days: 'Дни за производство и доставка', special: 'Специални условия',

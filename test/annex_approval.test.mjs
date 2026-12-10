@@ -74,6 +74,8 @@ test('an approved terms annex leaves the Manager\'s approval queue', async () =>
     const am = t.db.prepare("SELECT id FROM amendments WHERE project_id = ? AND kind = 'annex_terms'").get(pid).id;
     const queue = async () => (await a.get('/api/management')).data.kpis.pending_approvals;
     assert.equal(await queue(), 1, 'the request waits in the queue');
+    const asked = t.db.prepare("SELECT title FROM notifications WHERE event_id = (SELECT id FROM events WHERE type = 'amendment.requested' AND entity_id = ?)").all(am).map(n => n.title);
+    assert.ok(asked.length && asked.every(x => /^Анекс за одобрение/.test(x)), `a terms annex is not called extra work: ${asked}`);
     assert.equal((await a.post(`/api/annex-terms/${am}/approve`, {})).status, 200); t.sync();
     assert.equal(await queue(), 0, 'decided: out of the queue');
     assert.equal(t.db.prepare("SELECT approval_status s FROM events WHERE type = 'amendment.requested' AND entity_id = ?").get(am).s, 'approved');
@@ -128,5 +130,48 @@ test('an annex with the production and the montage term in adjacent sentences pr
     assert.deepEqual(await read('АНЕКС №2. Срокът за монтаж се удължава на 25 работни дни. Срокът за производство и доставка става 30 работни дни.', 'a2'),
       { install_days: 25, prod_delivery_days: 30 });
     assert.deepEqual(await read('АНЕКС №3. Страните се споразумяха, че 18 работни дни е новият срок за монтаж.', 'a3'), { install_days: 18 }, 'the keyword after the number, same sentence');
+  } finally { await t.stop(); }
+});
+
+// част 3 т.5: the approval says what moved. The pinned dates were announced with the new date on both sides (the „before“
+// was the formula already recomputed with the annex days), the value change and the new stage amounts were never announced,
+// and the days notice ended in a raw „by_amendment: 1“.
+test('the approval announces the old and new value, each re-split stage and each moved date', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' })).status, 200); t.sync();
+    const pf = t.db.prepare("SELECT id FROM proformas WHERE project_id = ? AND kind = 'advance'").get(pid).id;
+    assert.equal((await a.post(`/api/proformas/${pf}/sent`, { sent_at: '2026-12-01' })).status, 200);
+    assert.equal((await a.post(`/api/proformas/${pf}/paid`, { paid_at: '2026-12-03' })).status, 200); t.sync();
+    const before = (await a.get(`/api/projects/${pid}/contract`)).data;
+    const oldTotal = before.versions.find(v => v.version === before.active_version).total_value, next = Math.round(oldTotal * 1.1 * 100) / 100;
+    const oldEnd = before.terms.install_end.value, oldStages = Object.fromEntries(before.payments.map(m => [m.id, m.net]));
+    const up = await upload(t, pid, await docx(`АНЕКС №1. Срокът за монтаж се променя на 25 работни дни. Общата стойност на договора става ${String(next).replace('.', ',')} евро без ДДС.`),
+      { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid });
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { install_days: 25, total_net: next } })).status, 200);
+    const am = t.db.prepare("SELECT id, code FROM amendments WHERE kind = 'annex_terms'").get();
+    const ev0 = t.db.prepare('SELECT MAX(id) m FROM events').get().m;
+    assert.equal((await a.post(`/api/annex-terms/${am.id}/approve`, {})).status, 200); t.sync();
+    const evs = t.db.prepare('SELECT type, prev_value, new_value FROM events WHERE id > ? ORDER BY id').all(ev0).map(e => ({ type: e.type, prev: JSON.parse(e.prev_value || 'null'), next: JSON.parse(e.new_value || 'null') }));
+
+    const value = evs.find(e => e.type === 'contract.updated' && e.next?.total_value != null);
+    assert.ok(value, 'the value change is an event');
+    assert.deepEqual([value.prev.total_value, value.next.total_value, value.next.annex], [oldTotal, next, am.code]);
+    const stages = evs.filter(e => e.type === 'contract_payment.changed');
+    const open = before.payments.filter(m => m.kind !== 'advance');
+    assert.equal(stages.length, open.length, 'one notice per re-split stage');
+    for (const e of stages) assert.ok(e.prev.amount !== e.next.amount && Object.values(oldStages).includes(e.prev.amount), 'old and new amount');
+    const pin = evs.find(e => e.type === 'contract.updated' && e.next?.install_end);
+    assert.ok(pin, 'the moved montage end is announced');
+    assert.equal(pin.prev.install_end, oldEnd, 'with the date it had before the annex');
+    assert.notEqual(pin.next.install_end, oldEnd);
+    const bodies = t.db.prepare('SELECT body FROM notifications WHERE event_id IN (SELECT id FROM events WHERE id > ?)').all(ev0).map(n => n.body || '');
+    assert.ok(!bodies.some(b => /by_amendment|undefined/.test(b)), 'no raw keys in the notices');
+    assert.ok(bodies.some(b => b.includes(am.code)), 'the notices name the annex');
   } finally { await t.stop(); }
 });

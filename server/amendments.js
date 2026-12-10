@@ -21,7 +21,8 @@ export function requestExtraWork(db, user, projectId, scheduleItemId, { name, un
   const big = amount > limitOf(db);
   audit(db, user, { project_id: projectId, entity_type: 'amendment', entity_id: id, action: 'request', after: { code, name, unit, qty, unit_price, amount }, module: 'contracts' });
   emit(db, user, { type: 'amendment.requested', origin: 'technical', project_id: projectId, entity_type: 'amendment', entity_id: id, dedupe_key: `amendment.requested:${id}`,
-    next: { code, title: name, amount, approver: big ? 'Управител' : 'Оферти/Договори (двама души)' }, approval_status: 'pending', affected: big ? ['management'] : DEPTS });
+    // the label is shared by every annex kind (human.js); the title says this one is extra work
+    next: { code, title: `Работа извън договора: ${name}`, amount, approver: big ? 'Управител' : 'Оферти/Договори (двама души)' }, approval_status: 'pending', affected: big ? ['management'] : DEPTS });
   return { id, code, amount };
 }
 

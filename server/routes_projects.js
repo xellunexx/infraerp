@@ -274,11 +274,15 @@ export default function mountProjects(app, db) {
     if (am.status !== 'pending') throw bad('Анексът вече е решен');
     const pid = am.project_id, c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
     const ch = JSON.parse(am.changes || '{}');
+    const prior = contractView(pid).terms;   // the dates as everyone saw them before the annex: the notices say „from → to“
     const inputs = Object.fromEntries(ANNEX_INPUTS.filter(k => ch[k]).map(k => [k, ch[k].new]));
-    if (Object.keys(inputs).length) {
-      updateRow(db, 'contracts', c.id, inputs);
+    if (Object.keys(inputs).length) updateRow(db, 'contracts', c.id, inputs);
+    // one notice for what the annex agreed: the day terms and the contract value, old → new, naming the annex
+    const agreed = [...Object.keys(inputs), ...(ch.total_net ? ['total_value'] : [])];
+    if (agreed.length) {
+      const was = k => (k === 'total_value' ? ch.total_net : ch[k]).old, now = k => (k === 'total_value' ? ch.total_net : ch[k]).new;
       record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update',
-        before: Object.fromEntries(Object.keys(inputs).map(k => [k, ch[k].old])), after: { ...inputs, by_amendment: am.id }, module: 'contracts' });
+        before: Object.fromEntries(agreed.map(k => [k, was(k)])), after: { ...Object.fromEntries(agreed.map(k => [k, now(k)])), annex: am.code }, module: 'contracts' });
     }
     if (ch.total_net) {
       const v = newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id });
@@ -300,6 +304,8 @@ export default function mountProjects(app, db) {
         const net = i === open.length - 1 || !pctSum ? Math.round((remainder - acc) * 100) / 100 : Math.round((m.pct || 0) / pctSum * remainder * 100) / 100;
         acc = Math.round((acc + net) * 100) / 100;
         db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, Math.round(net * (1 + (m.vat_pct ?? vat) / 100) * 100) / 100, m.id);
+        if (net !== m.amount) record(db, req.user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan',
+          before: { kind: m.kind, amount: m.amount }, after: { kind: m.kind, seq: m.seq, amount: net, annex: am.code }, module: 'contracts' });
       });
     }
     const pins = [];
@@ -310,7 +316,7 @@ export default function mountProjects(app, db) {
       const term = fresh.terms?.[field];
       if (!term?.value || term.override) continue; // a hand-set date already wins — it stays the person's responsibility
       setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value: term.value, formula_value: term.formula ?? term.value,
-        kind: 'annex', reason: `Актуализирано по Анекс ${am.code}`, amendment_id: am.id });
+        kind: 'annex', reason: `Актуализирано по Анекс ${am.code}`, amendment_id: am.id, shown: prior?.[field]?.value ?? null });
     }
     closeAmendment(db, req.user, am, 'approved');
     return { status: 'approved', amendment_id: am.id };
