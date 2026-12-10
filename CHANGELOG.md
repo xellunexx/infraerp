@@ -1,5 +1,120 @@
 # Changelog
 
+## 2026-12-10 — Договорът в екрана: the second independent review, the class fixes
+- **Cause:** a second read-only review of the fix commits (21 agents; 17 findings confirmed, 0 refuted) found rules that still held on one path only.
+  - The plan held its stored stages while the contract moved before signing. Extra work after approval, a change request in review, or a typed advance at submit changed the value or the advance, but the stages stayed, so signing refused or the final came out wrong. Measured: 5 800 vs 6 200, 1 860 vs 2 010, and 3 340 vs 1 240.
+  - `planValue` subtracted every line billed apart, including lines the active version never held.
+  - Signing took its date from one contract file and the bilateral mark from another.
+  - One producer delay sent 3 extra notices.
+  - Confirming a readiness letter older than a typed date announced a change the engine never made.
+  - The annex reader gave a number the nearest term word. That word could be a side mention („считано от доставката“), the previous sentence or the heading. It did not read „25 (двадесет и пет) работни дни“ at all.
+  - The first upload did not pass the reader the kind chosen for the file, so an annex that did not say „анекс“ became a signing date proposal. An appendix proposed a date no one may confirm.
+  - A signed scan saved as the next version of an annex hid the open reading of the version before it.
+  - The montage-window guard on PATCH ran after signing only.
+  - The project card's period dropped the computed end of a calendar-day contract.
+  - The contracts list read typed columns that are empty for every working-day contract.
+- **Fix:** commits 11bdfc0..6cb53c9 on `feat/contract-screen`, one rule per illness:
+  - **The plan follows the contract until signing (11bdfc0):**
+    - `planShape` and `planFollows` move the advance row to the contract's % of the plan value.
+    - The final takes only the system's own moves, so a final the user typed is still refused if it does not leave the rest.
+    - Each move is recorded as `contract_payment.changed`.
+    - `linesChanged` calls `planFollows` for edits and change-request removals.
+    - `planValue` subtracts only the snapshot lines billed apart.
+  - **Signing evidence comes from one file (d48fc5b):** both the date and the bilateral mark come from the same file. Two contract files with different confirmed dates are refused until the wrong one is corrected.
+  - **Notices (7567189):**
+    - `supplier_order.ready_delayed` is FEED, because the reminders sweep is its one notice.
+    - A letter confirmation announces `contract.updated` only when the engine's date moves, and names that date.
+  - **Annex reader (e1c7943):**
+    - A number takes its term in this order: the subject after the nearest „срок…“; the term right after the number in its clause; the nearest term before it.
+    - A term after от/след/при/преди is a reference point, not the subject.
+    - „г.“ ends a sentence only before a capital letter. A line break ends one only when a new sentence starts.
+    - The reader accepts digits written with words beside them.
+  - **Reading by kind (bae2781):**
+    - The kind chosen at upload decides what a Section А file is read for: contract → signing date, ППП → its date, readiness letter → its date, annex → its terms, appendix → nothing. A file with no Section А kind is read by its words.
+    - `annexVersion` (the newest version that carries a reading) drives the pending count, the version applied and the once-only check.
+  - **Contract end (429dc40):**
+    - The window guard compares the window before and after on every status.
+    - `contractEnd` (web) is one rule for the card and the list.
+    - `GET /api/contracts` returns `install_from` and `final_deadline` from the contract screen's readers. `calendarTerm` (terms.js) is the one rule for a calendar-day contract's term, used by `contractView` and the list (2cbe0db).
+  - **The contract screen shows an annex reading from the version the server applies it from (6cb53c9):** the documents list returns `annex_version`, and `readingRows` (web, loaded by the node test) is the one filter.
+- **Not changed (operator decisions):**
+  - **C3, waits for Ан6:** an annex has no reject path, and an approval that throws at the re-split after payments leaves it pending, so later annexes are blocked.
+  - **Waits for Д2:** which of two different confirmed dates wins. Until then signing is refused while they differ.
+  - **Not decided:** whether the latest decision wins for the readiness date.
+  - **Still open from the first review:** the annex window and pause questions (Ан2), `planned_end` of a supply-only project, and raw keys in older events.
+- **Measured:**
+  - Every fix went red first on its own test, then green:
+    - `plan_follows`: 3 new tests.
+    - `sign_evidence_lane`: 1 new test.
+    - `document_facts`: 1 new test.
+    - `terms_signals`: the delay case, 3 notices → 0.
+    - `annex_reader`: 21 wordings, 11 of them new.
+    - `document_identity`: 2 new tests.
+    - `contract_end`: 2 new tests.
+  - Targeted runs: 76/76 (plan), 37/37 (notices), 18/18 (annex), 31/31 + 52/52 (documents), 99/99 (contract, terms, plan, annex, calendar).
+  - Full suite 352/352 (343 + 9 new), 139 s, exit 0. `npx tsc --noEmit -p web` clean; `npm run build` exit 0.
+  - Browser at 1440 px on a fresh test DB:
+    - Contracts list: CTR-0004 (working days) shows „Монтаж от“ 23.12.2026 and „Краен срок“ 04.01.2027 from the engine. CTR-0003 (montage days not typed) shows „—“ as the end. CTR-0005 (calendar days) shows the computed end 11.01.2027.
+    - Project card „Период“ of CTR-0005 shows 1.12.2026 — 11.01.2027 (before the fix: 20.12.2026, the typed montage end).
+    - No console errors.
+  - Found in the browser check, not changed (operator decision Г2/Г3):
+    - After the 6 820 value annex of CTR-0002, the contract tab and the payments read 6 820, but the project header KPI „Договорна стойност“ and the contracts list read 6 200. Both read `progressSummary.contract_value`, the КС line sum, which also feeds the finance and management figures.
+    - The header KPI „Срок на договора“ of a signed calendar-day contract shows the typed montage window, and its sub-line says „сроковете се активират при подписан договор“ when no delivery date is typed. This was already on main.
+  - **Adversarial check of the six commits** (72 agents): 33 findings. Both skeptics confirmed 19, one confirmed 14, and none was refuted.
+    - Fixed after the check:
+      - The contracts list built the whole contract view per row. Measured before the fix: 964 ms for 30 contracts × 150 lines. After 2cbe0db: 24.7 ms for 30 contracts and 55.6 ms for 60 (the reviewer measured 3 744 ms for 60 before).
+      - The contract screen hid the annex reading (6cb53c9). `document_identity` went red on `annex_version` and then green.
+      - After both fixes: full suite 352/352, 139 s, exit 0. `npx tsc --noEmit -p web` clean. `npm run build` exit 0.
+    - **Stopped for a design decision.** This would be the third patch on the same mechanism, so it is not made without a confirmed design.
+      - **The plan before signing (11bdfc0), 4 confirmed regressions:**
+        - Removing a held extra-work line bills it twice.
+        - Clearing and re-setting the advance takes it off the final twice.
+        - The annex apply check and the approval re-split use different values.
+        - Interim percents do not follow a value move.
+      - **The annex reader (e1c7943), 4 confirmed regressions and 3 incomplete cases:**
+        - A term after the number outranks the real one before it.
+        - The next row's term is taken.
+        - The subject reaches across a clause.
+        - Wrapped OCR lines are cut.
+    - **Left for the operator:**
+      - Whether Accounting hears of a producer delay. Its routing was copied in 97f233e and never shipped.
+      - Readers of the signing date before signing (Д1/Д2).
+      - A wrong upload kind cannot be corrected, so the file is never re-read.
+      - The calendar-day contract end has two rules: the supplier orders and the header read the typed date, the contract screen reads the computed one (Ан1).
+      - Pre-existing gaps in touched functions:
+        - The confirm path accepts a readiness date that the typed path refuses.
+        - The typed readiness and signing-date paths still announce changes that did not happen.
+
+## 2026-12-10 — Договорът в екрана: an independent review of the branch, the class fixes
+- **Cause:** a five-lens read-only review of `feat/contract-screen` (money, documents, events, engine, completeness; 32 findings, several found by more than one lens) showed that some rules of the addendum still held on one path only. The rule that "a signing date comes from a contract file, and only until signing" was missing on the confirm of a reading and in the signing evidence query, so an appendix could set `signed_on` and open the 0%-advance gate. The screen settled the payment plan against the КС line sum, the server against the version total including extra work, and the gap against agreed minus annexed, so after a value annex a typed interim pulled the final down by the annex difference. Extra work approved after a value annex dropped the annex value. The annex reader's sentence splitter cut at "т. 4", "чл. 3, ал. 1", "г." and every line break, and gave two terms in one sentence to montage. The montage-window rule sat on the pin routes only and judged the state, not the change. The document identity ignored the kind, and an applied annex was keyed on the document, not the version. The advance amount bypassed the advance-clause rights, and submit moved the contract advance without its stage. The annex re-split could write negative stages and a gross that missed the contract gross by a cent. Readers that mean the contract's end stayed on `install_end` (the schedule deadline, and one of the two supplier-order paths). The event guards did not see types passed through `setOverride` or chosen by a ternary (`supplier_order.ready_delayed` reached nobody). The annex notices showed raw keys, a confirmed readiness letter moved the dates without a notice, and a date correction erased its excerpt.
+- **Fix:** commits e129c17..90c372c on `feat/contract-screen`, one rule per illness:
+  - `signingEvidence()` guards every writer of the signing evidence. Signing counts contract files only, and the screen offers only "Отхвърли" where a file cannot decide the date.
+  - `planValue()` is the one value the plan adds up to. It is used at signing, by saveStage, the advance row, the annex re-split, `schedule_gap` and the screen (`plan_total`). `newContractVersion` carries an earlier annex's difference.
+  - `annexTerms` gives each number the nearest term word in its own sentence; an abbreviation and a line break do not end a sentence.
+  - `keepsWindow(before, after)` checks the PUT/DELETE pins and the day terms of a signed contract.
+  - The kind is part of the document identity, and an amendment records the version it was applied from.
+  - The advance amount is the advance clause. Submit always sets the advance stage from the contract.
+  - `resplit()` is checked at apply and at approval, and the last open stage absorbs the gross rounding.
+  - `contractEndOf()` serves both supplier-order paths, and the schedule deadline reads `contract_end`.
+  - The guards see helper and ternary types. `supplier_order.ready_delayed` is routed like `ready_confirmed`, and the term, stage and annex keys have Bulgarian names.
+  - The readiness confirm records `contract.updated`, and a correction keeps its excerpt.
+- **Not changed (operator decisions):** whether a second annex re-pins a date an earlier annex froze, and whether an annex may move the start past a hand-set end (both follow Ан2); `planned_end` of a supply-only project (kept empty as decided in 1a303c8, open question); the raw keys found in older events outside the contract flow (customer, product, offer totals, `advance_set`, `sent_at`) — a separate follow-up.
+- **Measured:** every fix went red first on its own test, then green: `sign_evidence_lane`, `plan_value` (4), `annex_reader` (10 wordings), `contract_end` (window and contract-end readers), `document_identity`, `plan_rights` (2), the review-8 case in `payments`, `annex_approval` (no raw key in any event of the flow), `document_facts`, `slack_guard`. Full suite 343/343, 137 s, exit 0. `npx tsc --noEmit -p web` clean; `npm run build` exit 0. Browser at 1440 px on a fresh test DB: two "scan.docx" files are two documents (Договор, Приложение / КС), and the appendix reading offers only "Отхвърли"; after a 6 820 value annex, typing 2 300 in the interim and "Запиши графика" sent one `PUT …/payments/plan` 200 and gave the final 1 420 (1 704 with VAT), so the plan adds up to 6 820 (before the fix the final went to 800); the project card of a working-day contract with an unknown montage end shows "20.11.2026 г. — …" instead of a stale typed date; no console errors. Second independent review of the fix commits: 17 findings confirmed, 0 refuted. 16 are fixed in the entry above; C3 waits for Ан6.
+
+## 2026-12-10 — Договорът в екрана, добавка: поправките без решение (част 1) и анексът без решение (част 3)
+- **Cause:** an independent verification of the contract-screen branch (22 findings, 44/44 confirmed by test; `ДОБАВКА-ДИЗАЙН-ДОГОВОР-2026-12-10.md`) and a measured end-to-end annex run found the illnesses behind them: a bookkeeping event handler silenced the "Платена проформа" notice to Accounting for every contract; plan rights were checked per route, not per field; an unknown montage end was guessed and came out before its start; a stage's amount had two rounding rules (signing refused over one cent) and the screen a third; the plan was saved row by row (a refused row left half a plan and the retry doubled the interim); an unwritten advance row lost its percent on a note-only save; a Section Б file named like the Section А contract became its version; a date confirmed without the bilateral tick left no control; one code ("document") meant both a working file and a readiness letter; an unsigned contract read "Очаква аванс"; the annex path re-split a stage paid through its proforma, never left the Manager's queue, never closed its proposal (the same file applied twice), lost the production term in adjacent sentences, announced moved dates with the new date on both sides and never announced the value, and its version stored the line sum.
+- **Fix:** see the commits 150a754..HEAD on `feat/contract-screen` — one rule each: `onNotify` (only a notifying handler stands down the fallback; a guard test makes every emitted type reach someone or be declared FEED); rights per field on the plan; `contract_end` stays empty when unknown and a pin may not invert the window; `stageNet` is the one split (server and screen, same rounding; money compared in cents); `PUT …/contract/payments/plan` writes the plan in one transaction; an unwritten stage starts as the screen shows it; the section is part of a document's place; `POST /documents/:id/facts` takes the bilateral mark alone and corrects the date in place until signing; `web/src/docKinds.ts` is the one label table (readiness_letter is its own kind; a manual signing date only on a "Договор" file); `contractTerms` waits for the signature before the advance; the annex reads each day term from its own sentence, closes its proposal on confirm, lets one annex wait at a time, closes through `closeAmendment`, counts a stage's money through `milestones()`, announces old → new for the value, each re-split stage and each moved date, and writes its version through `newContractVersion` with the agreed value beside the КС sum.
+- **Not changed (operator decisions, Part 2 and Part 3 of the addendum):** 50/30/20 prefill, empty interim, rights after signing (А1–А3), copied dates (В1–В4), the value after an annex beyond its own version (Г1–Г3), typed vs document date at signing (Д1–Д2), working-day clauses (Е1–Е3), recipients for МС decisions and Section А readings (Ж1; FEED until then), the annex decisions Ан1–Ан6.
+- **Measured:** each fix red first on its own test, then green (examples: the plan route 404 before it existed; „Невалиден факт“ for the bilateral mark alone; 150.11 vs 150.1 for the advance; 8.15 × 30% gave 2.44 on the screen and 2.45 on the server; a Section Б file became v2 of the Section А contract). Full suite 314/314 after 40d4736, then 332/332 (137.5 s) after 776032c. Browser at 1440 px on a fresh test DB: the Section Б file is a separate document („Документ“), the Section А file is „Договор“ v1; the kind list shows Договор / Приложение / КС / ППП / Писмо за готовност / Анекс; an unsigned contract shows „Очаква подпис“; „Поправи датата“ → 02.12 updated the same row, and „Потвърди подписите“ added the bilateral row once; 50/30/20 saved with one `PUT …/payments/plan` 200 (3 100 / 1 860 / 1 240, contract advance 50); „+ Междинно плащане“ added exactly one stage; the v2 footer reads „по КС 6200,00 / по анекс +620,00 / Договорена стойност без ДДС 6820,00“; no console errors.
+
+## 2026-12-10 — Договорът в екрана: подпис от екрана, документи, график, версии и срокове в работни дни
+- **Cause:** the evaluation of the three specification files (ОЦЕНКА-ДОКУМЕНТИ-2026-12-09.md) found the contract screen unable to carry a contract through its life: approval and signing lived elsewhere, the signed Word/PDF files were not read on the screen, the payment plan appeared only after signing (one advance typed in two places, the amount not following the %), there was no version history, every new contract counted calendar days although the specification asks for working days, and the Council of Ministers' extra rest/work days could not be entered. Design: ДИЗАЙН-ДОГОВОР-В-ЕКРАНА-2026-12-10.md, approved 10.12.2026.
+- **Fix (step 1):** the screen sends for approval, returns for correction, approves and marks signed (1.1); Section А reads the date from a Word/PDF contract and waits for confirm/correct, with „подписан от двете страни“, and Section Б keeps working files (1.2); the payment plan shows Аванс / Междинно / Окончателно before signing, „+ Междинно плащане“ and ✕, „Аванс %“ typed only in the table and kept in step with the contract (1.3); the amount follows the % on every keystroke until the amount itself is typed (1.4); appendices and v1/v2 history open from the screen (1.5); calendar-day contracts keep their typed due date and condition (1.6); the object's Логистика tab shows the carrier next to „На път“ (1.7).
+- **Fix (step 2):** a new contract counts working days and the unit is chosen in Zone 2 while the contract is a draft; „р.д.“ appears only for working days (2.1); Zone 2 shows the engine dates with the Ден 0 source, ✎ with trace, and the PAUSE; Appendix 3 is written in working days; signing a working-day contract asks no montage dates (2.2); the advance proforma falls due 5 working days after the latest of signing / issue / sending, and the supplier-order readiness/delivery columns, procurement, schedule and technical deadlines read the same engine dates (2.3); Settings → „Почивни и работни дни“ records the Council of Ministers' decisions, one per day, validated against the plain calendar, and every working-day term counts them at once (2.4).
+- **Fix (found in the browser check):** signing took a payment stage as typed only by its amount, so a stage given by its percent alone was replaced by the default 30% interim and the final silently took the difference; a stage is now typed by amount or percent, the amount follows the percent, and a final typed by percent that does not leave the rest is refused.
+- **Not changed (operator decision):** the existing contracts keep their unit — the 4 signed and the 2 approved-but-unsigned contracts stay in calendar days; switching the 2 approved ones is a separate step that needs a yes.
+- **Measured:** covered by the branch-head runs in the two entries above (full suite 343/343, 137 s; `npm run build` exit 0) and by each step's own tests in its commit; the browser findings of the step checks are the "found in the browser check" fix above.
+
 ## 2026-12-09 — Signed-contract reading and the zero-advance signing gate
 - **Cause:** Section А contract files could carry the signing fact, but scans and images were not read, extracted dates could not be distinguished from human-confirmed facts, and a zero-advance contract could be signed without the bilateral paper evidence that starts its term.
 - **Fix:** contract uploads in Section А now read DOCX, text PDF, scanned PDF, legacy DOC and page-image forms server-side; a discovered signing date is stored only as a proposed fact with its snippet and OCR provenance. A person can confirm or correct the date and vouch that both sides signed; only then does signing use that confirmed date. At zero advance the signing gate requires current-version confirmed date and bilateral evidence. Legacy zero-advance test setups now supply that evidence without changing their assertions.
