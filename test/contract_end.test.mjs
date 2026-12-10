@@ -172,5 +172,19 @@ test('the card and the contracts list show the contract end the contract screen 
     assert.ok(v.terms.install_start.value && v.terms.contract_end);
     assert.equal(row.install_from, v.terms.install_start.value, '„Монтаж от“ from the engine');
     assert.equal(contractEnd(row), v.terms.contract_end, '„Краен срок“ from the engine');
+    // a calendar-day contract: the list's end is the term the contract screen computes from the advance, not the typed date
+    const s2 = await seedOffer(t); await a.post(`/api/offers/${s2.offer.id}/confirm`); t.sync();
+    const p2 = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
+    const c2 = (await a.get(`/api/projects/${p2}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${p2}/contract`, { days_unit: 'calendar', advance_pct: 50, prod_delivery_days: 20, install_days: 19, row_version: c2.row_version })).status, 200);
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${p2}/contract/${x}`, {})).status, 200, x);
+    assert.equal((await a.post(`/api/projects/${p2}/contract/sign`, { signed_on: '2026-12-01', install_start: '2026-12-10', install_deadline: '2026-12-20' })).status, 200); t.sync();
+    const pf = t.db.prepare("SELECT id FROM proformas WHERE project_id = ? AND kind = 'advance'").get(p2).id;
+    assert.equal((await a.post(`/api/proformas/${pf}/paid`, { paid_at: '2026-12-03' })).status, 200); t.sync();
+    const v2 = (await a.get(`/api/projects/${p2}/contract`)).data, row2 = (await a.get('/api/contracts')).data.find(r => r.project_id === p2);
+    assert.equal(v2.final_deadline, '2027-01-11', '03.12 + 20 + 19 days');
+    assert.equal(row2.final_deadline, v2.final_deadline);
+    assert.equal(contractEnd(row2), '2027-01-11');
+    assert.equal(row2.install_from, '2026-12-10', 'calendar days: the typed montage start');
   } finally { await t.stop(); }
 });

@@ -20,6 +20,21 @@ export function termsFor(db, c, payments = null, today = localToday()) {
 }
 export { confirmedFact };
 
+/** §14.3: a calendar-day contract's computed term — it runs from the day the advance is complete in the ledger (a contract
+ *  without an advance, from its signing) and ends after the production/delivery and montage days; empty until both are known.
+ *  The one rule the contract screen („СРОК НА ДОГОВОРА“) and the contracts list read (second review 10.12.2026, C12: the list
+ *  built the whole contract view per row to read it). `payments` are the contract's milestones. */
+export function calendarTerm(c, payments) {
+  const adv = payments.find(p => p.kind === 'advance');
+  const start = adv?.paid_at || (c.status === 'signed' && adv && adv.gross === 0 ? c.signed_on : null);
+  const days = (a, n) => new Date(Date.parse(a) + Math.round(Number(n)) * 86400000).toISOString().slice(0, 10);
+  return { start, end: start && c.prod_delivery_days != null && c.install_days != null ? days(days(start, c.prod_delivery_days), c.install_days) : null };
+}
+/** The contract's end as the contract screen shows it: the engine's end by kind for working days, the computed term for
+ *  calendar days. `payments`/`terms` may be passed when the caller already has them. */
+export function contractTermEnd(db, c, payments = milestones(db, c.id), terms = termsFor(db, c, payments)) {
+  return terms ? terms.contract_end ?? null : calendarTerm(c, payments).end;
+}
 /** The contract dates every reader outside the contract screen shows (tasks, linear schedule, supplier orders, project card):
  *  for a working-day contract the engine's (empty until Ден 0), for a calendar-day one the dates typed on the contract.
  *  One function, so no reader keeps a second copy of the rule. `terms` may be passed when the caller already has them.

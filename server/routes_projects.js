@@ -11,7 +11,7 @@ import { humanAudit, humanEvent } from './human.js';
 import { lineMaterials } from './materials.js';
 import { amendmentsOf, decideExtraWork, closeAmendment } from './amendments.js';
 import { contractCalendar } from './calendar.js';
-import { termsFor, contractDates } from './terms.js';
+import { termsFor, contractDates, calendarTerm, contractTermEnd } from './terms.js';
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
 import { registerEditor } from './editors.js';
 import { annexVersion } from './routes_brigade.js';
@@ -35,11 +35,11 @@ export default function mountProjects(app, db) {
     const adv = c.payments.find(p => p.kind === 'advance');
     c.advance_paid_at = adv?.paid_at || null;
     // a contract without an advance runs from its signing; with one, from the day the advance is complete in the ledger
-    c.deadline_start = c.advance_paid_at || (c.status === 'signed' && adv && adv.gross === 0 ? c.signed_on : null);
+    const term = calendarTerm(c, c.payments);   // one rule with the contracts list (server/terms.js)
+    c.deadline_start = term.start;
     c.unmatched_paid_at = c.payments.filter(p => p.unmatched_date).map(p => ({ kind: p.kind, label: p.label, date: p.unmatched_date }));
     const days = (a, n) => new Date(Date.parse(a) + Math.round(Number(n)) * 86400000).toISOString().slice(0, 10);
-    c.final_deadline = c.deadline_start && c.prod_delivery_days != null && c.install_days != null
-      ? days(days(c.deadline_start, c.prod_delivery_days), c.install_days) : null;
+    c.final_deadline = term.end;
     // §14.3: delivery deadline anchors to the real advance payment once paid; before that the typed date is only a forecast.
     // Once the advance is real, a missing production term means "not specified yet" — the stale typed date must not pose as a forecast.
     c.delivery_due = c.deadline_start
@@ -99,8 +99,8 @@ export default function mountProjects(app, db) {
   app.get('/api/contracts', h(req => { need(req.user, 'contracts'); return scopeRows(db, req.user, db.prepare(`SELECT c.*, p.code AS project_code, p.name AS project_name, cu.name AS customer_name,
     (SELECT COALESCE(SUM(qty * unit_price), 0) FROM project_lines l WHERE l.project_id = c.project_id AND l.removed = 0) AS total
     FROM contracts c JOIN projects p ON p.id = c.project_id JOIN customers cu ON cu.id = p.customer_id ORDER BY c.id DESC`).all())
-    .map(r => { const v = contractView(r.project_id);
-      return { ...r, install_from: contractDates(db, v, v.terms).install_start, final_deadline: v.final_deadline }; }); }));
+    .map(r => { const payments = milestones(db, r.id), terms = termsFor(db, r, payments);   // the dates only, not the whole view
+      return { ...r, install_from: contractDates(db, r, terms).install_start, final_deadline: contractTermEnd(db, r, payments, terms) }; }); }));
   app.get('/api/projects/:pid/contract', h(req => { need(req.user, 'contracts'); needProject(db, req.user, req.params.pid); return contractView(Number(req.params.pid)); }));
   // R-M1: the „Договори“ module opens one contract per screen; the alias resolves the contract's project and
   // returns the very same view — there is no second copy of the contract logic.
