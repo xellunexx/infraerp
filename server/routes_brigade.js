@@ -309,7 +309,7 @@ export default function mountBrigade(app, db) {
     needField(req, Number(req.params.pid), { resource: 'documents' });
     return db.prepare(`${docView} WHERE d.project_id = ? ORDER BY d.shared_with_brigade DESC, d.id DESC`).all(Number(req.params.pid))
       .map(d => { const versions = docVersions(d.id); return { ...d, versions, uploaded_by_name: versions.at(-1)?.uploaded_by_name || d.created_by_name,
-        annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id).n }; });
+        annex_terms_pending: db.prepare("SELECT COUNT(*) n FROM document_facts WHERE document_id = ? AND version = ? AND fact = 'annex_terms' AND status = 'proposed'").get(d.id, d.current_version).n }; });
   }));
   // §8.3: the annex review window reads what the file proposed — facts of one document, newest first
   app.get('/api/documents/:id/facts', h(req => {
@@ -351,13 +351,15 @@ export default function mountBrigade(app, db) {
       if (!table || entityId == null || !db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(entityId)) throw bad('Невалидна връзка към обект');
     }
     // the same place = same project, same link (contract, appendix, …) and same section: a file is never a second document
-    // there. Without the section a working file in Б named like the signed contract became a version of the signed contract
+    // there. Without the section a working file in Б named like the signed contract became a version of the signed contract.
+    // The same document = the same place, the same kind and the same file name: without the kind an appendix scan named like
+    // the contract scan became v2 of the contract (review 10.12.2026). The same bytes are refused anywhere in the place.
     const sha = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
     const here = db.prepare(`SELECT d.*, v.version AS v_version, v.sha256, v.filename FROM documents d JOIN document_versions v ON v.document_id = d.id
       WHERE d.project_id = ? AND d.entity_type IS ? AND d.entity_id IS ? AND d.section IS ? ORDER BY d.id, v.version`).all(pid, entityType, entityId, section);
     const dup = here.find(x => x.sha256 === sha);
     if (dup) throw bad(`Този файл вече е качен: „${dup.title}“ (v${dup.v_version}).`);
-    const sameName = here.filter(x => x.v_version === x.current_version).find(x => x.filename === String(req.file.originalname || ''));
+    const sameName = here.filter(x => x.v_version === x.current_version && x.category === category).find(x => x.filename === String(req.file.originalname || ''));
     if (sameName) return await addVersion(req, db.prepare('SELECT * FROM documents WHERE id = ?').get(sameName.id));
     const ext = (String(req.file.originalname || '').match(/\.([a-z0-9]{1,8})$/i)?.[1] || 'bin').toLowerCase();
     const stored = `${crypto.randomUUID()}.${ext}`;

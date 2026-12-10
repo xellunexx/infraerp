@@ -245,7 +245,8 @@ export default function mountProjects(app, db) {
     // one annex at a time, each file once: every change is computed against the contract as it stands, so a second annex
     // waiting beside the first would be judged against values the first is about to change
     const annexes = db.prepare("SELECT code, status, changes FROM amendments WHERE project_id = ? AND kind = 'annex_terms' AND status IN ('pending', 'approved')").all(pid);
-    const same = annexes.find(x => JSON.parse(x.changes || '{}')._document === doc.id);
+    // an annex is one version of a file: a later version (a second annex saved under the first one's name) is a new annex
+    const same = annexes.find(x => { const ch = JSON.parse(x.changes || '{}'); return ch._document === doc.id && (ch._version == null || ch._version === doc.current_version); });
     if (same) throw bad(`Този анекс вече е приложен (${same.code})`);
     const waiting = annexes.find(x => x.status === 'pending');
     if (waiting) throw bad(`Анекс ${waiting.code} чака одобрение — първо се решава той`);
@@ -267,11 +268,11 @@ export default function mountProjects(app, db) {
     if (!Object.keys(changes).length) throw bad('Няма промяна за прилагане');
     const code = nextCode(db, 'ANX');
     const id = Number(db.prepare(`INSERT INTO amendments(code, project_id, kind, title, description, changes, status, created_by, amount) VALUES (?,?, 'annex_terms', ?,?,?, 'pending', ?, ?)`)
-      .run(code, pid, `Анекс към ${c.code}`, null, JSON.stringify({ ...changes, _document: doc.id }), req.user.id, changes.total_net?.new ?? null).lastInsertRowid);
+      .run(code, pid, `Анекс към ${c.code}`, null, JSON.stringify({ ...changes, _document: doc.id, _version: doc.current_version }), req.user.id, changes.total_net?.new ?? null).lastInsertRowid);
     audit(db, req.user, { project_id: pid, entity_type: 'amendment', entity_id: id, action: 'request', after: { code, kind: 'annex_terms', changes }, module: 'contracts' });
     // the person confirmed the rows: the file's reading is decided (what they confirmed, not what was read), the proposal closes
-    db.prepare("UPDATE document_facts SET status = 'confirmed', value = ?, decided_by = ?, decided_at = datetime('now') WHERE document_id = ? AND fact = 'annex_terms' AND status = 'proposed'")
-      .run(JSON.stringify(rows), req.user.id, doc.id);
+    db.prepare("UPDATE document_facts SET status = 'confirmed', value = ?, decided_by = ?, decided_at = datetime('now') WHERE document_id = ? AND version = ? AND fact = 'annex_terms' AND status = 'proposed'")
+      .run(JSON.stringify(rows), req.user.id, doc.id, doc.current_version);
     emit(db, req.user, { type: 'amendment.requested', origin: 'contracts', project_id: pid, entity_type: 'amendment', entity_id: id, dedupe_key: `amendment.requested:${id}`,
       next: { code, title: `Анекс към ${c.code}`, amount: changes.total_net?.new ?? null, approver: 'Управител' }, approval_status: 'pending', affected: ['management'] });
     return db.prepare('SELECT * FROM amendments WHERE id = ?').get(id);
