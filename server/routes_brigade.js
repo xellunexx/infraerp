@@ -46,14 +46,21 @@ function factKindOf(text) {
   if (low.includes('готовност')) return 'readiness_date';
   return null;
 }
-// §8.3: an annex carries terms, not one date — every „N работни дни" is classified by the nearest keyword
-// (монтаж → install_days, производств → prod_delivery_days, доставк → internal_delivery_days) and every amount in
-// евро near „стойност" → total_net. Bulgarian numbers (27 910,02) parse with the space thousands and comma decimals.
+// §8.3: an annex carries terms, not one date — every „N работни дни" takes the term named in its own sentence
+// (монтаж → install_days, else производств → prod_delivery_days, else доставк → internal_delivery_days) and every amount
+// in евро near „стойност" → total_net. Bulgarian numbers (27 910,02) parse with the space thousands and comma decimals.
 const bgNum = s => { const n = Number(String(s).replace(/[ \s]/g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
+// a sentence ends at „. " (also after a clause number such as „2. "), „;" or a line break; dates like 01.12.2026 do not end it
+const SENTENCE_END = /\.\s|;|\n/g;
+function sentenceAround(low, from, to) {
+  let start = 0, end = low.length;
+  for (const b of low.matchAll(SENTENCE_END)) { if (b.index < from) start = b.index + b[0].length; else if (b.index >= to) { end = b.index; break; } }
+  return low.slice(start, end);
+}
 function annexTerms(text) {
   const low = text.toLowerCase(), out = {};
   for (const m of low.matchAll(/(\d{1,3})\s*работни дни/g)) {
-    const near = low.slice(Math.max(0, m.index - 100), m.index + m[0].length + 100);
+    const near = sentenceAround(low, m.index, m.index + m[0].length);
     const days = Number(m[1]);
     if (near.includes('монтаж')) out.install_days = days;
     else if (near.includes('производств')) out.prod_delivery_days = days;
