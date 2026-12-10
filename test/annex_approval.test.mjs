@@ -13,9 +13,9 @@ const docx = async text => {
   zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
   return zip.generateAsync({ type: 'nodebuffer' });
 };
-const upload = async (t, pid, buf, fields) => {
+const upload = async (t, pid, buf, fields, name = 'aneks-1.docx') => {
   const fd = new FormData();
-  fd.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'aneks-1.docx');
+  fd.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), name);
   for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));
   const cookie = (await fetch(t.base + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'password123' }) })).headers.get('set-cookie').split(';')[0];
   const r = await fetch(t.base + `/api/projects/${pid}/documents`, { method: 'POST', headers: { cookie }, body: fd });
@@ -77,5 +77,36 @@ test('an approved terms annex leaves the Manager\'s approval queue', async () =>
     assert.equal((await a.post(`/api/annex-terms/${am}/approve`, {})).status, 200); t.sync();
     assert.equal(await queue(), 0, 'decided: out of the queue');
     assert.equal(t.db.prepare("SELECT approval_status s FROM events WHERE type = 'amendment.requested' AND entity_id = ?").get(am).s, 'approved');
+  } finally { await t.stop(); }
+});
+
+// част 3 т.3: a confirmed annex is closed. The file's proposal stayed „proposed“ for good: the card kept „предлага промени“,
+// Section А kept „прегледай и приложи“, and the same file could be applied again as a second pending annex.
+test('confirming an annex closes its proposal; one annex waits at a time and a file is applied once', async () => {
+  const t = await start();
+  try {
+    const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+    const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+    for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' })).status, 200); t.sync();
+    const up = await upload(t, pid, await docx('АНЕКС №1. Срокът за монтаж се променя на 25 работни дни.'), { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid });
+    const up2 = await upload(t, pid, await docx('АНЕКС №2. Срокът за монтаж се променя на 30 работни дни.'), { title: 'Анекс №2', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid }, 'aneks-2.docx');
+    const pending = async () => (await a.get(`/api/projects/${pid}/documents`)).data.find(d => d.id === up.data.id).annex_terms_pending;
+    assert.equal(await pending(), 1);
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { install_days: 25 } })).status, 200);
+    assert.equal(await pending(), 0, 'the proposal is closed by the confirm');
+    assert.equal(t.db.prepare("SELECT status FROM document_facts WHERE document_id = ? AND fact = 'annex_terms'").get(up.data.id).status, 'confirmed');
+    const again = await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { install_days: 26 } });
+    assert.equal(again.status, 400, 'the same file is not applied twice');
+    const other = await a.post(`/api/projects/${pid}/annexes/${up2.data.id}/apply`, { rows: { install_days: 30 } });
+    assert.equal(other.status, 400, 'a second annex waits until the first is decided');
+    assert.match(other.data.error, /ANX-\d+/);
+    assert.equal(t.db.prepare("SELECT COUNT(*) n FROM amendments WHERE kind = 'annex_terms'").get().n, 1);
+    const am = t.db.prepare("SELECT id FROM amendments WHERE kind = 'annex_terms'").get().id;
+    assert.equal((await a.post(`/api/annex-terms/${am}/approve`, {})).status, 200);
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${up.data.id}/apply`, { rows: { install_days: 26 } })).status, 400, 'still applied once after the approval');
+    assert.equal((await a.post(`/api/projects/${pid}/annexes/${up2.data.id}/apply`, { rows: { install_days: 30 } })).status, 200, 'the next annex goes once the first is decided');
   } finally { await t.stop(); }
 });

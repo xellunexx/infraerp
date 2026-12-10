@@ -34,7 +34,7 @@ function DocFacts({ doc, pid, write, onChange }: { doc: any; pid: number; write:
     {rows.map((f: any) => <div key={f.id} className="row" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
       <span className="small muted" style={{ minWidth: 170 }}>{FACT_LABEL[f.fact] || f.fact}</span>
       {f.fact === 'annex_terms'
-        ? <span className="small">{f.status === 'proposed' ? <>Анексът е прочетен — <Link to={`/projects/${pid}?tab=contract`}>прегледай и приложи</Link></> : f.status === 'confirmed' ? 'приложен' : 'отхвърлен'}</span>
+        ? <span className="small">{f.status === 'proposed' ? <>Анексът е прочетен — <Link to={`/projects/${pid}?tab=contract`}>прегледай и приложи</Link></> : f.status === 'confirmed' ? <>потвърден — <Link to={`/projects/${pid}?tab=contract`}>виж анекса</Link></> : 'отхвърлен'}</span>
         : f.status === 'proposed' && write
           ? <>
             <input type="date" value={edit[f.id]?.value ?? f.value ?? ''} disabled={busy} onChange={e => setEdit({ ...edit, [f.id]: { value: e.target.value, bilateral: edit[f.id]?.bilateral ?? false } })} />

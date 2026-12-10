@@ -233,6 +233,13 @@ export default function mountProjects(app, db) {
     if (c.status !== 'signed') throw bad('Анекс се прилага към подписан договор');
     const doc = db.prepare('SELECT * FROM documents WHERE id = ? AND project_id = ?').get(Number(req.params.docId), pid);
     if (!doc) throw new HttpError(404, 'Няма такъв документ');
+    // one annex at a time, each file once: every change is computed against the contract as it stands, so a second annex
+    // waiting beside the first would be judged against values the first is about to change
+    const annexes = db.prepare("SELECT code, status, changes FROM amendments WHERE project_id = ? AND kind = 'annex_terms' AND status IN ('pending', 'approved')").all(pid);
+    const same = annexes.find(x => JSON.parse(x.changes || '{}')._document === doc.id);
+    if (same) throw bad(`Този анекс вече е приложен (${same.code})`);
+    const waiting = annexes.find(x => x.status === 'pending');
+    if (waiting) throw bad(`Анекс ${waiting.code} чака одобрение — първо се решава той`);
     const rows = req.body?.rows;
     if (!rows || typeof rows !== 'object' || Array.isArray(rows) || !Object.keys(rows).length) throw bad('Потвърдете редовете за прилагане — нищо не се прилага само по себе си');
     const changes = {};
@@ -253,6 +260,9 @@ export default function mountProjects(app, db) {
     const id = Number(db.prepare(`INSERT INTO amendments(code, project_id, kind, title, description, changes, status, created_by, amount) VALUES (?,?, 'annex_terms', ?,?,?, 'pending', ?, ?)`)
       .run(code, pid, `Анекс към ${c.code}`, null, JSON.stringify({ ...changes, _document: doc.id }), req.user.id, changes.total_net?.new ?? null).lastInsertRowid);
     audit(db, req.user, { project_id: pid, entity_type: 'amendment', entity_id: id, action: 'request', after: { code, kind: 'annex_terms', changes }, module: 'contracts' });
+    // the person confirmed the rows: the file's reading is decided (what they confirmed, not what was read), the proposal closes
+    db.prepare("UPDATE document_facts SET status = 'confirmed', value = ?, decided_by = ?, decided_at = datetime('now') WHERE document_id = ? AND fact = 'annex_terms' AND status = 'proposed'")
+      .run(JSON.stringify(rows), req.user.id, doc.id);
     emit(db, req.user, { type: 'amendment.requested', origin: 'contracts', project_id: pid, entity_type: 'amendment', entity_id: id, dedupe_key: `amendment.requested:${id}`,
       next: { code, title: `Анекс към ${c.code}`, amount: changes.total_net?.new ?? null, approver: 'Управител' }, approval_status: 'pending', affected: ['management'] });
     return db.prepare('SELECT * FROM amendments WHERE id = ?').get(id);
