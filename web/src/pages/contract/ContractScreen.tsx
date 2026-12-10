@@ -45,6 +45,7 @@ export function ContractScreen({ id }: { id: number }) {
   const { state } = useAuth();
   const { run, busy } = useAction();
   const [pin, setPin] = useState<{ field: string; value: string; reason: string } | null>(null);
+  const [signF, setSignF] = useState<any | null>(null);
   const d = c.data;
   if (!d) return <>
     <div className="page-head"><h1>Договор</h1><span className="spacer" /><Link to="/contracts" className="muted">← Всички договори</Link></div>
@@ -77,6 +78,11 @@ export function ContractScreen({ id }: { id: number }) {
   const openPin = (field: string, term: any) => setPin({ field, value: term?.override?.value || term?.value || '', reason: '' });
   const clearPin = (field: string) => run(async () => { await api.del(`/projects/${pid}/contract/terms/${field}`); await c.reload(); }, 'Срокът е върнат към формулата');
 
+  // 1.1: the contract's own lifecycle — the same server actions and rights as before the screen moved here
+  const act = (name: string, body: any = {}, ok?: string) => run(async () => { await api.post(`/projects/${pid}/contract/${name}`, body); await c.reload(); }, ok);
+  const openSign = () => setSignF({ signed_on: new Date().toISOString().slice(0, 10), install_start: d.install_start || '', install_deadline: d.install_deadline || '', ...(d.advance_set ? {} : { advance_pct: '' }) });
+  const signReady = signF && signF.signed_on && (working || (signF.install_start && signF.install_deadline)) && signF.advance_pct !== '';
+
   const supplyOnly = d.subject_kind === 'supply_only';
   const serviceOnly = d.subject_kind === 'service_only';
   const progressPct = d.progress_pct ?? 0;
@@ -86,8 +92,13 @@ export function ContractScreen({ id }: { id: number }) {
     <div className="page-head">
       <h1>Договор {d.code}</h1>
       <span className="spacer" />
+      {draft && <button className="primary" disabled={busy} onClick={() => act('submit', {}, 'Договорът е изпратен за одобрение')}>Изпрати за одобрение</button>}
+      {d.status === 'review' && write && <button disabled={busy} onClick={() => { const note = window.prompt('Причина за връщане:'); if (note != null) act('return', { note }, 'Договорът е върнат за корекция'); }}>Върни за корекция</button>}
+      {d.status === 'review' && can('approvals', 'approve') && <button className="primary" disabled={busy} onClick={() => act('approve', {}, 'Договорът е одобрен. Създадена е версия 1.')}>Одобри</button>}
+      {d.status === 'approved' && write && <button className="primary" disabled={busy} onClick={openSign}>Отбележи като подписан</button>}
       <Link to="/contracts" className="muted">← Всички договори</Link>
     </div>
+    {d.status === 'review' && <div className="alert warn">Чака одобрение от Управител.{can('approvals', 'approve') ? '' : ' Управителят е уведомен.'}</div>}
     <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
       <span><b>Обект:</b> <Link to={`/projects/${pid}`}>{d.project_code} — {d.project_name}</Link></span>
       <span><b>Клиент:</b> {d.customer_name}</span>
@@ -216,6 +227,25 @@ export function ContractScreen({ id }: { id: number }) {
     <PaymentSchedule d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} />
 
     <ContractCalendar pid={d.project_id} reload={d} />
+
+    {signF && <Modal title={`Подписване на ${d.code}`} onClose={() => setSignF(null)}>
+      {working
+        ? <p className="muted">Сроковете се смятат в работни дни от Ден 0 ({Number(d.advance_pct) > 0 ? 'датата на осчетоводения аванс' : 'датата на подписване'}). Монтажът не се въвежда тук — изчислява се, щом има Ден 0.</p>
+        : <p className="muted">Договорът се брои в календарни дни: монтажният прозорец се уточнява при подписване и се записва в договора.</p>}
+      {Number(d.advance_pct) === 0 && d.advance_set ? <div className="alert">Без аванс сроковете текат от датата на подписване: качете двустранно подписания договор в Секция А и потвърдете датата и подписите на двете страни.</div> : null}
+      <div className="form c3">
+        <Field label="Дата на подписване"><input type="date" value={signF.signed_on} onChange={e => setSignF({ ...signF, signed_on: e.target.value })} /></Field>
+        {!working && <Field label="Начало на монтажа"><input type="date" value={signF.install_start} onChange={e => setSignF({ ...signF, install_start: e.target.value })} /></Field>}
+        {!working && <Field label="Краен срок за монтаж"><input type="date" value={signF.install_deadline} onChange={e => setSignF({ ...signF, install_deadline: e.target.value })} /></Field>}
+        {signF.advance_pct !== undefined && <Field label="Аванс % (0 = без аванс)"><input type="number" min="0" max="100" value={signF.advance_pct} onChange={e => setSignF({ ...signF, advance_pct: e.target.value })} /></Field>}
+      </div>
+      <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <button className="primary" disabled={busy || !signReady} onClick={() => run(async () => {
+          const body: any = { signed_on: signF.signed_on, ...(working ? {} : { install_start: signF.install_start, install_deadline: signF.install_deadline }), ...(signF.advance_pct !== undefined ? { advance_pct: Number(signF.advance_pct) } : {}) };
+          await api.post(`/projects/${pid}/contract/sign`, body); setSignF(null); await c.reload();
+        }, 'Договорът е подписан. Сроковете са активни.')}>Подпиши</button>
+      </div>
+    </Modal>}
 
     {pin && <Modal title="Ръчен срок" onClose={() => setPin(null)}>
       <p className="muted">Ръчната дата печели пред формулата и носи следа — кой, кога и защо я е задал. Зависимите срокове се пресмятат наново, освен ако и те не са заключени ръчно.</p>

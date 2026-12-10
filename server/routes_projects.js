@@ -11,6 +11,7 @@ import { humanAudit, humanEvent } from './human.js';
 import { lineMaterials } from './materials.js';
 import { amendmentsOf, decideExtraWork } from './amendments.js';
 import { contractCalendar } from './calendar.js';
+import { termsFor } from './terms.js';
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
 import { registerEditor } from './editors.js';
 
@@ -50,8 +51,7 @@ export default function mountProjects(app, db) {
     c.readiness_date = confirmedFact(c.id, 'readiness_date');
     const today = localToday();
     if (c.days_unit === 'working') {
-      c.terms = contractTerms(c, { milestones: c.payments, proformas: db.prepare('SELECT * FROM proformas WHERE project_id = ?').all(projectId), facts: { readiness_date: c.readiness_date },
-        overrides: activeOverrides(db, 'contract', c.id), today, cal: workCalendar(db), convention: setting(db, 'terms_day0_convention', 'A') });
+      c.terms = termsFor(db, c, c.payments, today);   // the one place the engine context is built (server/terms.js)
       c.deadline_start = c.terms.base_date.value;
       c.delivery_due = c.terms.delivery_deadline.value;
       c.delivery_due_real = !!c.terms.delivery_deadline.value && !c.terms.forecast;

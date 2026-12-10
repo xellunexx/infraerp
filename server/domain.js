@@ -2,6 +2,7 @@
 import { tx, nextCode } from './db.js';
 import { on, emit, notify, audit, reindex, bad, HttpError, setting } from './core.js';
 import { progressSummary, round2, consumption, scheduleStatus } from './calc.js';
+import { montageWindow } from './terms.js';
 import { validUntil } from './pricing.js';
 import { splitSchedule, grossOf, stageForProforma } from './payments.js';
 import { parseMaterials } from './materials.js';
@@ -102,7 +103,9 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     // защото печатните клаузи са заключени след изпращане и няма друг легален вход за тях.
     const instStart = c.install_start || install_start || null;
     const instEnd = c.install_deadline || install_deadline || null;
-    if (!instStart || !instEnd) throw bad('Въведете начало и краен срок за монтаж при подписване');
+    // a contract in working days takes its montage window from the engine after Ден 0 — a typed window would be a second
+    // source for the same dates; a calendar-day contract still fixes its window at signing
+    if (c.days_unit !== 'working' && (!instStart || !instEnd)) throw bad('Въведете начало и краен срок за монтаж при подписване');
     // the one date gate, before any comparison: 2026-02-31 would otherwise be signed and spread to the schedule and tasks
     for (const [d, label] of [[signed_on, 'Дата на подписване'], [instStart, 'Начало на монтажа'], [instEnd, 'Краен срок за монтаж']]) reqDate(d, label, { required: false });
     if (instEnd < instStart) throw bad('Крайният срок е преди началото на монтажа');
@@ -268,29 +271,43 @@ on('offer.confirmed', 'notify', (db, ev) => {
 
 on('contract.signed', 'activate_baseline', (db, ev) => {
   const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(ev.entity_id);
-  db.prepare("UPDATE projects SET status = 'preparation', planned_start = ?, planned_end = ?, row_version = row_version + 1 WHERE id = ?").run(c.install_start, c.install_deadline, c.project_id);
+  const w = montageWindow(db, c);   // working days: the engine's window (empty until Ден 0); calendar days: the typed one
+  db.prepare("UPDATE projects SET status = 'preparation', planned_start = ?, planned_end = ?, row_version = row_version + 1 WHERE id = ?").run(w.start, w.end, c.project_id);
   for (const code of ['contract_generation', 'contract_approval', 'project_card']) setStage(db, c.project_id, code, 'done');
   setStage(db, c.project_id, 'technical_review', 'active');
-  return { baseline_version: c.active_version, planned_start: c.install_start, planned_end: c.install_deadline };
+  return { baseline_version: c.active_version, planned_start: w.start, planned_end: w.end };
 });
 
-on('contract.signed', 'build_schedule', (db, ev) => {
-  const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(ev.entity_id);
-  const items = db.prepare('SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NULL ORDER BY sort, id').all(c.project_id);
+/** Dates the undated activities of the linear schedule one after another from the montage start. Used at signing and, for a
+ *  working-day contract, again when the engine first knows the montage window (the advance is booked). Idempotent. */
+export function dateSchedule(db, projectId, { deferredOnly = false } = {}) {
+  const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
+  if (!c || c.status !== 'signed') return { skipped: 'not signed' };
+  const w = montageWindow(db, c);
+  // after signing only a schedule that waited for Ден 0 is dated: a working-day contract none of whose activities has a date yet.
+  // Activities the technician added later without dates stay undated on purpose.
+  if (deferredOnly && (!w.engine || db.prepare('SELECT 1 FROM schedule_items WHERE project_id = ? AND start_date IS NOT NULL LIMIT 1').get(projectId))) return { skipped: 'schedule already dated' };
+  if (!w.start) return { deferred: 'montage start not known yet (Ден 0)' };
+  const items = db.prepare('SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NULL ORDER BY sort, id').all(projectId);
   const add = (d, n) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
-  let cur = c.install_start;
+  let cur = w.start;
   const upd = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ?, crew = ? WHERE id = ?');
   // once dated, every activity shows how many people work on it — the brigade size typed on the confirmed offer (Тъмния 3 т.8)
-  const crew = db.prepare("SELECT v.crew_size FROM offers o JOIN offer_versions v ON v.offer_id = o.id AND v.version = o.current_version WHERE o.project_id = ? AND o.status = 'confirmed'").get(c.project_id)?.crew_size;
+  const crew = db.prepare("SELECT v.crew_size FROM offers o JOIN offer_versions v ON v.offer_id = o.id AND v.version = o.current_version WHERE o.project_id = ? AND o.status = 'confirmed'").get(projectId)?.crew_size;
   for (const s of items) {
     const days = Math.max(1, parseInt(s.crew, 10) || 1);
     const end = add(cur, days - 1);
     upd.run(cur, end, cur, end, crew ? String(crew) : null, s.id);
     cur = add(end, 1);
   }
+  if (w.engine) db.prepare('UPDATE projects SET planned_start = COALESCE(planned_start, ?), planned_end = COALESCE(planned_end, ?), row_version = row_version + 1 WHERE id = ?').run(w.start, w.end, projectId);
   const last = items.length ? add(cur, -1) : null;
-  return { items: items.length, schedule_end: last, exceeds_deadline: !!(last && last > c.install_deadline) };
-});
+  return { items: items.length, schedule_end: last, exceeds_deadline: !!(last && w.end && last > w.end) };
+}
+on('contract.signed', 'build_schedule', (db, ev) => dateSchedule(db, db.prepare('SELECT project_id FROM contracts WHERE id = ?').get(ev.entity_id).project_id));
+// a booked advance is Ден 0 of a working-day contract: the montage window exists from now on, so the schedule gets its dates
+for (const type of ['contract.payment_recorded', 'proforma.paid'])
+  on(type, 'date_schedule_from_terms', (db, ev) => ev.project_id ? dateSchedule(db, ev.project_id, { deferredOnly: true }) : { skipped: 'no project' });
 
 on('contract.signed', 'open_procurement', (db, ev) => {
   const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(ev.entity_id);

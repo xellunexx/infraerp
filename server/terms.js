@@ -1,0 +1,28 @@
+// Сроковете на договор в работни дни — едно място, от което ги четат изгледът на договора, подписът и линейният график.
+// (Преди изгледът сглобяваше контекста сам, а линейният график ползваше ръчни дати — два източника за една дата.)
+import { setting, activeOverrides } from './core.js';
+import { milestones, localToday } from './payments.js';
+import { contractTerms, workCalendar } from './calc.js';
+
+const confirmedFact = (db, contractId, fact) => db.prepare(`SELECT value FROM document_facts WHERE entity_type = 'contract' AND entity_id = ? AND fact = ? AND status = 'confirmed'
+  ORDER BY id DESC LIMIT 1`).get(contractId, fact)?.value ?? null;
+
+/** Engine terms of a contract row, or null for a contract counted in calendar days. `payments` may be passed when the
+ *  caller already has milestones(db, c.id) — they are the same rows. */
+export function termsFor(db, c, payments = null, today = localToday()) {
+  if (!c || c.days_unit !== 'working') return null;
+  return contractTerms(c, {
+    milestones: payments || milestones(db, c.id),
+    proformas: db.prepare('SELECT * FROM proformas WHERE project_id = ?').all(c.project_id),
+    facts: { readiness_date: confirmedFact(db, c.id, 'readiness_date') },
+    overrides: activeOverrides(db, 'contract', c.id), today, cal: workCalendar(db), convention: setting(db, 'terms_day0_convention', 'A'),
+  });
+}
+export { confirmedFact };
+
+/** The montage window a project plans with: the engine's for a working-day contract, the typed one otherwise. */
+export function montageWindow(db, c) {
+  const t = termsFor(db, c);
+  if (t) return { start: t.install_start?.value ?? null, end: t.install_end?.value ?? t.delivery_deadline?.value ?? null, engine: true };
+  return { start: c?.install_start ?? null, end: c?.install_deadline ?? null, engine: false };
+}
