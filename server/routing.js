@@ -23,7 +23,9 @@ const taskPeople = (db, ev) => {
 
 export const ROUTING = {
   // ---- only in the timeline (catalogue, templates, sales pipeline, daily facts)
-  'customer.created': FEED, 'customer.updated': FEED, 'product.created': FEED, 'product.updated': FEED,
+  'customer.created': FEED, 'customer.updated': FEED, 'product.created': FEED, 'product.updated': FEED, 'supplier.created': FEED,
+  // a Council of Ministers rest/work day: timeline only until the operator names the recipients (Добавка 10.12.2026, Ж1)
+  'holiday.changed': FEED,
   'smr.created': FEED, 'smr.updated': FEED, 'smr.recipe_changed': FEED,
   'offer_template.created': FEED, 'offer_template.updated': FEED, 'catalog.attached': FEED,
   'inquiry.created': FEED, 'inquiry.updated': FEED, 'offer.created': FEED, 'offer.updated': FEED,

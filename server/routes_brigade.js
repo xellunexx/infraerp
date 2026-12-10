@@ -5,7 +5,7 @@ import path from 'node:path';
 import multer from 'multer';
 import { readDocumentText } from './docread.js';
 import { tx, nextCode, FILES_DIR } from './db.js';
-import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, on } from './core.js';
+import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, onNotify } from './core.js';
 import { progressSummary } from './calc.js';
 import { h, pick, num, reqStr, reqDate, refId } from './app.js';
 import { registerEditor } from './editors.js';
@@ -474,7 +474,7 @@ export default function mountBrigade(app, db) {
 }
 
 // Събития -> известия до хора.
-on('issue.reported', 'notify_assignee', (db, ev) => {
+onNotify('issue.reported', 'notify_assignee', (db, ev) => {
   const i = db.prepare('SELECT i.code, p.code AS pcode FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?').get(ev.entity_id);
   if (!i) return { skipped: true };
   const dept = ev.next?.assigned_dept || 'technical';
@@ -482,20 +482,20 @@ on('issue.reported', 'notify_assignee', (db, ev) => {
     title: `Нов проблем ${i.code}${i.pcode ? ' — ' + i.pcode : ''}`,
     body: `${ev.next?.kind || ''}: ${ev.next?.title || ''}`.trim(), link: `/brigade/${ev.project_id}` });
 });
-on('issue.resolved', 'notify_reporter', (db, ev) => {
+onNotify('issue.resolved', 'notify_reporter', (db, ev) => {
   const i = db.prepare('SELECT i.code, i.reported_by, u.department AS rdept, p.code AS pcode FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN users u ON u.id = i.reported_by WHERE i.id = ?').get(ev.entity_id);
   if (!i) return { skipped: true };
   return notify(db, ev, { departments: i.rdept ? [i.rdept] : [], users: i.reported_by ? [i.reported_by] : [],
     title: `Проблем ${i.code} е решен${i.pcode ? ' — ' + i.pcode : ''}`,
     body: ev.next?.resolution || '', link: `/brigade/${ev.project_id}` });
 });
-on('document.shared', 'notify_brigadier', (db, ev) => {
+onNotify('document.shared', 'notify_brigadier', (db, ev) => {
   const d = db.prepare('SELECT d.title, p.code AS pcode, p.brigadier_id FROM documents d JOIN projects p ON p.id = d.project_id WHERE d.id = ?').get(ev.entity_id);
   if (!d) return { skipped: true };
   return notify(db, ev, { users: d.brigadier_id ? [d.brigadier_id] : [], departments: d.brigadier_id ? [] : ['brigadier'],
     title: `Документ за обекта ${d.pcode || ''}: ${d.title}`, body: 'Изпратен от офиса', link: `/brigade/${ev.project_id}?tab=docs` });
 });
-on('document.uploaded', 'notify_technical', (db, ev) => {
+onNotify('document.uploaded', 'notify_technical', (db, ev) => {
   const d = db.prepare('SELECT d.title, p.code AS pcode FROM documents d JOIN projects p ON p.id = d.project_id WHERE d.id = ?').get(ev.entity_id);
   if (!d) return { skipped: true };
   return notify(db, ev, { departments: ['technical'], title: `Нов документ: ${d.title}${d.pcode ? ' — ' + d.pcode : ''}`, link: `/brigade/${ev.project_id}` });

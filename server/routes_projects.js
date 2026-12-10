@@ -1,6 +1,6 @@
 // Договори + Картон на обекта (core view) + engine visibility, notifications, search.
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, on, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
+import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
 import { milestones, grossOf, localToday, stageStatus } from './payments.js';
 import { signContract, advancePct, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
@@ -760,7 +760,7 @@ export default function mountProjects(app, db) {
   }));
 }
 // a change of technician or brigadier is told to the person who takes over and to the one replaced
-on('project.assigned', 'notify_people', (db, ev) => {
+onNotify('project.assigned', 'notify_people', (db, ev) => {
   const [k] = Object.keys(ev.next || {}); if (!k) return { skipped: true };
   const p = db.prepare('SELECT code, name FROM projects WHERE id = ?').get(ev.project_id);
   const nm = id => id ? db.prepare('SELECT full_name FROM users WHERE id = ?').get(id)?.full_name || '—' : '—';

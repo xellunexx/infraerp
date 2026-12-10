@@ -1,6 +1,6 @@
 // Логистика: доставки до обект с артикели, техника (активи) и разпределението й по обекти, портфолио и обеден изглед.
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, on, setting } from './core.js';
+import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, onNotify, setting } from './core.js';
 import { withLinks } from './links.js';
 import { fulfilRequest } from './routes_warehouse.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
@@ -420,28 +420,28 @@ export default function mountLogistics(app, db) {
 }
 
 // Събития, които само уведомяват хора.
-on('delivery.created', 'notify_ops', (db, ev) => {
+onNotify('delivery.created', 'notify_ops', (db, ev) => {
   const d = db.prepare('SELECT d.code, p.code AS pcode FROM deliveries d JOIN projects p ON p.id = d.project_id WHERE d.id = ?').get(ev.entity_id);
   if (!d) return { skipped: true };
   return notify(db, ev, { departments: ['warehouse', 'technical', 'brigadier'],
     title: `Нова доставка ${d.code}${d.pcode ? ' — ' + d.pcode : ''}`,
     body: 'Планирана доставка до обект.', link: `/logistics?pid=${ev.project_id}` });
 });
-on('delivery.delivered', 'notify_site', (db, ev) => {
+onNotify('delivery.delivered', 'notify_site', (db, ev) => {
   const d = db.prepare('SELECT d.code, p.code AS pcode FROM deliveries d JOIN projects p ON p.id = d.project_id WHERE d.id = ?').get(ev.entity_id);
   if (!d) return { skipped: true };
   return notify(db, ev, { departments: ['brigadier', 'technical'],
     title: `Доставката ${d.code} е пристигнала${d.pcode ? ' — ' + d.pcode : ''}`,
     link: `/logistics?pid=${ev.project_id}` });
 });
-on('delivery.cancelled', 'notify_warehouse', (db, ev) => {
+onNotify('delivery.cancelled', 'notify_warehouse', (db, ev) => {
   const d = db.prepare('SELECT d.code, p.code AS pcode FROM deliveries d JOIN projects p ON p.id = d.project_id WHERE d.id = ?').get(ev.entity_id);
   if (!d) return { skipped: true };
   return notify(db, ev, { departments: ['warehouse'], severity: 'warn',
     title: `Доставката ${d.code} е отменена${d.pcode ? ' — ' + d.pcode : ''}`,
     link: `/logistics?pid=${ev.project_id}` });
 });
-on('asset.allocated', 'notify_technical', (db, ev) => {
+onNotify('asset.allocated', 'notify_technical', (db, ev) => {
   const a = db.prepare(`SELECT a.id, s.name AS asset_name, p.code AS pcode FROM asset_allocations a JOIN assets s ON s.id = a.asset_id JOIN projects p ON p.id = a.project_id WHERE a.id = ?`).get(ev.entity_id);
   if (!a) return { skipped: true };
   return notify(db, ev, { departments: ['technical', 'logistics'],

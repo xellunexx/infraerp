@@ -1,7 +1,7 @@
 // Плащания: единственният вход за пари по етап, проформа и поръчка. Договори/Логистика докладват, Счетоводство потвърждава.
 import crypto from 'node:crypto';
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, can, needProject, scopeRows, audit, record, emit, notify, on, updateRow } from './core.js';
+import { HttpError, bad, need, can, needProject, scopeRows, audit, record, emit, notify, onNotify, updateRow } from './core.js';
 import { milestones, proformaOpenSql, similarPayments, vatInside, ratePct, stageLabel } from './payments.js';
 import { bankDate, refuseSimilar, settleRow } from './ledger_rules.js';
 import { h, reqStr } from './app.js';
@@ -162,10 +162,10 @@ export default function mountPayments(app, db) {
 }
 
 const about = (db, ev) => db.prepare('SELECT t.*, p.code AS pcode FROM transactions t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?').get(ev.entity_id);
-on('payment.reported', 'notify_accounting', (db, ev) => { const t = about(db, ev); if (!t) return { skipped: true };
+onNotify('payment.reported', 'notify_accounting', (db, ev) => { const t = about(db, ev); if (!t) return { skipped: true };
   return notify(db, ev, { departments: ['accounting'], title: `Докладвано плащане ${t.code}${t.pcode ? ' — ' + t.pcode : ''}`, body: `${t.amount.toFixed(2)} с ДДС от ${t.tx_date}. Чака потвърждение по банка.`, link: '/accounting?tab=confirm' }); });
-on('payment.rejected', 'notify_reporter', (db, ev) => { const t = about(db, ev); if (!t) return { skipped: true };
+onNotify('payment.rejected', 'notify_reporter', (db, ev) => { const t = about(db, ev); if (!t) return { skipped: true };
   return notify(db, ev, { users: [t.created_by], severity: 'warn', title: `Плащане ${t.code} е отхвърлено${t.pcode ? ' — ' + t.pcode : ''}`, body: ev.next?.reason || '', link: `/projects/${t.project_id}?tab=contract` }); });
-on('contract.payment_recorded', 'notify_contracts', (db, ev) => { const t = about(db, ev); if (!t || ev.entity_type !== 'transaction') return { skipped: true };
+onNotify('contract.payment_recorded', 'notify_contracts', (db, ev) => { const t = about(db, ev); if (!t || ev.entity_type !== 'transaction') return { skipped: true };
   return notify(db, ev, { departments: t.direction === 'in' ? ['contracts', 'technical'] : ['logistics'], title: `${t.direction === 'in' ? 'Постъпило плащане' : 'Платено към доставчик'} ${t.code}${t.pcode ? ' — ' + t.pcode : ''}`,
     body: `Дата по банка: ${t.tx_date}.`, link: t.direction === 'in' ? `/projects/${t.project_id}?tab=contract` : '/logistics' }); });

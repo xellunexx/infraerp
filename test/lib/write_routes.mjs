@@ -52,6 +52,22 @@ export function writeRoutes(serverDir) {
 }
 
 /** Every event type emitted with a literal `type:` (emit) or recorded (record). */
+/** Every emit()/record() call with a literal type: where it is, and whether it names the departments to tell
+ *  (`affected:` with anything but a literal empty list; a variable counts as naming someone). */
+export function emitSites(serverDir) {
+  const out = [];
+  for (const f of fs.readdirSync(serverDir).filter(f => f.endsWith('.js'))) {
+    const s = fs.readFileSync(path.join(serverDir, f), 'utf8');
+    for (const m of s.matchAll(/(?<![\w$.])(emit|record)\s*\(/g)) {
+      if (/function\s+$/.test(s.slice(Math.max(0, m.index - 9), m.index))) continue;
+      const call = s.slice(m.index, match(s, m.index + m[0].length - 1, '(', ')') + 1);
+      const type = call.match(/(?<![\w$])type:\s*['`]([\w.:-]+)['`]/)?.[1];
+      if (type) out.push({ type, file: f, affected: /(?<![\w$])affected:\s*(?!\[\s*\])\S/.test(call) });
+    }
+  }
+  return out;
+}
+
 export function emittedTypes(serverDir) {
   const out = new Set();
   for (const f of fs.readdirSync(serverDir).filter(f => f.endsWith('.js'))) {

@@ -190,8 +190,13 @@ export function reindex(db, kind, refId, code, title, body = '') {
 }
 
 // ---------------------------------------------------------------- event engine
-const handlers = new Map(); // type -> [{ name, fn }]
-export function on(type, name, fn) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push({ name, fn }); }
+const handlers = new Map(); // type -> [{ name, fn, notifies }]
+/** A handler that does bookkeeping (dates, tasks, drafts). It never decides who is told: the fan-out still runs. */
+export function on(type, name, fn, { notifies = false } = {}) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push({ name, fn, notifies }); }
+/** A handler that sends the type's notice itself: the fan-out's `affected` fallback stands down for that type. */
+export function onNotify(type, name, fn) { on(type, name, fn, { notifies: true }); }
+/** Read-only, for the guard in test/slack_guard.test.mjs: the event types whose own handler sends the notice. */
+export function notifyingTypes() { return new Set([...handlers].filter(([, hs]) => hs.some(h => h.notifies)).map(([t]) => t)); }
 export const MAX_ATTEMPTS = 5;
 
 /** Д1: a write and its notice are one step — the audit row and the event, in the caller's transaction.
@@ -273,11 +278,11 @@ export function notify(db, ev, { departments = [], users = [], title, body = '',
 
 /** Д1: after the type's own handlers, tell whoever routing.js names. A type with a handler: only the extra people the map adds.
  *  A type with neither handler nor map entry: the departments the emit listed, as before. FEED = timeline only. */
-function fanOut(db, ev, hasHandler) {
+function fanOut(db, ev, handlerNotifies) {
   let r = recipientsOf(db, ev);
   if (r?.feed) return { feed: true };
   if (!r) {
-    if (hasHandler) return { skipped: 'the handler decides' };
+    if (handlerNotifies) return { skipped: 'the handler decides' };
     r = { departments: (JSON.parse(ev.affected_modules || '[]') || []).filter(d => DEPT_CODES.has(d)), users: [] };
   }
   if (!r.departments.length && !r.users.length) return { skipped: 'nobody to tell' };
@@ -300,7 +305,7 @@ export function processEvent(db, id) {
   let error = null;
   // the type's own handlers, then the fan-out by routing.js (the "Slack" rule: handlers add, they never silence the map)
   const own = handlers.get(ev.type) || [];
-  for (const h of [...own, { name: 'fan_out', fn: (d, e) => fanOut(d, e, own.length > 0) }]) {
+  for (const h of [...own, { name: 'fan_out', fn: (d, e) => fanOut(d, e, own.some(x => x.notifies)) }]) {
     const done = db.prepare("SELECT 1 FROM event_effects WHERE event_id = ? AND handler = ? AND status = 'ok'").get(id, h.name);
     if (done) continue;
     try {

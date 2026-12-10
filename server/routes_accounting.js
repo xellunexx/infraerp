@@ -1,7 +1,7 @@
 // Счетоводство: проформи, приходи/разходи, заявки за плащане с одобрение от Управител, настаняване, финансов преглед по обект и портфолио.
 import crypto from 'node:crypto';
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, setting, resolveApproval, setOverride } from './core.js';
+import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, onNotify, setting, resolveApproval, setOverride } from './core.js';
 import { withLinks } from './links.js';
 import { roleOf } from './roles.js';
 import { proformaState, orderDates, localToday, stageForProforma } from './payments.js';
@@ -694,14 +694,14 @@ export default function mountAccounting(app, db) {
 }
 
 // Събития, които само уведомяват хора (парите не се пипат тук).
-on('payment_request.created', 'notify_management', (db, ev) => {
+onNotify('payment_request.created', 'notify_management', (db, ev) => {
   const r = db.prepare('SELECT r.*, p.code AS pcode FROM payment_requests r LEFT JOIN projects p ON p.id = r.project_id WHERE r.id = ?').get(ev.entity_id);
   if (!r) return { skipped: true };
   return notify(db, ev, { departments: ['management'], severity: r.exceptional ? 'warn' : 'info',
     title: `Заявка за плащане ${r.code}${r.pcode ? ' — ' + r.pcode : ''}`,
     body: `${r.payee}: ${r.amount}. ${r.reason || ''}`.trim(), link: '/accounting' });
 });
-on('payment_request.decided', 'notify_accounting', (db, ev) => {
+onNotify('payment_request.decided', 'notify_accounting', (db, ev) => {
   const r = db.prepare('SELECT r.*, p.code AS pcode FROM payment_requests r LEFT JOIN projects p ON p.id = r.project_id WHERE r.id = ?').get(ev.entity_id);
   if (!r) return { skipped: true };
   const st = ev.next?.status === 'approved' ? 'одобрена' : 'отхвърлена';

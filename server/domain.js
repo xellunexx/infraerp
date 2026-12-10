@@ -1,6 +1,6 @@
 // Phase 1 business operations and the event handlers that keep departments in sync.
 import { tx, nextCode } from './db.js';
-import { on, emit, notify, audit, reindex, bad, HttpError, setting } from './core.js';
+import { on, onNotify, emit, notify, audit, reindex, bad, HttpError, setting } from './core.js';
 import { progressSummary, round2, consumption, scheduleStatus, workCalendar, ADVANCE_DUE_WD } from './calc.js';
 import { montageWindow, contractDates } from './terms.js';
 import { validUntil } from './pricing.js';
@@ -283,7 +283,7 @@ on('offer.confirmed', 'create_contract_draft', (db, ev) => {
   return { contract_id: cid, code };
 });
 
-on('offer.confirmed', 'notify', (db, ev) => {
+onNotify('offer.confirmed', 'notify', (db, ev) => {
   const o = db.prepare('SELECT o.*, p.code AS pcode FROM offers o JOIN projects p ON p.id = o.project_id WHERE o.id = ?').get(ev.entity_id);
   ev.project_id = o.project_id;
   return notify(db, ev, { departments: ['contracts', 'technical', 'management'], title: `Потвърдена оферта ${o.code} → обект ${o.pcode}`,
@@ -341,7 +341,7 @@ on('contract.signed', 'open_procurement', (db, ev) => {
   return { tasks: 2 };
 });
 
-on('contract.signed', 'notify', (db, ev) => {
+onNotify('contract.signed', 'notify', (db, ev) => {
   const p = db.prepare('SELECT p.code, p.name, c.code AS ccode FROM projects p JOIN contracts c ON c.project_id = p.id WHERE p.id = ?').get(ev.project_id);
   const total = progressSummary(db, ev.project_id).contract_value;
   return notify(db, ev, { departments: ['technical', 'warehouse', 'logistics', 'accounting', 'management'], title: `Подписан договор ${p.ccode} — ${p.code}`,
@@ -352,7 +352,7 @@ on('contract.signed', 'notify', (db, ev) => {
 // Progress/consumption/schedule figures are computed on read, so the work after a
 // progress entry is watch-dogging: every alarm materializes as a tracked issue
 // (one open issue per product / КС line per kind), never a bare notification.
-on('progress.recorded', 'execution_watch', (db, ev) => {
+onNotify('progress.recorded', 'execution_watch', (db, ev) => {
   const pid = ev.project_id;
   if (!pid) return { skipped: true };
   const opened = [];
@@ -381,35 +381,35 @@ on('progress.recorded', 'execution_watch', (db, ev) => {
   return { issues_opened: opened.length, ids: opened };
 });
 
-on('progress.voided', 'notify', (db, ev) => notify(db, ev, { departments: ['accounting'], title: 'Анулиран дневен отчет',
+onNotify('progress.voided', 'notify', (db, ev) => notify(db, ev, { departments: ['accounting'], title: 'Анулиран дневен отчет',
   body: `Запис #${ev.prev?.entry_id} (${ev.prev?.qty} от ${ev.prev?.work_date}) е анулиран. Извършените количества се преизчисляват.`, link: `/technical/${ev.project_id}` }));
 
-on('schedule.changed', 'notify', (db, ev) => {
+onNotify('schedule.changed', 'notify', (db, ev) => {
   const n = ev.next || {};
   const body = n.added ? `Нова дейност „${n.name}“ (${n.start_date || '—'} → ${n.end_date || '—'}).`
     : `„${n.name}“: ${ev.prev?.start_date || '—'} → ${ev.prev?.end_date || '—'} става ${n.start_date || '—'} → ${n.end_date || '—'}.`;
   return notify(db, ev, { departments: ['brigadier', 'logistics'], title: 'Промяна в линейния график', body, link: `/technical/${ev.project_id}` });
 });
 
-on('task.assigned', 'notify', (db, ev) => {
+onNotify('task.assigned', 'notify', (db, ev) => {
   const n = ev.next || {};
   return notify(db, ev, { departments: [n.assignee_dept].filter(Boolean), users: [n.assignee_id].filter(Boolean),
     title: `Нова задача ${n.code || ''}`, body: n.title || '', link: ev.project_id ? `/projects/${ev.project_id}` : '/' });
 });
 
 // §14.7 reopen: the request goes to Management; the decision reaches every linked role.
-on('project.reopen_requested', 'notify', (db, ev) => {
+onNotify('project.reopen_requested', 'notify', (db, ev) => {
   const p = db.prepare('SELECT code, name FROM projects WHERE id = ?').get(ev.project_id);
   return notify(db, ev, { departments: ['management'], severity: 'warn', title: `Заявка за връщане на ${p?.code || 'обект'} към „${ev.next?.stage_code || ''}“`,
     body: ev.next?.reason || '', link: ev.project_id ? `/projects/${ev.project_id}` : '/' });
 });
-on('project.reopened', 'notify', (db, ev) => {
+onNotify('project.reopened', 'notify', (db, ev) => {
   const p = db.prepare('SELECT code FROM projects WHERE id = ?').get(ev.project_id);
   return notify(db, ev, { departments: ['technical', 'brigadier', 'accounting', 'logistics', 'warehouse', 'management'], severity: 'warn',
     title: `Обект ${p?.code || ''} е върнат в изпълнение (етап „${ev.next?.stage_code || ''}“)`, body: `Предишен статус: ${ev.prev?.status || '—'}`,
     link: ev.project_id ? `/projects/${ev.project_id}` : '/' });
 });
-on('project.reopen_decided', 'notify', (db, ev) => {
+onNotify('project.reopen_decided', 'notify', (db, ev) => {
   const p = db.prepare('SELECT code FROM projects WHERE id = ?').get(ev.project_id);
   const a = db.prepare("SELECT requested_by FROM approvals WHERE entity_type = 'project' AND entity_id = ? AND kind = 'project_reopen' ORDER BY id DESC").get(ev.project_id);
   return notify(db, ev, { departments: ['management'], users: [a?.requested_by], title: `Заявката за връщане на ${p?.code || 'обект'} е отхвърлена`,
@@ -417,25 +417,25 @@ on('project.reopen_decided', 'notify', (db, ev) => {
 });
 
 // ---- Склад: заявките и преносите достигат до хората, които ги чакат (§4 sync chain)
-on('material_request.submitted', 'notify', (db, ev) => {
+onNotify('material_request.submitted', 'notify', (db, ev) => {
   const p = db.prepare('SELECT code FROM projects WHERE id = ?').get(ev.project_id);
   return notify(db, ev, { departments: ['warehouse'], title: `Нова заявка ${ev.next?.code || ''}${p ? ' — ' + p.code : ''}`,
     body: `Позиции: ${ev.next?.items ?? '—'}; от: ${ev.next?.origin || 'manual'}`, link: '/warehouse' });
 });
 const requesterOf = (db, id) => db.prepare('SELECT code, requested_by FROM material_requests WHERE id = ?').get(id) || {};
-on('material_request.approved', 'notify', (db, ev) => {
+onNotify('material_request.approved', 'notify', (db, ev) => {
   const m = requesterOf(db, ev.entity_id);
   return notify(db, ev, { users: [m.requested_by], title: `Заявка ${m.code || ''} е одобрена — материалите са резервирани`, link: '/warehouse' });
 });
-on('material_request.fulfilled', 'notify', (db, ev) => {
+onNotify('material_request.fulfilled', 'notify', (db, ev) => {
   const m = requesterOf(db, ev.entity_id);
   return notify(db, ev, { users: [m.requested_by], title: `Заявка ${m.code || ''} е изпълнена — изписано от склада`, link: '/warehouse' });
 });
-on('material_request.cancelled', 'notify', (db, ev) => {
+onNotify('material_request.cancelled', 'notify', (db, ev) => {
   const m = requesterOf(db, ev.entity_id);
   return notify(db, ev, { users: [m.requested_by], severity: 'warn', title: `Заявка ${m.code || ''} е отменена`, link: '/warehouse' });
 });
-on('warehouse.transfer', 'notify', (db, ev) => {
+onNotify('warehouse.transfer', 'notify', (db, ev) => {
   const p = db.prepare('SELECT code FROM projects WHERE id = ?').get(ev.project_id);
   const n = ev.next || {};
   return notify(db, ev, { departments: ['logistics', 'warehouse'], title: `Пренос на ${n.product || 'материал'}: ${p?.code || ''} → ${n.to_project_code || ''}`,
