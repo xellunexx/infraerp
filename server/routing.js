@@ -26,6 +26,8 @@ export const ROUTING = {
   'customer.created': FEED, 'customer.updated': FEED, 'product.created': FEED, 'product.updated': FEED, 'supplier.created': FEED,
   // a Council of Ministers rest/work day: timeline only until the operator names the recipients (Добавка 10.12.2026, Ж1)
   'holiday.changed': FEED,
+  // the decision on a Section А reading: the date itself is announced by contract.updated; the reading stays on the timeline
+  'document.fact_confirmed': FEED, 'document.fact_rejected': FEED,
   'smr.created': FEED, 'smr.updated': FEED, 'smr.recipe_changed': FEED,
   'offer_template.created': FEED, 'offer_template.updated': FEED, 'catalog.attached': FEED,
   'inquiry.created': FEED, 'inquiry.updated': FEED, 'offer.created': FEED, 'offer.updated': FEED,

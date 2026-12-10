@@ -18,13 +18,18 @@ function upload(pid: number, fd: FormData) {
 }
 
 /** Facts read from one Section А file: proposed ones wait for a person; confirmed/rejected ones stay as history. */
-function DocFacts({ doc, pid, write, onChange }: { doc: any; pid: number; write: boolean; onChange: () => void }) {
+function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number; write: boolean; signed: boolean; onChange: () => void }) {
   const facts = useLoad<any[]>(`/documents/${doc.id}/facts`, [doc.current_version]);
   const { run, busy } = useAction();
   const [edit, setEdit] = useState<Record<number, { value: string; bilateral: boolean }>>({});
   const [manual, setManual] = useState<{ value: string; bilateral: boolean } | null>(null);
   const rows = (facts.data || []).filter((f: any) => f.version == null || f.version === doc.current_version);
   const hasSigned = rows.some((f: any) => f.fact === 'signed_date' && f.status !== 'rejected');
+  // т.8: until the contract is signed, the confirmed evidence of a contract file stays correctable — the date, and the mark
+  const confirmedDate = rows.find((f: any) => f.fact === 'signed_date' && f.status === 'confirmed');
+  const marked = rows.some((f: any) => f.fact === 'bilateral_signed' && f.status === 'confirmed');
+  const correctable = write && !signed && doc.category === 'contract' && !!confirmedDate;
+  const [fix, setFix] = useState<string | null>(null);
   const decide = (f: any, action: 'confirm' | 'reject') => run(async () => {
     const e = edit[f.id];
     await api.post(`/document-facts/${f.id}/${action}`, action === 'confirm' ? { value: e?.value ?? f.value, bilateral: f.fact === 'signed_date' ? !!e?.bilateral : undefined } : {});
@@ -58,6 +63,20 @@ function DocFacts({ doc, pid, write, onChange }: { doc: any; pid: number; write:
         <button className="ghost sm" onClick={() => setManual(null)}>Откажи</button>
       </div>
       : <button className="ghost sm" onClick={() => setManual({ value: '', bilateral: false })}>Въведи датата на сключване ръчно</button>)}
+    {correctable && <div className="row" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
+      {!marked && <button className="primary sm" disabled={busy} onClick={() => run(async () => {
+        await api.post(`/documents/${doc.id}/facts`, { fact: 'bilateral_signed' }); await facts.reload(); onChange();
+      }, 'Подписите на двете страни са отбелязани')}>Потвърди подписите на двете страни</button>}
+      {fix == null
+        ? <button className="ghost sm" disabled={busy} onClick={() => setFix(confirmedDate.value)}>Поправи датата</button>
+        : <>
+          <input type="date" value={fix} disabled={busy} onChange={e => setFix(e.target.value)} />
+          <button className="primary sm" disabled={busy || !fix || fix === confirmedDate.value} onClick={() => run(async () => {
+            await api.post(`/documents/${doc.id}/facts`, { fact: 'signed_date', value: fix }); setFix(null); await facts.reload(); onChange();
+          }, 'Датата е поправена')}>Запиши</button>
+          <button className="ghost sm" onClick={() => setFix(null)}>Откажи</button>
+        </>}
+    </div>}
   </div>;
 }
 
@@ -93,7 +112,7 @@ export function ContractDocuments({ d, onChange }: { d: any; onChange: () => voi
         <VersionLinks doc={r} />
         {v && <a className="btn sm" href={`/api/documents/${v.id}/file`} target="_blank" rel="noreferrer">Отвори</a>}
       </div>
-      {section === 'A' && <DocFacts doc={r} pid={pid} write={writeFacts} onChange={() => { docs.reload(); onChange(); }} />}
+      {section === 'A' && <DocFacts doc={r} pid={pid} write={writeFacts} signed={d.status === 'signed'} onChange={() => { docs.reload(); onChange(); }} />}
     </div>; })}</div>
     : <Empty title={section === 'A' ? 'Няма подписани документи' : section === 'B' ? 'Няма работни файлове' : 'Няма'} />;
 

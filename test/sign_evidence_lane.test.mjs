@@ -1,0 +1,70 @@
+// Добавка към „Договорът в екрана“ (10.12.2026), част 1 т.8: until the contract is signed, Управител/Договори can mark the
+// bilateral signature and correct the date on a Section А contract file. A date confirmed without the „двете страни“ tick
+// left no control at all: a 0%-advance contract could never be signed, and re-uploading the same file was refused as a duplicate.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import { start, seedOffer } from './helpers.mjs';
+
+const docx = async text => {
+  const zip = new JSZip();
+  zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+  return zip.generateAsync({ type: 'nodebuffer' });
+};
+const upload = async (t, pid, buf, fields, name = 'aneks-1.docx') => {
+  const fd = new FormData();
+  fd.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), name);
+  for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));
+  const cookie = (await fetch(t.base + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'password123' }) })).headers.get('set-cookie').split(';')[0];
+  const r = await fetch(t.base + `/api/projects/${pid}/documents`, { method: 'POST', headers: { cookie }, body: fd });
+  return { status: r.status, data: await r.json() };
+};
+
+
+
+async function zeroAdvance(t) {
+  const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
+  const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i, cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+  const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
+  assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 0, prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14, row_version: c0.row_version })).status, 200);
+  for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
+  const up = await upload(t, pid, await docx('ДОГОВОР № 1, сключен на 01.12.2026 г.'), { title: 'Договор', category: 'contract', section: 'A', entity_type: 'contract', entity_id: cid }, 'dogovor.docx');
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  const fact = t.db.prepare("SELECT id, value FROM document_facts WHERE document_id = ? AND fact = 'signed_date'").get(up.data.id);
+  assert.equal(fact.value, '2026-12-01');
+  return { a, pid, cid, doc: up.data.id, fact: fact.id };
+}
+const facts = (t, doc) => t.db.prepare("SELECT fact, value, status FROM document_facts WHERE document_id = ? AND status = 'confirmed' ORDER BY id").all(doc).map(r => [r.fact, r.value]);
+
+test('a date confirmed without the bilateral tick: the tick is added later and the contract signs', async () => {
+  const t = await start();
+  try {
+    const { a, pid, doc, fact } = await zeroAdvance(t);
+    assert.equal((await a.post(`/api/documents/${doc}/facts`, { fact: 'bilateral_signed' })).status, 400, 'no confirmed date yet');
+    assert.equal((await a.post(`/api/document-facts/${fact}/confirm`, { value: '2026-12-01', bilateral: false })).status, 200);
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' })).status, 400, 'the bilateral signature is still missing');
+    const mark = await a.post(`/api/documents/${doc}/facts`, { fact: 'bilateral_signed' });
+    assert.equal(mark.status, 200, JSON.stringify(mark.data));
+    assert.equal((await a.post(`/api/documents/${doc}/facts`, { fact: 'bilateral_signed' })).status, 400, 'marked once');
+    assert.deepEqual(facts(t, doc), [['signed_date', '2026-12-01'], ['bilateral_signed', '1']]);
+    const s = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01' });
+    assert.equal(s.status, 200, JSON.stringify(s.data));
+    assert.equal((await a.post(`/api/documents/${doc}/facts`, { fact: 'bilateral_signed' })).status, 400, 'nothing to mark on a signed contract');
+  } finally { await t.stop(); }
+});
+
+test('a confirmed date is corrected in place before signing: one date per file, the contract follows it', async () => {
+  const t = await start();
+  try {
+    const { a, pid, cid, doc, fact } = await zeroAdvance(t);
+    assert.equal((await a.post(`/api/document-facts/${fact}/confirm`, { value: '2026-12-01', bilateral: true })).status, 200);
+    const fix = await a.post(`/api/documents/${doc}/facts`, { fact: 'signed_date', value: '2026-12-02' });
+    assert.equal(fix.status, 200, JSON.stringify(fix.data));
+    assert.deepEqual(facts(t, doc), [['signed_date', '2026-12-02'], ['bilateral_signed', '1']], 'the same row, corrected');
+    assert.equal(t.db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(cid).signed_on, '2026-12-02');
+    const ev = t.db.prepare("SELECT new_value FROM events WHERE type = 'contract.updated' ORDER BY id DESC LIMIT 1").get();
+    assert.doesNotMatch(ev.new_value, /by_fact/, 'no raw keys in the notice');
+    assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-02' })).status, 200);
+    assert.equal(t.db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(cid).signed_on, '2026-12-02');
+  } finally { await t.stop(); }
+});

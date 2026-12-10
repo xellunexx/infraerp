@@ -413,9 +413,9 @@ export default function mountBrigade(app, db) {
     if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract') {
       const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(f.entity_id);
       updateRow(db, 'contracts', f.entity_id, { signed_on: value });
-      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, by_fact: f.id }, module: 'contracts' });
+      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
     }
-    record(db, req.user, { type: `document.fact_${status}`, project_id: pid, entity_type: 'document', entity_id: f.document_id, action: `fact_${status}`, after: { fact: f.fact, value }, module: 'contracts' });
+    record(db, req.user, { type: status === 'confirmed' ? 'document.fact_confirmed' : 'document.fact_rejected', project_id: pid, entity_type: 'document', entity_id: f.document_id, action: `fact_${status}`, after: { fact: f.fact, value }, module: 'contracts' });
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(f.id);
   };
   app.post('/api/document-facts/:id/confirm', h(req => tx(db, () => decideFact(req, 'confirmed'))));
@@ -426,15 +426,35 @@ export default function mountBrigade(app, db) {
     if (!d) throw new HttpError(404, 'Няма такъв документ');
     if (d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null) throw bad('Ръчна дата се въвежда само за договор в Секция А');
     if (d.project_id != null && !canSeeProject(db, req.user, d.project_id)) throw new HttpError(403, 'Нямате достъп до този обект');
-    if (req.body?.fact !== 'signed_date') throw bad('Невалиден факт');
+    // т.8 (Добавка 10.12.2026): the file's evidence stays correctable until the contract is signed — the date (one per file,
+    // corrected in place) and the bilateral mark on its own. A date confirmed without the tick left no control at all.
+    if (!['signed_date', 'bilateral_signed'].includes(req.body?.fact)) throw bad('Невалиден факт');
+    const confirmed = fact => db.prepare("SELECT * FROM document_facts WHERE document_id = ? AND version = ? AND fact = ? AND status = 'confirmed' ORDER BY id DESC").get(d.id, d.current_version, fact);
+    const ins = db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`);
+    const c = db.prepare('SELECT status, signed_on FROM contracts WHERE id = ?').get(d.entity_id);
+    const markBilateral = () => {
+      if (c?.status === 'signed') throw bad('Договорът е подписан — подписите на двете страни вече не се отбелязват');
+      if (confirmed('bilateral_signed')) throw bad('Подписите на двете страни вече са отбелязани');
+      const id = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id).lastInsertRowid);
+      record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed', after: { fact: 'bilateral_signed', value: true }, module: 'contracts' });
+      return id;
+    };
+    if (req.body.fact === 'bilateral_signed') {
+      if (!confirmed('signed_date')) throw bad('Първо потвърдете датата на сключване от файла');
+      return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(markBilateral());
+    }
     const value = String(req.body?.value || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
-    const ins = db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`);
-    const fid = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'signed_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
-    if (req.body?.bilateral === true) ins.run(d.id, d.current_version, 'contract', d.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id);
-    const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(d.entity_id);
+    const prev = confirmed('signed_date');
+    let fid;
+    if (prev) {
+      db.prepare("UPDATE document_facts SET value = ?, snippet = 'поправено ръчно', decided_by = ?, decided_at = datetime('now') WHERE id = ?").run(value, req.user.id, prev.id);
+      fid = prev.id;
+      record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed', before: { signed_date: prev.value }, after: { signed_date: value }, module: 'contracts' });
+    } else fid = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'signed_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
+    if (req.body?.bilateral === true && !confirmed('bilateral_signed')) markBilateral();
     updateRow(db, 'contracts', d.entity_id, { signed_on: value });
-    record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, by_fact: fid }, module: 'contracts' });
+    record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(fid);
   })));
 

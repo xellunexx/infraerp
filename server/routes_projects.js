@@ -468,7 +468,7 @@ export default function mountProjects(app, db) {
       const pct = num(b.pct) == null ? null : advancePct(num(b.pct));
       db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = ?, row_version = row_version + 1 WHERE id = ?').run(pct ?? 0, pct == null ? 0 : 1, c.id);
       record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: { advance_pct: c.advance_set ? c.advance_pct : null },
-        after: { advance_pct: pct, from: 'payment_plan' }, module: 'contracts' });
+        after: { advance_pct: pct, source: 'разплащателния график' }, module: 'contracts' });
     }
     // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct it
     if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(user, 'finance', 'write');

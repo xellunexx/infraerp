@@ -12,7 +12,7 @@ export const EVENT_LABEL = {
   'delivery.delivered': 'Доставката е пристигнала', 'delivery.cancelled': 'Отменена доставка', 'asset.allocated': 'Разпределена техника',
   'proforma.issued': 'Издадена проформа', 'proforma.paid': 'Платена проформа', 'proforma.cancelled': 'Анулирана проформа',
   'payment_request.created': 'Заявка за плащане', 'payment_request.decided': 'Решение по заявка за плащане', 'transaction.recorded': 'Запис в книгата',
-  'accommodation.recorded': 'Настаняване', 'document.uploaded': 'Качен документ', 'document.shared': 'Документ изпратен на бригадира', 'document.versioned': 'Нова версия на документ',
+  'accommodation.recorded': 'Настаняване', 'document.uploaded': 'Качен документ', 'document.fact_confirmed': 'Потвърдено от документ в Секция А', 'document.fact_rejected': 'Отхвърлено предложение от документ', 'document.shared': 'Документ изпратен на бригадира', 'document.versioned': 'Нова версия на документ',
   'change_request.created': 'Заявка за промяна',
   // Д1: every write has a name (server/routing.js)
   'customer.created': 'Нов клиент', 'customer.updated': 'Променен клиент', 'product.created': 'Нов продукт', 'product.updated': 'Променен продукт',
@@ -65,7 +65,7 @@ const FIELD = {
   site_address: 'Адрес', planned_date: 'Планирана дата', planned_start: 'Начало', planned_end: 'Край', start_date: 'Начало', end_date: 'Край',
   signed_on: 'Подписан на', install_start: 'Начало на монтажа', install_deadline: 'Краен срок за монтаж', paid_at: 'Платено на', tx_date: 'Дата',
   pct: '%', kind: 'Вид', payee: 'Получател', supplier: 'Доставчик', carrier: 'Превозвач', pallets: 'Палети', work_date: 'Дата на работа',
-  stage_code: 'Етап', advance_pct: 'Аванс %', total: 'Общо', total_value: 'Стойност', annex: 'По анекс', vat_pct: 'ДДС %', exceptional: 'Над лимита', size: 'Размер',
+  stage_code: 'Етап', advance_pct: 'Аванс %', total: 'Общо', total_value: 'Стойност', annex: 'По анекс', source: 'Източник', signed_date: 'Дата на сключване', bilateral_signed: 'Подписан от двете страни', vat_pct: 'ДДС %', exceptional: 'Над лимита', size: 'Размер',
   access_notes: 'Достъп', unloading_notes: 'Разтоварване', storage_notes: 'Съхранение', parking_notes: 'Паркиране', courier_office: 'Куриерски офис',
   payment_urgency: 'Спешност', materials: 'Материали', shared_with_brigade: 'За бригадира', crew: 'Хора', depends_on: 'Зависи от', items: 'Артикули',
   urgency: 'Спешност', body: 'Текст', install_days: 'Дни за монтаж', prod_delivery_days: 'Дни за производство и доставка', special: 'Специални условия',
