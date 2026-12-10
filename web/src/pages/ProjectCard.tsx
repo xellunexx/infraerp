@@ -431,7 +431,7 @@ function LogisticsTab({ logi, pid }: { logi: any; pid: number }) {
     <Card title="Напредък по доставчици (без цени)" pad={false} actions={<Link to={`/logistics?pid=${pid}`}>Управлявай в Логистика →</Link>}><Loader state={prog}><Table rows={prog.data?.rows || []} empty={<Empty title="Няма позиции" />} cols={[
       { key: 'supplier', title: 'Доставчик' }, { key: 'line_code', title: 'КС позиция', render: (r: any) => <>{r.line_code || r.project_line_id}<div className="small muted">{r.description}</div></> },
       { key: 'owner', title: 'Отговорник', render: (r: any) => r.owner === 'technical' ? 'Технически р-л' : 'Логистика' },
-      { key: 'status', title: 'Статус', render: (r: any) => <span className={r.late ? 'badge bad' : 'badge info'}>{r.status}</span> },
+      { key: 'status', title: 'Статус', render: (r: any) => <><span className={r.late ? 'badge bad' : 'badge info'}>{r.status}</span>{r.carrier ? <div className="small muted">Превозвач: {r.carrier}</div> : null}</> },
       { key: 'expected_date', title: 'Очаквана', render: (r: any) => fmtDate(r.expected_date) }, { key: 'real_date', title: 'Реална', render: (r: any) => fmtDate(r.real_date) },
     ]} /></Loader></Card>
     <Card title="Доставки"><div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}><span className="muted">Превозвачи, навла, транспортни документи и ППП се управляват централно в модула Логистика, без да се показват тук като финансови и спедиторски детайли.</span><Link to={`/logistics?tab=deliveries&pid=${pid}`} className="btn sm">Отвори доставките →</Link></div></Card>

@@ -197,7 +197,9 @@ export default function mountLogistics(app, db) {
         order_id: l.order_id || null, supplier_order_item_id: l.supplier_order_item_id || null, ordered_qty: l.ordered_qty || 0,
         phase: m?.ph.phase || 'not_ordered', status: m?.ph.label || ORDER_PHASE_LABELS.not_ordered, late: !!m?.ph.late,
         expected_date: trip?.expected_arrival || m?.terms.expected_arrival || m?.terms.ready_date || null,
-        real_date: trip?.delivered_on || m?.order.ready_confirmed_at || null };
+        real_date: trip?.delivered_on || m?.order.ready_confirmed_at || null,
+        // 1.7: who carries it, by name — next to „На път“ in the object tab (the contact and the freight stay in Логистика)
+        carrier: trip && trip.status !== 'cancelled' ? trip.carrier || null : null };
     });
     const clean = rows.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !/eur|price|cost|amount|freight|driver_contact|carrier_contact/.test(k))));
     return { rows: clean };

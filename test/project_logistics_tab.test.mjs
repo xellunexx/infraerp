@@ -30,6 +30,18 @@ test('object logistics tab is price-free, record-derived and project-scoped', as
     for (const r of res.data.rows) for (const k of Object.keys(r)) assert.doesNotMatch(k, /eur|price|cost|amount|freight|driver_contact|carrier_contact/);
     assert.equal(JSON.stringify(res.data).includes('0888'), false, 'no carrier contact leaks');
 
+    // 1.7 (10.12.2026): the trip is on its way — the row names the carrier next to „На път“; contact and price stay out
+    const trip = t.db.prepare('SELECT id, row_version FROM deliveries WHERE supplier_order_id = ?').get(or.data.id);
+    const today = new Date().toISOString().slice(0, 10);
+    const go = await lg.patch(`/api/deliveries/${trip.id}`, { carrier: 'Еконт', carrier_contact: '0888 111 222', freight_eur: 80, departure_date: today, status: 'in_transit', row_version: trip.row_version });
+    assert.equal(go.status, 200, JSON.stringify(go.data));
+    const moving = (await br.get(`/api/projects/${project.id}/logistics-progress`)).data.rows.find(r => r.project_line_id === line.id);
+    assert.deepEqual([moving.phase, moving.carrier], ['in_transit', 'Еконт']);
+    assert.equal(JSON.stringify(moving).includes('0888'), false, 'the carrier name only, never the contact');
+    for (const k of Object.keys(moving)) assert.doesNotMatch(k, /eur|price|cost|amount|freight|driver_contact|carrier_contact/);
+    const tab = (await import('node:fs')).readFileSync(new URL('../web/src/pages/ProjectCard.tsx', import.meta.url), 'utf8');
+    assert.ok(tab.includes('r.carrier'), 'the object tab renders it');
+
     const outside = await t.mkUser('brig2', 'brigadier');
     const denied = await outside.get(`/api/projects/${project.id}/logistics-progress`);
     assert.equal(denied.status, 403);
