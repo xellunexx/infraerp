@@ -277,7 +277,10 @@ export default function mountProjects(app, db) {
       // the remainder in proportion to their percents (the last one absorbs the rounding)
       const vat = Number(setting(db, 'vat_pct', '20'));
       const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
-      const booked = stages.filter(m => db.prepare('SELECT 1 FROM transactions WHERE contract_payment_id = ? LIMIT 1').get(m.id));
+      // „booked“ = what the plan itself counts for the stage (named, through its proforma, or reported), from the one reader:
+      // a payment booked on the proforma names no stage, yet it paid this one
+      const received = new Map(milestones(db, c.id).map(m => [m.id, (m.paid || 0) + (m.reported || 0)]));
+      const booked = stages.filter(m => received.get(m.id) > 0);
       const kept = Math.round(booked.reduce((s, m) => s + (m.amount || 0), 0) * 100) / 100;
       const open = stages.filter(m => !booked.includes(m) && m.pct != null);
       const remainder = Math.round((ch.total_net.new - kept - stages.filter(m => !booked.includes(m) && m.pct == null).reduce((s, m) => s + (m.amount || 0), 0)) * 100) / 100;
