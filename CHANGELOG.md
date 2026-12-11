@@ -113,6 +113,10 @@
   - Failing first: `annex_unit` test 4 (rewritten for the button) ran red on the menu-entry code (1 of 4 failed), then green.
   - Browser at 1440 px (temp server, the table row „… | 1500“ read as days): every read row showed „друга мярка“ next to its menu, and no menu held anything but fields. After pressing it on the 1500 row, it read „мярката от текста“ (pressed) and the menu offered „Стойност без ДДС“. Applied „Срок за монтаж 19 → 25 · Стойност без ДДС 6200 → 1500“, „чака одобрение“. No console errors.
   - No further agent check (operator, 11.12: finish today). Still open from the check above: a row whose unit was read wrong takes a term in one pick, because its menu offers only terms.
+- **Live 11.12.2026 (operator: merge, push to GitHub, deploy today):** `main` fast-forwarded to 35114cd (da1bd38..35114cd) and pushed with `feat/contract-screen`. Deployed to the VM with `deploy-to-vm.ps1`; database snapshot `pre-deploy-20261211-113851.db`, integrity ok.
+  - **Outage, about 2–3 minutes:** the new code imports `word-extractor`, `pdfjs-dist`, `tesseract.js` and `@napi-rs/canvas`. The deploy script copied `package.json` but never installed packages, so the service failed with `ERR_MODULE_NOT_FOUND: word-extractor` and restarted in a loop. `npm install --omit=dev` on the VM brought it back: `auth/state` 200 after 2 s.
+  - **Root cause fixed in `deploy-to-vm.ps1` (outside git):** a new step „Dependencies“ between copying and restarting runs `npm install --omit=dev`, then `npm ls`. The deploy stops if either fails, before the restart.
+  - Measured on a second full run: `DEPLOY_RESULT=OK commit 35114cd`; snapshot `pre-deploy-20261211-114042.db`; `contract_payments` 14 rows before and after. The public site serves `index-BQSVsLkp.js`, which contains the button „друга мярка“ / „мярката от текста“.
 
 ## 2026-12-10 — Договорът в екрана: графикът до подписа пази решения; четецът на анекси — пренаписан, чака решение за подхода
 - **Cause (two illnesses, design `ДИЗАЙН-ГРАФИК-ДО-ПОДПИС-И-ЧЕТЕЦ-2026-12-10.md`, approved „Yes, both“):**
