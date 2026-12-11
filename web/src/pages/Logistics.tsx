@@ -4,7 +4,7 @@ import { api, fmtDate, fmtNum, today } from '../api';
 import { PaymentForm, orderChoices } from './PaymentForm';
 import { OrderForm } from './logistics/OrderForm';
 import { SupplierSelect, SuppliersTab } from './logistics/Suppliers';
-import { AllocationForm, DeliveryCard, LettersModal, ProjSelect, StatusBadge } from './logistics/DeliveryCard';
+import { AllocationForm, DeliveryCard, LettersModal, PAUSE_REASON, ProjSelect, StatusBadge } from './logistics/DeliveryCard';
 import { Card, Empty, Field, Loader, Modal, Status, Table, Tabs, useAction, useCan, useForm, useLoad, usePath, useLinkTab } from '../ui';
 
 // decision 13: a delivery typed by hand carries warehouse stock, a return or other goods; a supplier's goods travel as trips of their order
@@ -21,12 +21,17 @@ export function deliveryCols(withProject: boolean): any[] {
     { key: 'supplier', title: 'Доставчик', render: (r: any) => r.supplier_order_supplier || (r.supplier_order_id ? '—' : KIND[r.kind] || r.kind) },
     { key: 'items_summary', title: 'Позиции', render: (r: any) => <><b>{(r.items || []).length || r.items_count || 0} поз. ({fmtNum(r.items_qty ?? 0)} бр.)</b>
       <div className="small muted" style={{ whiteSpace: 'pre-line' }}>{r.items_summary || ''}</div></> },
-    { key: 'carrier', title: 'Превозвач / Навло', render: (r: any) => r.transport_by === 'supplier' ? <>{r.carrier || 'Транспорт от доставчик (вкл.)'}{r.carrier ? <div className="small muted">Транспорт от доставчик (вкл.)</div> : null}</>
+    // L2-26: the server's one text — the carrier, „Търси се превоз (<фирмата>)“, or „Транспорт от доставчик (вкл.)“; the freight with how it is invoiced
+    { key: 'carrier', title: 'Превозвач / Навло', render: (r: any) => r.carrier_text != null ? <>{r.carrier_text}{r.carrier && r.transport_by === 'supplier' ? <div className="small muted">Транспорт от доставчик (вкл.)</div> : null}
+      {r.freight_eur != null && r.freight_text ? <div className="small muted">{fmtNum(r.freight_eur)} € {r.freight_text}</div> : null}</>
+      : r.transport_by === 'supplier' ? <>{r.carrier || 'Транспорт от доставчик (вкл.)'}{r.carrier ? <div className="small muted">Транспорт от доставчик (вкл.)</div> : null}</>
       : <>{r.carrier || (r.status === 'planned' ? 'Търси се превоз' : '—')}{r.freight_eur != null ? <div className="small muted">{fmtNum(r.freight_eur)} €{r.freight_with_project ? ' (с проекта)' : ' (отд. ф-ра)'}</div> : null}</> },
     { key: 'departure_date', title: 'Тръгване', render: (r: any) => r.departure_date ? fmtDate(r.departure_date) : r.supplier_order_id && r.status === 'planned' ? <span className="muted">Чака товарене</span> : fmtDate(r.planned_date) },
     { key: 'dates', title: 'Очаквана / Реална', render: (r: any) => r.date ? <>{r.date_kind ? <span className="small muted">{r.date_kind}: </span> : null}<b>{fmtDate(r.date)}</b></> : '—' },
     { key: 'note', title: 'Бележка', render: (r: any) => <span className="small" style={{ whiteSpace: 'pre-line' }}>{[r.supplier_order_specifics && `Специфика: ${r.supplier_order_specifics}`, r.road_delay && `Забава на пътя: ${r.road_delay.reason}`, r.note, r.courier_office && `Офис: ${r.courier_office}`, r.access_notes && `Достъп: ${r.access_notes}`].filter(Boolean).join('\n') || '—'}</span> },
-    { key: 'status', title: 'Статус', render: (r: any) => <StatusBadge r={r} /> },
+    // decision 27 (review wf_406a3f68, L4): Logistics sees the contract's PAUSE in the list too, on a trip still to go
+    { key: 'status', title: 'Статус', render: (r: any) => <><StatusBadge r={r} />{r.contract?.pause && !['delivered', 'cancelled'].includes(r.status)
+      ? <div><span className="badge bad" title={(r.contract.pause.reasons || []).map((x: string) => PAUSE_REASON[x] || x).join(', ')}>ПАУЗА</span></div> : null}</> },
   ];
 }
 
@@ -52,14 +57,29 @@ export function Logistics() {
   const projects: any[] = port.data?.projects || [];
   const totals = port.data?.totals;
 
-  const [modal, setModal] = useState<null | { kind: string; row?: any; initialItems?: any[]; initialSupplierId?: number | string }>(null);
+  const [modal, setModal] = useState<null | { kind: string; row?: any; initialItems?: any[]; initialSupplierId?: number | string; focus?: 'docs' }>(null);
+  // L2-38: a link to an order (from the delivery card, the calendar) opens that order
+  const openedFocus = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (tab !== 'orders' || !focus || openedFocus.current === String(focus)) return;
+    const row = (orders.data || []).find((o: any) => String(o.id) === String(focus));
+    if (row) { openedFocus.current = String(focus); setModal({ kind: 'order', row }); }
+  }, [tab, focus, orders.data]);
   const close = () => setModal(null);
   const { run, busy } = useAction();
 
   // decision 13: only a delivery typed by hand moves by its status buttons; a trip of an order is driven from its card (ППП closes it)
   const deliveryAction = (r: any, status: string, label: string) => {
     if (!window.confirm(`${label} ${r.code}?`)) return;
-    run(async () => { await api.patch(`/deliveries/${r.id}`, { status, row_version: r.row_version }); reloadAll(); }, `${r.code}: ${label.toLowerCase()}`);
+    run(async () => {
+      try { await api.patch(`/deliveries/${r.id}`, { status, row_version: r.row_version }); }
+      catch (e: any) {
+        // decision 27 (review wf_406a3f68, L6): the contract's PAUSE — the trip leaves only when Logistics confirms it, as on the card
+        if (e?.status !== 409 || e?.data?.needs_confirm !== 'pause' || !window.confirm(`${e.message}\n\nТръгва ли стоката въпреки паузата?`)) throw e;
+        await api.patch(`/deliveries/${r.id}`, { status, row_version: r.row_version, confirm_pause: true });
+      }
+      reloadAll();
+    }, `${r.code}: ${label.toLowerCase()}`);
   };
   const patchLine = (line: any, body: any) => run(async () => {
     await api.patch(`/project-lines/${line.id}`, { ...body, row_version: line.row_version });
@@ -81,7 +101,7 @@ export function Logistics() {
     <Loader state={port}>
       {totals && <div className="grid g4" style={{ marginBottom: 14 }}>
         <div className="kpi"><div className="label">Доставки общо</div><div className="value">{totals.deliveries}</div></div>
-        <div className="kpi warn"><div className="label">В транзит</div><div className="value">{totals.in_transit}</div></div>
+        <div className={'kpi ' + (totals.late ? 'bad' : 'warn')}><div className="label">В транзит</div><div className="value">{totals.in_transit}</div>{totals.late ? <div className="sub">забавени / просрочени: {totals.late}</div> : null}</div>
         <div className="kpi"><div className="label">Разпределена техника</div><div className="value">{totals.active_allocations}</div></div>
         <div className="kpi"><div className="label">Свободна техника</div><div className="value">{port.data?.fleet?.available || 0}</div><div className="sub">от общо {Object.values(port.data?.fleet || {}).reduce((s: number, n: any) => s + n, 0)}</div></div>
       </div>}
@@ -91,6 +111,7 @@ export function Logistics() {
           { key: 'customer_name', title: 'Клиент' },
           { key: 'planned', title: 'Планирани', num: true, render: (r: any) => r.deliveries.planned },
           { key: 'in_transit', title: 'В транзит', num: true, render: (r: any) => r.deliveries.in_transit ? <span className="badge info">{r.deliveries.in_transit}</span> : 0 },
+          { key: 'late', title: 'Забавени', num: true, render: (r: any) => r.deliveries.late ? <span className="badge bad">{r.deliveries.late}</span> : 0 },
           { key: 'delivered', title: 'Доставени', num: true, render: (r: any) => r.deliveries.delivered },
           { key: 'cancelled', title: 'Отменени', num: true, render: (r: any) => r.deliveries.cancelled },
           { key: 'active_allocations', title: 'Техника', num: true, render: (r: any) => r.active_allocations || '—' },
@@ -107,8 +128,9 @@ export function Logistics() {
       <Card pad={false}><Loader state={deliveries}><Table focus={tab === 'deliveries' ? focus : null} rows={deliveries.data || []} empty={<Empty title="Няма доставки">Доставките по поръчки се създават сами при готовност и плащане.</Empty>} cols={[
         ...deliveryCols(true),
         { key: 'x', title: 'Действия', width: 260, render: (r: any) => <span className="row" style={{ flexWrap: 'nowrap' }}>
-          <button className="sm primary" onClick={() => setModal({ kind: 'delivery_card', row: r })}>Картон</button>
+          <button className="sm primary" title="Картон на доставката" onClick={() => setModal({ kind: 'delivery_card', row: r })}>Отвори</button>
           <button className="sm" onClick={() => setModal({ kind: 'letters', row: r })}>Бланки</button>
+          <button className="sm" title="Папката на доставката: документи от поръчката, транспортни документи и ППП" onClick={() => setModal({ kind: 'delivery_card', row: r, focus: 'docs' })}>Документи{(r.documents || []).length ? ` (${r.documents.length})` : ''}</button>
           {write && !r.supplier_order_id && !['delivered', 'cancelled'].includes(r.status) && NEXT[r.status] && <button className="sm" disabled={busy} onClick={() => deliveryAction(r, NEXT[r.status][0], NEXT[r.status][1])}>{NEXT[r.status][1]}</button>}
           {write && !r.supplier_order_id && !['delivered', 'cancelled'].includes(r.status) && <button className="sm ghost" disabled={busy} onClick={() => deliveryAction(r, 'cancelled', 'Отмяна')}>Отказ</button>}
           {write && !r.supplier_order_id && <button className="ghost sm" title="Редактирай ръчната доставка" onClick={() => setModal({ kind: 'delivery', row: r })}>✎</button>}</span> },
@@ -124,14 +146,16 @@ export function Logistics() {
         // L1-50: the positions stay visible after the order is written
         { key: 'items', title: 'Позиции от КС', render: (r: any) => (r.items || []).length ? <span className="small">{(r.items as any[]).map(i => `${i.line_code || i.description} ×${i.qty}`).join(', ')}</span> : <span className="muted small">—</span> },
         { key: 'total_eur', title: 'Стойност €', num: true },
-        { key: 'advance', title: 'Аванс', render: (r: any) => r.advance_paid_at ? <>{fmtDate(r.advance_paid_at)}<div className="small muted">{r.advance_eur ?? '—'} €</div></> : <span className="muted">неплатен</span> },
+        // L1-57: the booked-advance date the terms run from (Finance's correction included)
+        { key: 'advance', title: 'Аванс', render: (r: any) => (r.terms?.advance_booked_at || r.advance_paid_at) ? <>{fmtDate(r.terms?.advance_booked_at || r.advance_paid_at)}<div className="small muted">{r.advance_eur ?? '—'} €{r.terms?.advance_correction ? ' · коригирана дата' : ''}</div></> : <span className="muted">{(r.advance_eur || 0) > 0 ? 'неплатен' : 'без аванс'}</span> },
         { key: 'final', title: 'Доплащане', render: (r: any) => r.final_paid_at ? <>{fmtDate(r.final_paid_at)}<div className="small muted">{r.final_eur ?? '—'} €</div></> : <span className="muted">очаква</span> },
         // L1-60/64/67: the order terms — readiness after a producer delay, and a rolling forecast while the advance waits
         { key: 'ready', title: 'Готовност', render: (r: any) => r.ready_date ? <>{fmtDate(r.ready_date)}{r.terms?.producer_delay ? <div className="small muted">забава от производител</div> : r.days_left != null && r.days_left >= 0 ? <div className="small muted">след {r.days_left} дн.</div> : null}</>
           : r.terms?.ready_forecast ? <>{fmtDate(r.terms.ready_forecast)}<div className="small muted">прогноза — чака аванс</div></> : '—' },
         { key: 'expected', title: 'Очаквана доставка', render: (r: any) => r.expected_delivery ? <>{fmtDate(r.expected_delivery)}{r.delivery_forecast ? <div className="small muted">прогноза</div> : null}</> : '—' },
         { key: 'computed_status', title: 'Статус', render: (r: any) => <>{r.awaiting_invoice ? <span className="badge warn" title="Платено, но няма фактура от доставчика: разходът идва от фактурата">чака фактура</span> : null}<span className={r.late ? 'badge bad' : 'badge info'}>{r.phase_label || r.computed_status}</span></> },
-        { key: 'x', title: '', width: 235, render: (r: any) => write && !['delivered', 'cancelled'].includes(r.status) ? <span className="row" style={{ flexWrap: 'nowrap' }}>
+        // L1-34: the row's actions follow the derived phase (delivered by ППП, or cancelled), not the stored status
+        { key: 'x', title: '', width: 235, render: (r: any) => write && !['delivered', 'cancelled'].includes(r.phase || r.status) ? <span className="row" style={{ flexWrap: 'nowrap' }}>
           <button className="sm primary" disabled={busy} onClick={() => run(async () => { await api.post(`/supplier-orders/${r.id}/ready`, {}); reloadAll(); }, 'Готовността е потвърдена')}>Готово</button>
           <button className="sm" onClick={() => setModal({ kind: 'pay_order', row: r })}>{can('finance', 'write') ? 'Плащане' : 'Докладвай плащане'}</button>
           <button className="ghost sm" onClick={() => setModal({ kind: 'order', row: r })}>✎</button></span> : null },
@@ -156,7 +180,8 @@ export function Logistics() {
             <option value="logistics">Логистика</option><option value="technical">Технически р-л</option></select> },
           { key: 'transport', title: 'Транспорт от Логистика', render: (l: any) => <input type="checkbox" checked={!!l.transport_by_logistics} disabled={!write} onChange={e => patchLine(l, { transport_by_logistics: e.target.checked })} /> },
           { key: 'counter', title: 'Договорено - поръчано - остава', render: (l: any) => <b>{l.counter.contracted} - {l.counter.ordered} - {l.counter.remaining}</b> },
-          { key: 'status', title: 'Статус', render: (l: any) => <span className={l.counter.remaining > 0 ? 'badge warn' : 'badge ok'}>{l.status_label}</span> },
+          // L1-14: the position's status is its live order's (one machine of 7)
+          { key: 'status', title: 'Статус', render: (l: any) => <span className={'badge ' + (l.late || l.status === 'late' ? 'bad' : l.status === 'not_ordered' ? 'warn' : l.status === 'delivered' && l.counter.remaining <= 0 ? 'ok' : 'info')}>{l.status_label}</span> },
         ]} /></Loader></Card>
         <Card title="Материали по норма и заредено на обекта" pad={false}><Loader state={cons}><Table rows={cons.data?.rows || []} empty={<Empty title="Няма данни" />} cols={[
           { key: 'code', title: 'Код', width: 90 }, { key: 'name', title: 'Продукт' }, { key: 'unit', title: 'Мярка', width: 60 },
@@ -199,7 +224,7 @@ export function Logistics() {
     {modal?.kind === 'pay_order' && <PaymentForm title={`Плащане по ${modal.row.code} — ${modal.row.supplier}`} url={`/supplier-orders/${modal.row.id}/payments`} report={!can('finance', 'write')} choices={orderChoices(modal.row)} vat={{ last: modal.row.last_vat_pct ?? null }} onClose={() => setModal(null)} onDone={reloadAll} />}
     {modal?.kind === 'order' && <OrderForm projects={projects} pid={pid} row={modal.row} initialItems={modal.initialItems} initialSupplierId={modal.initialSupplierId} onClose={close} onDone={reloadAll} />}
     {modal?.kind === 'delivery' && <DeliveryForm projects={projects} assets={assets.data || []} pid={pid} row={modal.row} onClose={close} onDone={reloadAll} />}
-    {modal?.kind === 'delivery_card' && <DeliveryCard id={modal.row.id} onClose={close} onChanged={reloadAll} />}
+    {modal?.kind === 'delivery_card' && <DeliveryCard id={modal.row.id} focus={modal.focus} onClose={close} onChanged={reloadAll} />}
     {modal?.kind === 'letters' && <LettersModal row={modal.row} onClose={close} />}
     {modal?.kind === 'asset' && <AssetForm row={modal.row} onClose={close} onDone={reloadAll} />}
     {modal?.kind === 'allocation' && <AllocationForm projects={projects} assets={assets.data || []} pid={pid} onClose={close} onDone={reloadAll} />}

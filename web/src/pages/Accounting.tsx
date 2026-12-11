@@ -1,6 +1,6 @@
 // Счетоводство: портфолио от финансови показатели, проформи, приходи/разходи, заявки за плащане с одобрение, настаняване.
 import React, { useEffect, useState } from 'react';
-import { api, fmtDate, fmtMoney, today } from '../api';
+import { api, ApiError, fmtDate, fmtMoney, today } from '../api';
 import { ConfirmTab, PaymentForm, orderChoices, useQueue } from './PaymentForm';
 import { OrderForm } from './logistics/OrderForm';
 import { Card, LineSelect, Empty, Field, Loader, Modal, Status, Table, Tabs, useAction, useCan, useCurrency, useForm, useLoad, usePath, useFocus } from '../ui';
@@ -272,7 +272,23 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
     pko_no: row?.pko_no || '', rko_no: row?.rko_no || '', proforma_id: row?.proforma_id ? String(row.proforma_id) : '' });
   const persons = useLoad<any[]>('/accountable-persons');
   // C34-16 (заданието „Договор и Финанси“): an incoming payment names the proforma it pays — the stage in zone 3 follows it
-  const proformas = useLoad<any[]>(!edit && f.v.direction === 'in' && f.v.project_id ? `/proformas?project_id=${f.v.project_id}` : null, [f.v.direction, f.v.project_id]);
+  // decision 25: an existing invoice is linked to its proforma from the edit form too
+  const proformas = useLoad<any[]>(f.v.direction === 'in' && f.v.project_id ? `/proformas?project_id=${f.v.project_id}` : null, [f.v.direction, f.v.project_id]);
+  const invoiceOfPf = f.v.direction === 'in' && !!f.v.proforma_id && ['client', 'proforma'].includes(f.v.tx_kind);
+  // decision 25 (C34-16): a document picked against a proforma is the client's invoice — „Клиент (фактура)“, „Задължение“;
+  // the money is the payment on the proforma (zone 3 „Запиши плащане“, or a „Банка приход“ row)
+  // The proposal is a default, not a lock (review wf_406a3f68, M1): it is made on a new row only, and once the kind moves to
+  // a money kind („Банка приход“…) the „Платено“ it replaced comes back
+  const [proposed, setProposed] = useState(false);
+  const pickProforma = (v: string) => {
+    f.set('proforma_id', v);
+    if (edit || !v) return;
+    if (!f.v.tx_kind) f.set('tx_kind', 'client');
+    if (['', 'client', 'proforma'].includes(f.v.tx_kind) && f.v.status === 'paid') { f.set('status', 'committed'); setProposed(true); }
+  };
+  useEffect(() => {
+    if (proposed && !['', 'client', 'proforma'].includes(f.v.tx_kind)) { if (f.v.status === 'committed') f.set('status', 'paid'); setProposed(false); }
+  }, [f.v.tx_kind]);
   const centers = useLoad<any[]>('/cost-centers');
   const assets = useLoad<any[]>('/assets'); // logistics-scoped — field hides itself if the user cannot read it
   const openDocs = useLoad<any>(!edit || row?.document_id ? `/ledger?roots=1&direction=${f.v.direction}` : null, [f.v.direction]);
@@ -287,9 +303,18 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
       labour_worker: f.v.labour_worker || undefined, labour_days: f.v.labour_days === '' ? undefined : Number(f.v.labour_days), labour_rate: f.v.labour_rate === '' ? undefined : Number(f.v.labour_rate),
       pko_no: f.v.pko_no || undefined, rko_no: f.v.rko_no || undefined };
     if (f.v.amount !== '') body.amount = Number(f.v.amount);
-    if (edit) await api.patch(`/transactions/${row.id}`, { ...body, row_version: row.row_version });
-    else await api.post('/transactions', { ...body, project_id: f.v.project_id ? Number(f.v.project_id) : null, direction: f.v.direction,
-      ...(f.v.direction === 'in' && f.v.proforma_id ? { proforma_id: Number(f.v.proforma_id) } : {}) });
+    const send = (extra: any = {}) => edit
+      ? api.patch(`/transactions/${row.id}`, { ...body, ...(row.direction === 'in' ? { proforma_id: f.v.proforma_id ? Number(f.v.proforma_id) : null } : {}), row_version: row.row_version, ...extra })
+      : api.post('/transactions', { ...body, project_id: f.v.project_id ? Number(f.v.project_id) : null, direction: f.v.direction,
+        ...(f.v.direction === 'in' && f.v.proforma_id ? { proforma_id: Number(f.v.proforma_id) } : {}), ...extra });
+    // C34-16: the server's duplicate-money guard asks; the form answers it (the same payment → nothing is written; separate → written)
+    try { await send(); } catch (e: any) {
+      const like = e instanceof ApiError && e.status === 409 ? e.data?.similar : null;
+      if (!like?.length) throw e;
+      const list = like.map((x: any) => `${x.code} · ${money(x.amount, '')} · ${x.tx_date}`).join('\n');
+      if (!window.confirm(`Има подобно плащане по този обект:\n${list}\n\nТова отделно плащане ли е? „OK“ — записва се отделно; „Отказ“ — не се записва (същото е).`)) throw new Error('Не е записано: същото плащане вече е в книгата');
+      await send({ separate: true });
+    }
     onDone(); onClose();
   }, edit ? 'Транзакцията е обновена' : 'Транзакцията е записана');
   const ok = f.v.category && f.v.tx_date && (labour ? labourAmt != null : Number(f.v.amount) > 0);
@@ -313,10 +338,12 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
       <Field label="Контрагент"><input {...f.bind('counterparty')} /></Field>
       <Field label="Документ №"><input {...f.bind('document_ref')} /></Field>
       <Field label="Начин на плащане"><select {...f.bind('method')}><option value="">— няма —</option>{Object.entries(TX_METHOD).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
-      {!edit && f.v.direction === 'in' && (proformas.data || []).length > 0 && <Field label="Проформа">
-        <select value={f.v.proforma_id} onChange={e => f.set('proforma_id', e.target.value)}><option value="">— без проформа —</option>
+      {f.v.direction === 'in' && (proformas.data || []).length > 0 && <Field label="Проформа">
+        <select value={f.v.proforma_id} onChange={e => pickProforma(e.target.value)}><option value="">— без проформа —</option>
           {(proformas.data || []).filter((p: any) => p.status !== 'cancelled' && p.status !== 'voided').map((p: any) => <option key={p.id} value={p.id}>{p.code}{p.label ? ` · ${p.label}` : ''}{p.amount != null ? ` · ${money(p.amount, '')}` : ''}</option>)}
-        </select></Field>}
+        </select>
+        {invoiceOfPf && <div className="small muted">Фактура към проформа е документ — не се брои като получени пари. Парите се записват като плащане по проформата („Запиши плащане“ в графика или ред „Банка приход“).</div>}
+        </Field>}
       {docs.length > 0 && <Field label="Плащане към документ"><select value={f.v.document_id} onChange={e => f.set('document_id', e.target.value)}><option value="">— не е плащане —</option>
         {docs.map((t: any) => <option key={t.id} value={t.id}>{t.code} · {t.category} · остатък {money(t.open_amount, '')} · {t.counterparty || ''}</option>)}</select></Field>}
       <Field label="Подотчетно лице"><select value={f.v.person_id} onChange={e => f.set('person_id', e.target.value)}><option value="">— няма —</option>
@@ -481,7 +508,7 @@ function OrdersTab({ orders, write, cur, onNew, onEdit, onPay }: any) {
         { key: 'supplier', title: 'Доставчик', render: (r: any) => <>{r.supplier}<div className="small muted">{r.order_doc_no || ''}</div></> },
         { key: 'pj', title: 'Обект / позиция', render: (r: any) => <>{r.project_code} — {r.project_name}{r.line_description ? <div className="small muted">{r.line_description}</div> : null}</> },
         { key: 'total_eur', title: `Стойност, ${cur}`, num: true, render: (r: any) => money(r.total_eur, cur) },
-        { key: 'advance_eur', title: `Аванс, ${cur}`, num: true, render: (r: any) => <>{money(r.advance_eur, cur)}{r.advance_paid_at ? <div className="small muted">платен {fmtDate(r.advance_paid_at)}</div> : <div className="small muted">неплатен</div>}</> },
+        { key: 'advance_eur', title: `Аванс, ${cur}`, num: true, render: (r: any) => <>{money(r.advance_eur, cur)}{(r.terms?.advance_booked_at || r.advance_paid_at) ? <div className="small muted">платен {fmtDate(r.terms?.advance_booked_at || r.advance_paid_at)}{r.terms?.advance_correction ? ' (коригирана)' : ''}</div> : <div className="small muted">неплатен</div>}</> },
         { key: 'ready', title: 'Готовност', render: (r: any) => r.ready_date ? <>{fmtDate(r.ready_date)}{r.days_left != null && <div className={'small ' + (r.days_left < 0 ? 'badge bad' : 'muted')}>{r.days_left >= 0 ? `още ${r.days_left} дн.` : `${-r.days_left} дн. закъснение`}</div>}</> : <span className="muted">—</span> },
         { key: 'final_eur', title: `Доплащане, ${cur}`, num: true, render: (r: any) => <>{money(r.final_eur, cur)}{r.final_paid_at ? <div className="small muted">платено {fmtDate(r.final_paid_at)}</div> : null}</> },
         { key: 'expected_delivery', title: 'Доставка в БГ', render: (r: any) => r.expected_delivery ? <>{fmtDate(r.expected_delivery)}{r.delivery_forecast ? <div className="small muted">прогноза</div> : null}</> : <span className="muted">—</span> },

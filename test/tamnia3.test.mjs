@@ -164,8 +164,10 @@ test('т.8: with a brigade size, each activity lasts man-days ÷ workers and sho
     assert.equal((await t.admin.post(`/api/projects/${p.id}/contract/sign`, { signed_on: '2026-02-01' })).status, 200);
     t.sync();
     const dated = t.db.prepare('SELECT start_date, end_date, crew FROM schedule_items WHERE project_id = ? ORDER BY sort, id').all(p.id);
-    assert.deepEqual({ ...dated[0] }, { start_date: '2026-03-02', end_date: '2026-03-04', crew: '2' });
-    assert.deepEqual({ ...dated[1] }, { start_date: '2026-03-05', end_date: '2026-03-06', crew: '2' });
+    // C1-01 (11.12.2026): laid out in working days — 3 March is a public holiday, so 3 days from Mon 02.03 end Thu 05.03,
+    // and the next 2 days are Fri 06.03 and Mon 09.03
+    assert.deepEqual({ ...dated[0] }, { start_date: '2026-03-02', end_date: '2026-03-05', crew: '2' });
+    assert.deepEqual({ ...dated[1] }, { start_date: '2026-03-06', end_date: '2026-03-09', crew: '2' });
     const acts = (await t.admin.get(`/api/projects/${p.id}/calendar`)).data.lanes.find(l => l.key === 'activities');
     assert.ok(acts.items.every(i => / · 2 души$/.test(i.label)), JSON.stringify(acts.items.map(i => i.label)));
   } finally { await t.stop(); }

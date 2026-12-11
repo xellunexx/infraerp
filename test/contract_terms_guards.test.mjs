@@ -18,13 +18,18 @@ const pfs = interimSent => [{ id: 11, kind: 'advance', issued_on: '2026-11-28', 
 const ctx = (over = {}) => ({ milestones: stages(), proformas: pfs('2026-12-18'), facts: {}, overrides: new Map(), today: '2027-01-10', ...over });
 const pause = p => ({ active: p.active, from: p.from, lift: p.lift, open: p.open, reasons: p.reasons });
 
-test('PAUSE judges the proforma send date at d0: sent after d0 does not lift a pause that held', () => {
+test('PAUSE judges the proforma send date at d0: sent after d0 does not lift a pause that held; a grace that lapses unpaid holds (C1-61)', () => {
   // production ends 29.12, d0 = 30.12; interim booked 07.01
   const late = contractTerms(CTR, ctx({ proformas: pfs('2027-01-04') }));
   assert.deepEqual(pause(late.pause), { active: true, from: '2026-12-30', lift: '2027-01-07', open: false, reasons: ['payment'] });
   assert.equal(late.delivery_start.value, '2027-01-08');
-  // sent 28.12 (before d0): 3 working days of grace run to 31.12, so at d0 the stage does not hold
-  const onTime = contractTerms(CTR, ctx({ proformas: pfs('2026-12-28') }));
+  // sent 28.12 (before d0): 3 working days of grace run to 31.12. C1-61 (decision 18, 11.12.2026): a grace still running at
+  // d0 does not hold — but unpaid when it ends, the stage holds from the next working day (04.01) until it is paid (07.01)
+  const graceLapsed = contractTerms(CTR, ctx({ proformas: pfs('2026-12-28') }));
+  assert.deepEqual(pause(graceLapsed.pause), { active: true, from: '2027-01-04', lift: '2027-01-07', open: false, reasons: ['payment'] });
+  assert.equal(graceLapsed.delivery_start.value, '2027-01-08');
+  // paid inside the grace (30.12): no hold at all
+  const onTime = contractTerms(CTR, ctx({ proformas: pfs('2026-12-28'), milestones: stages('2026-12-30') }));
   assert.equal(onTime.pause.active, false);
   assert.equal(onTime.delivery_start.value, '2026-12-30');
 });
@@ -44,7 +49,8 @@ test('the engine stays fast on absurd stored values (no event-loop freeze)', () 
   assert.ok(ms < 500, `took ${ms.toFixed(0)} ms`);
   assert.equal(huge.prod_end.value, null, 'over the limit = unknown');
   assert.equal(pinned.install_end.value, '9999-12-31');
-  assert.equal(pinned.card4.shift_wd, null, 'shift not counted past the cap');
+  // C1-21 (third check): a pinned date is never a PAUSE shift — no pause, no shift, whatever the pin
+  assert.equal(pinned.card4.shift_wd, 0, 'a pin is no pause shift');
 });
 
 async function draftContract(t, body = {}) {

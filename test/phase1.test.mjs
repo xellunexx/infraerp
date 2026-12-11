@@ -74,7 +74,9 @@ test('Phase 1: offer -> contract -> Project Card through the sync engine', async
     assert.equal(p2.planned_start, '2026-12-01');
     assert.equal(p2.baseline_version, 1);
     const sched = t.db.prepare('SELECT start_date, end_date FROM schedule_items WHERE project_id = ? ORDER BY sort').all(p.id);
-    assert.deepEqual(sched.map(s => [s.start_date, s.end_date]), [['2026-12-01', '2026-12-05'], ['2026-12-06', '2026-12-07']]);
+    // C1-01 (11.12.2026): the activities are laid out in working days — 5 days from Tue 01.12 end Mon 07.12 (the weekend
+    // is skipped), the next 2 days are 08–09.12
+    assert.deepEqual(sched.map(s => [s.start_date, s.end_date]), [['2026-12-01', '2026-12-07'], ['2026-12-08', '2026-12-09']]);
     assert.equal(t.db.prepare('SELECT COUNT(*) n FROM tasks WHERE project_id = ?').get(p.id).n, 2);
     assert.equal((await t.admin.get(`/api/projects/${p.id}/timeline`)).data.length >= 3, true);
     assert.equal((await t.admin.get('/api/search?q=' + encodeURIComponent('Настилка'))).data.some(r => r.kind === 'project'), true);

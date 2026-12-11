@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney, fmtNum } from '../api';
 import { docKindLabel } from '../docKinds';
 import { contractEnd } from './contract/contractEnd';
+import { ContractCards } from './contract/ContractCards';
 import { WeatherCard } from './Weather';
 import { MILESTONE, PaymentForm, milestoneChoices } from './PaymentForm';
 import { deliveryCols } from './Logistics';
@@ -10,7 +11,7 @@ import { Gantt } from '../Gantt';
 import { ContractCalendar } from '../Calendar';
 import { MaterialsEditor, cleanMats, type Mat } from './Materials';
 import { ContactsEditor, contactRows, cleanRows, CUSTOMER_KIND, type Contact } from './Customers';
-import { Card, DeptBadge, Empty, Field, Kpi, Link, Loader, Modal, NewVersionButton, Progress, Status, Table, Tabs, navigate, useAction, useCan, useCurrency, useForm, useLoad, useMessages, usePath, VersionLinks, useFocus } from '../ui';
+import { Card, DeptBadge, Empty, Field, Kpi, Link, Loader, Modal, NewVersionButton, Progress, Status, Table, Tabs, navigate, useAction, useAuth, useCan, useCurrency, useForm, useLoad, useMessages, usePath, VersionLinks, useFocus } from '../ui';
 
 const PLANNED = ['Технически спецификации', 'Склад'];
 
@@ -155,6 +156,10 @@ export function ProjectCard({ id }: { id: number }) {
   const p = useLoad<any>(`/projects/${id}`);
   const can = useCan();
   const cur = useCurrency();
+  const { state: auth } = useAuth();
+  // decision 20 (C1-MISSED-1): the object page shows the five cards of the contract — the same component, the same view
+  // read again with the object (review wf_406a3f68, U2): every action on the page reloads p — the cards follow it
+  const cv = useLoad<any>(can('contracts') ? `/projects/${id}/contract` : null, [p.data]);
   const path = usePath();
   const users = useLoad<any[]>('/users');
   const [tab, setTab] = useState(new URLSearchParams(path.split('?')[1] || '').get('tab') || 'overview');
@@ -203,7 +208,10 @@ export function ProjectCard({ id }: { id: number }) {
         <button className="sm ghost" disabled={busy} onClick={() => { const note = window.prompt('Причина за отказ:'); if (note != null) run(async () => { await api.post(`/projects/${id}/reopen-decide`, { action: 'reject', note }); await p.reload(); }, 'Заявката е отхвърлена'); }}>Откажи</button></span>}
     </div>}
     {d.archived ? <div className="alert bad">Обектът е архивиран — показан е архивният запис, не активна работа.{write ? ' „Възстанови от архив“ го връща в списъка.' : ''}</div> : null}
-    <div className="grid g4 kpis-m" style={{ marginBottom: 14 }}>
+    {cv.data?.id
+      ? <ContractCards d={cv.data} cur={cur} vatPct={Number(auth.settings.vat_pct ?? 20)} contractLink={<Link to={`/contracts/${cv.data.id}`}>{cv.data.code}</Link>} />
+      // no contract yet (or no right to read contracts): the object's own cards
+      : <div className="grid g4 kpis-m" style={{ marginBottom: 14 }}>
       <Kpi label="Изпълнение" value={d.progress_pct + '%'} sub={<Progress pct={d.progress_pct} />} />
       {d.contract_value_card ? <Kpi label={`Договорна стойност без ДДС, ${cur}`} value={fmtMoney(d.contract_value_card.value)} sub={d.contract_value_card.cost_price != null ? `себестойност ${fmtMoney(d.contract_value_card.cost_price)}` : undefined} /> : <Kpi label="Договор" value={d.contract ? d.contract.code : '—'} sub={d.contract && <Status value={d.contract.status} />} />}
       <Kpi label="Срок на договора" value={d.contract?.term?.from ? `${fmtDate(d.contract.term.from)} – ${fmtDate(d.contract.term.to)}` : 'няма срокове'}
@@ -211,8 +219,8 @@ export function ProjectCard({ id }: { id: number }) {
           : d.contract?.delivery_deadline ? `доставка до ${fmtDate(d.contract.delivery_deadline)}` : 'сроковете се активират при подписан договор'} />
       <Kpi label="Отговорници" value={<span style={{ fontSize: 14 }}>{d.technical_name || 'няма Техник'} / {d.brigadier_name || 'няма Бригадир'}</span>} tone={!d.technical_id || !d.brigadier_id ? 'warn' : undefined}
         sub={`Техник / Бригадир${d.accountant_name ? ` · Счетоводство: ${d.accountant_name}` : ''}`} />
-    </div>
-    {d.urgency && <UrgencyCard pid={id} u={d.urgency} onSaved={() => p.reload()} />}
+    </div>}
+    {d.urgency && <UrgencyCard pid={id} u={d.urgency} notes={d.execution_notes} fromContract={!!d.contract} onSaved={() => p.reload()} />}
     {failed > 0 && <div className="alert bad">Има {failed} неуспешно обработени събития по този обект. Виж „Настройки → Синхронизация“.</div>}
     {pending > 0 && <div className="alert">Синхронизацията обработва {pending} събития… <a onClick={() => { p.reload(); timeline.reload(); }}>Обнови</a></div>}
     <Tabs tabs={tabs} value={tab} onChange={setTab} />
@@ -234,8 +242,9 @@ export function ProjectCard({ id }: { id: number }) {
             {(users.data || []).filter(u => u.active && u.role === 'brigadier').map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}</select></Field>
           <Field label="Отговорник от счетоводството"><select disabled={!write || busy} value={d.accountant_id || ''} onChange={e => patch({ accountant_id: e.target.value ? Number(e.target.value) : null }, 'Записано')}><option value="">— не е определен —</option>
             {(users.data || []).filter(u => u.active && ['accounting', 'admin', 'manager'].includes(u.role)).map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}</select></Field></div></Card>
-        {/* C1-08: the specifics of the execution are written on the contract screen and read here */}
-        {d.execution_notes && <Card title="Специфика по изпълнението на обекта"><div style={{ whiteSpace: 'pre-wrap' }}>{d.execution_notes}</div>
+        {/* C1-08: the specifics of the execution are written on the contract screen and read here — in the card above
+            (decision 20) when it shows; this one only where there is no urgency card (review wf_406a3f68, U5: never twice) */}
+        {d.execution_notes && !d.urgency && <Card title="Специфика по изпълнението на обекта"><div style={{ whiteSpace: 'pre-wrap' }}>{d.execution_notes}</div>
           {d.contract && <div className="small muted" style={{ marginTop: 6 }}>Пише се в екрана на договора.</div>}</Card>}
         <Card title="Последни събития" pad={false} actions={<a onClick={() => setTab('timeline')}>Цялата хронология</a>}><Table rows={(timeline.data || []).slice(0, 6)} empty={<Empty title="Няма събития" />} cols={[
           { key: 'ts', title: 'Кога', render: r => fmtDateTime(r.ts), width: 120 }, { key: 'type', title: 'Събитие', render: r => r.label || r.type }, { key: 'status', title: '', render: r => <Status value={r.status} /> }]} /></Card>
@@ -573,7 +582,7 @@ function MessagesTab({ msgs, pid, write, onSent }: { msgs: any; pid: number; wri
 // т.45: „Спешност" — calculated from deadline, schedule, overdue payments and critical issues (with the reasons);
 // the Manager may set a level by hand with a reason, until he clears it (operator, 26.11)
 const URG: Record<string, [string, 'ok' | 'warn' | 'bad']> = { normal: ['Нормално', 'ok'], urgent: ['Спешно', 'warn'], very_urgent: ['Много спешно', 'bad'] };
-function UrgencyCard({ pid, u, onSaved }: { pid: number; u: any; onSaved: () => void }) {
+function UrgencyCard({ pid, u, notes, fromContract, onSaved }: { pid: number; u: any; notes?: string | null; fromContract?: boolean; onSaved: () => void }) {
   const can = useCan();
   const { run, busy } = useAction();
   const [edit, setEdit] = useState(false);
@@ -582,13 +591,17 @@ function UrgencyCard({ pid, u, onSaved }: { pid: number; u: any; onSaved: () => 
   const manager = can('approvals', 'approve');
   const [label, tone] = URG[u.level] || URG.normal;
   const save = (lv: string | null) => run(async () => { await api.put(`/projects/${pid}/urgency`, { level: lv, reason }); setEdit(false); setReason(''); onSaved(); }, lv ? 'Спешността е зададена' : 'Спешността е отново изчислена');
-  return <Card title="Спешност" actions={<>
+  // decision 20: „Специфика по изпълнението на обекта“ — the object's notes for the work (the contract screen's same
+  // field) and the urgency computed from the terms, the schedule, the payments and the issues
+  return <Card title="Специфика по изпълнението на обекта" actions={<>
     <span className={`badge ${tone}`} style={{ fontSize: 13 }}>{label}</span>
     {manager && !edit && <button className="sm" onClick={() => setEdit(true)}>{u.manual ? 'Промени' : 'Задай ръчно'}</button>}
     {manager && u.manual && !edit && <button className="sm ghost" disabled={busy} onClick={() => save(null)}>Върни изчислената</button>}</>}>
+    {notes ? <div style={{ marginBottom: 8 }}><div style={{ whiteSpace: 'pre-wrap' }}>{notes}</div>
+      {fromContract && <div className="small muted">Пише се в екрана на договора.</div>}</div> : null}
     {u.manual
-      ? <div className="small">Зададена ръчно от {u.manual.by || 'Управител'}{u.manual.at ? ` на ${fmtDate(u.manual.at)}` : ''}: <b>{u.manual.reason}</b>. Изчислената е „{(URG[u.calculated] || URG.normal)[0]}".</div>
-      : <div className="small muted">Изчислена от сроковете, графика, плащанията и проблемите.</div>}
+      ? <div className="small">Спешност, зададена ръчно от {u.manual.by || 'Управител'}{u.manual.at ? ` на ${fmtDate(u.manual.at)}` : ''}: <b>{u.manual.reason}</b>. Изчислената е „{(URG[u.calculated] || URG.normal)[0]}".</div>
+      : <div className="small muted">Спешност, изчислена от сроковете, графика, плащанията и проблемите.</div>}
     {u.reasons.length ? <ul className="small" style={{ margin: '6px 0 0', paddingLeft: 18 }}>{u.reasons.map((r: any, i: number) => <li key={i}><span className={`badge ${(URG[r.level] || URG.normal)[1]}`}>{(URG[r.level] || URG.normal)[0]}</span> {r.text}</li>)}</ul>
       : <div className="small muted" style={{ marginTop: 4 }}>Няма причини за спешност в момента.</div>}
     {edit && <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>

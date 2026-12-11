@@ -3,7 +3,7 @@
 export const EVENT_LABEL = {
   'offer.confirmed': 'Потвърдена оферта', 'amendment.requested': 'Анекс за одобрение', 'amendment.first_approval': 'Анекс — първи подпис', 'amendment.decided': 'Решение по анекс', 'project_line.materials_changed': 'Променени материали по ред от КС', 'contract.submitted': 'Договорът е изпратен за одобрение', 'contract.lines_changed': 'Редовете на договора са променени след изпращането', 'contract.signed': 'Подписан договор',
   'contract.payment_recorded': 'Плащане по договора', 'payment.rejected': 'Отказано плащане', 'project.assigned': 'Смяна на отговорник',
-  'stage.changed': 'Промяна на етап', 'progress.recorded': 'Отчетено изпълнение', 'progress.voided': 'Анулиран отчет', 'schedule.changed': 'Промяна в линейния график',
+  'stage.changed': 'Промяна на етап', 'progress.recorded': 'Отчетено изпълнение', 'progress.voided': 'Анулиран отчет', 'schedule.exceeds_window': 'Дейностите излизат след срока за монтаж', 'schedule.changed': 'Промяна в линейния график',
   'issue.reported': 'Докладван проблем', 'issue.resolved': 'Решен проблем', 'task.assigned': 'Нова задача',
   'project.reopen_requested': 'Заявка за връщане на обекта', 'project.reopened': 'Обектът е върнат в изпълнение', 'project.reopen_decided': 'Решение по връщането',
   'supplier_order.created': 'Нова поръчка към доставчик', 'material_request.submitted': 'Заявка за материали', 'material_request.approved': 'Одобрена заявка за материали',

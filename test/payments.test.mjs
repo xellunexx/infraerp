@@ -328,6 +328,33 @@ test('review 5: editing a row ends in the same rules as recording it', () => wor
   await a.patch(`/api/transactions/${p2.id}`, { status: 'voided' });
   assert.equal((await a.patch(`/api/transactions/${p2.id}`, { status: 'paid' })).status, 409, 'a voided duplicate does not come back silently');
 }));
+test('review wf_406a3f68 (M0/M3, decision 25): an invoice is a document — a report „the same“ as it becomes its payment, never voided into it; the ledger counts no invoice on a proforma as money', () => world(async (t, a) => {
+  const { pid, pf, fin, adv } = await signed(t);
+  const con = await t.mkUser('con', 'contracts'), acc = await t.mkUser('acc', 'accounting');
+  const row = id => t.db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+  // Accounting books the client's invoice „Платено“ with no proforma; Contracts reports the client's bank payment on the proforma
+  const inv = await acc.post('/api/transactions', { project_id: pid, direction: 'in', category: 'Фактура', amount: 3720, tx_date: '2026-11-08', tx_kind: 'client', status: 'paid' });
+  assert.equal(inv.status, 200, JSON.stringify(inv.data));
+  const rep = (await con.post(`/api/projects/${pid}/payments`, { amount: 3720, tx_date: '2026-11-09', proforma_id: pf.id })).data.payment;
+  assert.equal(rep.status, 'reported');
+  const q = (await acc.get('/api/payments/queue')).data.reported.find(r => r.id === rep.id);
+  assert.deepEqual(q.similar.map(s => s.id), [inv.data.id], 'the invoice is offered');
+  const m = await acc.post(`/api/payments/${rep.id}/merge`, { into: inv.data.id, row_version: rep.row_version });
+  assert.equal(m.status, 200, JSON.stringify(m.data));
+  assert.deepEqual([row(rep.id).status, row(rep.id).document_id], ['paid', inv.data.id], 'the report is the invoice payment, not voided');
+  assert.equal((await fin()).payments_received, 3720, 'the money stays — once');
+  assert.equal((await adv()).paid_at, '2026-11-09', 'the stage is paid by the payment');
+  // M3: an invoice on a proforma with no payment on it is no money in the ledger either
+  const pf2 = (await acc.post('/api/proformas', { project_id: pid, kind: 'other', amount: 500 })).data;
+  const inv2 = await acc.post('/api/transactions', { project_id: pid, direction: 'in', category: 'Фактура', amount: 600, tx_date: '2026-11-12', tx_kind: 'client', status: 'paid', proforma_id: pf2.id });
+  assert.equal(inv2.status, 200, JSON.stringify(inv2.data));
+  assert.equal((await acc.get(`/api/ledger?project_id=${pid}`)).data.totals.in, 3720, '„Приходи (платени)“ agrees with the contract and the portfolio');
+  assert.equal((await fin()).payments_received, 3720);
+  // a later report of the same 600 is compared with money only: the invoice on the proforma is no transfer
+  const rep2 = (await con.post(`/api/projects/${pid}/payments`, { amount: 600, tx_date: '2026-11-13', proforma_id: pf2.id })).data;
+  assert.deepEqual(rep2.similar.map(s => s.id), [], 'no „same as“ the invoice on the proforma');
+}));
+
 test('review 6: merge carries VAT and refuses contradicting payments', () => world(async (t, a) => {
   const { pid, pf, fin } = await signed(t), con = await t.mkUser('con', 'contracts'), lg = await t.mkUser('lg', 'logistics');
   const plain = (await T(a, { project_id: pid, direction: 'in', amount: 3720 })).data;

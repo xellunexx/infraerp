@@ -155,8 +155,9 @@ test('supplier orders: logistics reads and updates the shared order record; cons
     // paid in full before the goods are ready (05.02 < 09.02): they leave when ready — the later of the two + transport
     // (11.12.2026: the list reads the order terms; the old „доплащане + транспорт“ gave an arrival before readiness + transport)
     assert.equal(p2.data.expected_delivery, '2026-02-16', 'доставка = по-късното от доплащане и готовност + дни транспорт');
+    // decision 22 (L1-34): „Доставено“ is not set on the order by hand — it comes from the ППП of its trip
     const p3 = await lg.patch(`/api/supplier-orders/${oid}`, { status: 'delivered', row_version: p2.data.row_version });
-    assert.equal(p3.data.computed_status, 'delivered');
+    assert.equal(p3.status, 400);
 
     // логистикът вижда поръчките по обект
     const list = (await lg.get(`/api/supplier-orders?project_id=${p.id}`)).data;

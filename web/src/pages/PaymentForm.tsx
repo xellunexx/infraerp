@@ -90,7 +90,8 @@ function ConfirmModal({ r, onClose, onDone }: { r: any; onClose: () => void; onD
   }, 'Плащането е потвърдено');
   const merge = (into: any) => run(async () => { await api.post(`/payments/${r.id}/merge`, { into: into.id, row_version: r.row_version }); onDone(); onClose(); }, `Обединено с ${into.code}`);
   return <Modal title={`Потвърждаване на ${r.code}`} onClose={onClose} footer={<><button onClick={onClose}>Отказ</button>
-    {similar.map(s => <button key={s.id} disabled={busy} onClick={() => merge(s)}>Същото като {s.code}</button>)}
+    {/* decision 25: an invoice is a document — the report becomes its payment, not a copy of it */}
+    {similar.map(s => <button key={s.id} disabled={busy} onClick={() => merge(s)}>{s.document_id == null && ['client', 'proforma'].includes(s.tx_kind) ? `Плаща фактура ${s.code}` : `Същото като ${s.code}`}</button>)}
     <button className="primary" disabled={busy || !(Number(f.v.amount) > 0) || !f.v.date || (order && f.v.vat === '')} onClick={() => confirm(similar.length > 0)}>{similar.length ? 'Отделно плащане — потвърди' : 'Потвърди'}</button></>}>
     <div className="form c2"><Field label={`Сума с ДДС, ${cur}`}><input type="number" min="0" step="0.01" value={f.v.amount} onChange={e => { f.set('amount', e.target.value); setSimilar([]); }} /></Field>
       <Field label="Дата по банка"><input type="date" max={today()} value={f.v.date} onChange={e => { f.set('date', e.target.value); setSimilar([]); }} /></Field>

@@ -3,7 +3,7 @@
 // reminders_log, за да отговори „изпратено ли е напомняне, обърнато ли е внимание“.
 import { can, need, HttpError, bad } from './core.js';
 import { h, reqDate } from './app.js';
-import { finance, stock } from './calc.js';
+import { finance, stock, workCalendar, workdaysIn } from './calc.js';
 import { proformaOpenSql } from './payments.js';
 
 const ageH = col => `CAST((julianday('now') - julianday(${col}))*24.0 AS INTEGER)`;
@@ -137,11 +137,14 @@ function runVariance(db, q) {
       (SELECT COUNT(DISTINCT pe.work_date) FROM progress_entries pe WHERE pe.project_line_id = l.id AND pe.voided = 0) AS days,
       (SELECT MIN(pe.work_date) FROM progress_entries pe WHERE pe.project_line_id = l.id AND pe.voided = 0) AS first_day,
       (SELECT MAX(pe.work_date) FROM progress_entries pe WHERE pe.project_line_id = l.id AND pe.voided = 0) AS last_day,
-      (SELECT COALESCE(SUM(CAST(julianday(s.baseline_end) - julianday(s.baseline_start) + 1 AS INTEGER)), 0) FROM schedule_items s WHERE s.project_line_id = l.id AND s.baseline_start IS NOT NULL AND s.baseline_end IS NOT NULL) AS sched_days
+      (SELECT json_group_array(json_array(s.baseline_start, s.baseline_end)) FROM schedule_items s WHERE s.project_line_id = l.id AND s.baseline_start IS NOT NULL AND s.baseline_end IS NOT NULL) AS sched_spans
       FROM project_lines l JOIN projects p ON p.id = l.project_id
       LEFT JOIN offer_lines ol ON ol.id = l.source_offer_line_id
       WHERE l.removed = 0 ${pid ? 'AND l.project_id = ?' : ''} ORDER BY l.project_id, l.sort, l.id`).all(...(pid ? [pid] : []));
-  const planned = l => l.planned_days ?? (l.sched_days || null);
+  // C1-01: the schedule is laid out in working days, so its planned days are counted in them (review wf_406a3f68)
+  const cal = workCalendar(db);
+  const schedDays = l => JSON.parse(l.sched_spans || '[]').reduce((n, [a, b]) => n + (workdaysIn(cal, a, b) || 0), 0);
+  const planned = l => l.planned_days ?? (schedDays(l) || null);
   const rows = lines.map(l => {
     const pl = planned(l);
     return { project: `${l.pcode} — ${l.pname}`, line: l.code || `#${l.id}`, description: String(l.description || '').slice(0, 80),

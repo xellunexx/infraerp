@@ -93,10 +93,9 @@ test('supplier orders: advance date drives production countdown, final payment d
   assert.equal(done.computed_status, 'in_transit');
   assert.equal(done.expected_delivery, '2026-11-22');             // real: final paid + 7 days
   assert.equal(done.delivery_forecast, false);
-  // invalid manual status rejected; delivered allowed
+  // invalid manual status rejected; decision 22 (L1-34): „delivered“ is not set by hand either — it comes from the ППП of the trips
   assert.equal((await t.admin.patch(`/api/supplier-orders/${so.id}`, { status: 'in_transit', row_version: done.row_version })).status, 400);
-  const del = (await t.admin.patch(`/api/supplier-orders/${so.id}`, { status: 'delivered', row_version: done.row_version })).data;
-  assert.equal(del.computed_status, 'delivered');
+  assert.equal((await t.admin.patch(`/api/supplier-orders/${so.id}`, { status: 'delivered', row_version: done.row_version })).status, 400);
   await t.stop();
 });
 

@@ -1,7 +1,7 @@
 // Phase 1 business operations and the event handlers that keep departments in sync.
 import { tx, nextCode } from './db.js';
 import { on, onNotify, emit, notify, audit, record, reindex, bad, HttpError, setting } from './core.js';
-import { progressSummary, round2, consumption, scheduleStatus, workCalendar, ADVANCE_DUE_WD } from './calc.js';
+import { progressSummary, round2, consumption, scheduleStatus, workCalendar, workdaysIn, ADVANCE_DUE_WD } from './calc.js';
 import { montageWindow, contractDates } from './terms.js';
 import { validUntil } from './pricing.js';
 import { stageForProforma, planOf, stageLabel, overText, overPctText } from './payments.js';
@@ -72,6 +72,42 @@ export function newContractVersion(db, projectId, reason, { amendment_id = null,
   writeAppendices(db, c.id, projectId, version);
   return { version, total: snap.agreed_total ?? snap.total };
 }
+/** Decision 19 (C1-02): an unsigned contract moved from calendar to working days says so in its text at once — the version
+ *  it shows is re-stated (a new version of an approved contract, the draft appendices otherwise), so Приложение №3 never
+ *  promises the typed calendar dates a working-day contract no longer counts (review wf_406a3f68, 11.12.2026). */
+export function restateWorkingDays(db, user, projectId) {
+  const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
+  if (!c || c.status === 'signed' || c.days_unit !== 'working') return null;
+  if (c.active_version) return newContractVersion(db, projectId, 'Сроковете се броят в работни дни (решение 19)', { approved_by: user?.id ?? null }).version;
+  writeAppendices(db, c.id, projectId, 0);
+  return 0;
+}
+
+/** Decision 19 (11.12.2026, C1-02): a contract counts working days; calendar days stay only on the contracts already
+ *  concluded that way. Once, at startup: every unsigned calendar-day contract with no typed date (delivery deadline,
+ *  montage start or end) and no booked payment counts working days from now on — nothing it says is lost, since it has no
+ *  calendar date to lose. Each switch is in the history. An unsigned one with typed dates is switched by a person (the
+ *  contract screen offers it in every status before signing); a signed one stays as concluded. Runs from createApp (app.js),
+ *  after the schema, so the contract's text is re-stated in the same step (restateWorkingDays). */
+export function ensureWorkingDaysUnsigned(db) {
+  if (db.prepare("SELECT 1 FROM settings WHERE key = 'contracts_working_days_unsigned'").get()) return null;
+  return tx(db, () => {
+    const rows = db.prepare(`SELECT c.id, c.project_id, c.code, c.status FROM contracts c WHERE c.days_unit = 'calendar' AND c.status IN ('draft', 'review', 'approved')
+      AND c.delivery_deadline IS NULL AND c.install_start IS NULL AND c.install_deadline IS NULL
+      AND NOT EXISTS (SELECT 1 FROM transactions t JOIN contract_payments cp ON cp.id = t.contract_payment_id
+        WHERE cp.contract_id = c.id AND t.direction = 'in' AND t.status != 'voided')`).all();
+    const set = db.prepare("UPDATE contracts SET days_unit = 'working', row_version = row_version + 1 WHERE id = ?");
+    const log = db.prepare(`INSERT INTO audit_log(user_id, project_id, entity_type, entity_id, action, before, after, module) VALUES (NULL, ?, 'contract', ?, 'update', ?, ?, 'sync')`);
+    for (const c of rows) {
+      set.run(c.id);
+      log.run(c.project_id, c.id, JSON.stringify({ days_unit: 'calendar' }), JSON.stringify({ days_unit: 'working', reason: 'Решение 19: неподписан договор без въведени дати се брои в работни дни' }));
+      restateWorkingDays(db, null, c.project_id);
+    }
+    db.prepare("INSERT INTO settings(key, value) VALUES ('contracts_working_days_unsigned', ?) ON CONFLICT(key) DO NOTHING").run(`${new Date().toISOString()} switched ${rows.map(r => r.code).join(', ') || 'none'}`);
+    return rows.length;
+  });
+}
+
 /** The contract's lines changed before signing (change request): the draft appendices are rewritten from the lines,
  *  so the contract never shows a second, stale copy; if it was already sent or approved, Contracts and the Manager are told.
  *  The payment plan needs nothing: before signing its amounts are worked out from the value whenever it is read. */
@@ -313,6 +349,18 @@ on('contract.signed', 'activate_baseline', (db, ev) => {
   return { baseline_version: c.active_version, planned_start: w.start, planned_end: w.end };
 });
 
+/** C1-01 / C34-66: the activities are crew work — laid out in working days (the official holidays and the decree days of
+ *  workCalendar), whatever unit the contract counts its terms in. The spec's example: Поз.1 06.01–08.01 (Fri), Поз.2 from
+ *  11.01 (Mon). A row's length is its working days; the first day is the window start or the next working day. */
+const firstWorkday = (cal, iso) => !iso || cal.isWorkday(iso) ? iso : cal.nextWorkday(iso);
+const workdaysBetween = (cal, a, b) => { let n = 0, d = a; if (b > a) while (d < b) { d = cal.addWorkdays(d, 1); n++; } else while (d > b) { d = cal.addWorkdays(d, -1); n--; } return n; };
+/** C34-66/97: a plan that runs past the montage end is said to Technical (once per window end and plan end), not squeezed. */
+function warnPastWindow(db, projectId, w, last) {
+  if (!(last && w.end && last > w.end)) return false;
+  emit(db, null, { type: 'schedule.exceeds_window', origin: 'sync', project_id: projectId, entity_type: 'project', entity_id: projectId,
+    dedupe_key: `schedule.exceeds_window:${projectId}:${w.end}:${last}`, next: { install_end: w.end, schedule_end: last }, affected: ['technical'] });
+  return true;
+}
 /** Dates the undated activities of the linear schedule one after another from the montage start. Used at signing and, for a
  *  working-day contract, again when the engine first knows the montage window (the advance is booked). Idempotent. */
 export function dateSchedule(db, projectId, { deferredOnly = false } = {}) {
@@ -324,42 +372,61 @@ export function dateSchedule(db, projectId, { deferredOnly = false } = {}) {
   if (deferredOnly && (!w.engine || db.prepare('SELECT 1 FROM schedule_items WHERE project_id = ? AND start_date IS NOT NULL LIMIT 1').get(projectId))) return { skipped: 'schedule already dated' };
   if (!w.start) return { deferred: 'montage start not known yet (Ден 0)' };
   const items = db.prepare('SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NULL ORDER BY sort, id').all(projectId);
-  const add = (d, n) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
-  let cur = w.start;
+  const cal = workCalendar(db);
+  let cur = firstWorkday(cal, w.start);
   const upd = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ?, crew = ? WHERE id = ?');
   // once dated, every activity shows how many people work on it — the brigade size typed on the confirmed offer (Тъмния 3 т.8)
   const crew = db.prepare("SELECT v.crew_size FROM offers o JOIN offer_versions v ON v.offer_id = o.id AND v.version = o.current_version WHERE o.project_id = ? AND o.status = 'confirmed'").get(projectId)?.crew_size;
+  let last = null;
   for (const s of items) {
     const days = Math.max(1, parseInt(s.crew, 10) || 1);
-    const end = add(cur, days - 1);
+    const end = days > 1 ? cal.addWorkdays(cur, days - 1) : cur;
     upd.run(cur, end, cur, end, crew ? String(crew) : null, s.id);
-    cur = add(end, 1);
+    last = end;
+    cur = cal.addWorkdays(end, 1);
   }
   if (w.engine) db.prepare('UPDATE projects SET planned_start = COALESCE(planned_start, ?), planned_end = COALESCE(planned_end, ?), row_version = row_version + 1 WHERE id = ?').run(w.start, w.end, projectId);
-  const last = items.length ? add(cur, -1) : null;
-  return { items: items.length, schedule_end: last, exceeds_deadline: !!(last && w.end && last > w.end) };
+  return { items: items.length, schedule_end: last, exceeds_deadline: warnPastWindow(db, projectId, w, last) };
 }
 on('contract.signed', 'build_schedule', (db, ev) => dateSchedule(db, db.prepare('SELECT project_id FROM contracts WHERE id = ?').get(ev.entity_id).project_id));
-/** C34-66/97: the activities follow the montage window. When the window's start moves (an annex, a lifted PAUSE, a
- *  hand-set Ден 0), the activities nobody moved by hand (their dates = their baseline) are laid out again from the new
- *  start, each keeping its length, in their order; the ones a person moved stay where they were put. An unmoved window
- *  changes nothing. */
+/** C34-66/97: the activities follow the montage window. The window the plan was laid on is its earliest formula date
+ *  (baseline_start); when the window's start moves (an annex, a lifted PAUSE, a hand-set Ден 0, a typed start on a
+ *  calendar-day contract), every activity's formula dates move by the same number of working days. The ones nobody
+ *  moved by hand go with them; the ones a person moved stay where they were put (their formula date still moves, so the
+ *  trace „по график“ stays true). An unmoved window changes nothing; a plan now past the montage end is said to Technical. */
 export function redateSchedule(db, projectId) {
   const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
   if (!c || c.status !== 'signed') return { skipped: 'not signed' };
   const w = montageWindow(db, c);
-  if (!w.engine || !w.start) return { skipped: 'no engine window' };
-  const items = db.prepare(`SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NOT NULL AND start_date = baseline_start AND end_date = baseline_end
-    ORDER BY sort, id`).all(projectId);
-  if (!items.length || items[0].start_date === w.start) return { skipped: 'window unmoved' };
-  const add = (d, n) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
-  const len = s => Math.max(1, Math.round((Date.parse(s.end_date) - Date.parse(s.start_date)) / 86400000) + 1);
-  const upd = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ? WHERE id = ?');
-  let cur = w.start;
-  for (const s of items) { const end = add(cur, len(s) - 1); upd.run(cur, end, cur, end, s.id); cur = add(end, 1); }
-  audit(db, null, { project_id: projectId, entity_type: 'project', entity_id: projectId, action: 'schedule_redated', before: { start: items[0].start_date }, after: { start: w.start, items: items.length }, module: 'sync' });
-  return { items: items.length, from: items[0].start_date, to: w.start };
+  if (!w.start) return { skipped: 'no montage window' };
+  const items = db.prepare('SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NOT NULL AND baseline_start IS NOT NULL ORDER BY sort, id').all(projectId);
+  if (!items.length) return { skipped: 'nothing dated' };
+  const cal = workCalendar(db);
+  const lastEnd = () => db.prepare('SELECT MAX(end_date) e FROM schedule_items WHERE project_id = ?').get(projectId).e;
+  const from = firstWorkday(cal, items.map(s => s.baseline_start).sort()[0]), to = firstWorkday(cal, w.start);
+  // a shorter montage window alone moves nothing — but a plan now past its end is said
+  if (from === to) return { skipped: 'window unmoved', exceeds_deadline: warnPastWindow(db, projectId, w, lastEnd()) };
+  const delta = workdaysBetween(cal, from, to);
+  const move = (s, e) => { const start = cal.addWorkdays(firstWorkday(cal, s), delta), len = workdaysIn(cal, s, e); return [start, len > 1 ? cal.addWorkdays(start, len - 1) : start]; };
+  const both = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ? WHERE id = ?');
+  const base = db.prepare('UPDATE schedule_items SET baseline_start = ?, baseline_end = ? WHERE id = ?');
+  let moved = 0, kept = 0;
+  for (const s of items) {
+    const [bs, be] = move(s.baseline_start, s.baseline_end || s.baseline_start);
+    if (s.start_date === s.baseline_start && s.end_date === s.baseline_end) { both.run(bs, be, bs, be, s.id); moved++; }
+    else { base.run(bs, be, s.id); kept++; }
+  }
+  const last = lastEnd();
+  audit(db, null, { project_id: projectId, entity_type: 'project', entity_id: projectId, action: 'schedule_redated', before: { start: from }, after: { start: to, working_days: delta, items: moved, kept_by_hand: kept }, module: 'sync' });
+  return { items: moved, kept, from, to, exceeds_deadline: warnPastWindow(db, projectId, w, last) };
 }
+onNotify('schedule.exceeds_window', 'notify_technical', (db, ev) => {
+  const n = ev.next || {}, bg = iso => iso ? iso.split('-').reverse().join('.') : '—';
+  return notify(db, ev, { departments: ['technical'], severity: 'warn',
+    title: 'Дейностите излизат след срока за монтаж',
+    body: `Линейният график свършва на ${bg(n.schedule_end)}, а срокът за монтаж по договора е ${bg(n.install_end)}. Преподредете дейностите, добавете хора или подгответе анекс.`,
+    link: `/technical/${ev.project_id}?tab=schedule` });
+});
 for (const type of ['contract.updated', 'contract.payment_recorded', 'proforma.paid', 'document.fact_confirmed'])
   on(type, 'redate_schedule', (db, ev) => ev.project_id ? redateSchedule(db, ev.project_id) : { skipped: 'no project' });
 // a booked advance is Ден 0 of a working-day contract: the montage window exists from now on, so the schedule gets its dates

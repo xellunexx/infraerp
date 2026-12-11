@@ -12,17 +12,27 @@ import { ANNEX_FIELD_LABEL, reviewRows, reviewChanges, nowOf, menuOf, unitButton
  * one (✕); the rules live in contract/annexReview.ts. */
 /** The annex card with the project's files it reads — for the contract screen, which has the contract, not the files. */
 export function ContractAnnexes({ pid, d, write, onChange }: { pid: number; d: any; write: boolean; onChange: () => void }) {
-  const docs = useLoad<any[]>(`/projects/${pid}/documents`);
+  // the contract view is reloaded whenever Section А|Б changes (an upload, a confirmed reading): its files are read again
+  // with it, so a new annex shows here at once (review wf_406a3f68, U1)
+  const docs = useLoad<any[]>(`/projects/${pid}/documents`, [d]);
   return <AnnexTermsCard pid={pid} d={d} docs={docs} write={write} onChange={onChange} />;
 }
 
 export function AnnexTermsCard({ pid, d, docs, write, onChange }: { pid: number; d: any; docs: any; write: boolean; onChange: () => void }) {
   const can = useCan(), cur = useCurrency();
   const { run, busy } = useAction();
-  const list = useLoad<any[]>(`/projects/${pid}/amendments`);
+  const list = useLoad<any[]>(`/projects/${pid}/amendments`, [d]);
   const [rev, setRev] = useState<{ doc: any; fact: any; rows: ReviewRow[]; err: string | null; now: any } | null>(null);
   const proposed = (docs.data || []).filter((r: any) => r.annex_terms_pending > 0);
   const rows = (list.data || []).filter((a: any) => a.kind === 'annex_terms');
+  // C34-90: an annex file in Section А whose text gave no reading (a scan, a table) — its terms are typed by hand in the
+  // same window (empty, „+ ред“) and go through the same approval
+  const manual = d.status === 'signed' ? (docs.data || []).filter((r: any) => r.section === 'A' && r.category === 'annex' && !(r.annex_terms_pending > 0)
+    && !rows.some((a: any) => a.changes?._document === r.id)) : [];
+  const openManual = (doc: any) => run(async () => {
+    const now = await api.get(`/projects/${pid}/contract`);
+    setRev({ doc, fact: null, rows: reviewRows('{}'), err: null, now });
+  });
   const mayApprove = can('approvals', 'approve');
   const reloadAll = async () => { await Promise.all([list.reload(), docs.reload()]); onChange(); };
   const totalOf = (x: any) => x.versions?.find((v: any) => v.version === x.active_version)?.total_value ?? null;
@@ -45,16 +55,23 @@ export function AnnexTermsCard({ pid, d, docs, write, onChange }: { pid: number;
     const res = reviewChanges(rev.rows);
     if ('error' in res) { setRev({ ...rev, err: res.error }); return; }
     run(async () => {
-      await api.post(`/projects/${pid}/annexes/${rev.doc.id}/apply`, { rows: res.out, version: rev.fact.version });
+      await api.post(`/projects/${pid}/annexes/${rev.doc.id}/apply`, { rows: res.out, ...(rev.fact ? { version: rev.fact.version } : {}) });
       setRev(null); await reloadAll();
     }, 'Анексът чака одобрение от Управител');
   };
-  if (!proposed.length && !rows.length) return null;
-  return <Card title="Анекси — уточнени срокове и стойност" pad={false}>
+  // the anchor stays when there is nothing to show, so a link „#annexes“ from Section А never points nowhere
+  if (!proposed.length && !rows.length && !manual.length) return <div id="annexes" />;
+  return <div id="annexes"><Card title="Анекси — уточнени срокове и стойност" pad={false}>
     {proposed.length ? <div style={{ padding: '8px 12px' }}>
       {proposed.map((doc: any) => <div key={doc.id} className="row" style={{ justifyContent: 'space-between' }}>
         <span>📄 {doc.title} <span className="badge warn">предлага промени</span></span>
         {write && <button className="sm primary" disabled={busy} onClick={() => openReview(doc)}>Преглед</button>}
+      </div>)}
+    </div> : null}
+    {manual.length ? <div style={{ padding: '8px 12px' }}>
+      {manual.map((doc: any) => <div key={doc.id} className="row" style={{ justifyContent: 'space-between' }}>
+        <span>📄 {doc.title} <span className="badge">без прочетени условия</span></span>
+        {write && <button className="sm" disabled={busy} onClick={() => openManual(doc)}>Въведи условията ръчно</button>}
       </div>)}
     </div> : null}
     {rows.length ? <Table rows={rows} cols={[
@@ -92,7 +109,7 @@ export function AnnexTermsCard({ pid, d, docs, write, onChange }: { pid: number;
       <div className="row" style={{ marginTop: 8 }}>
         <button className="ghost sm" onClick={() => setRows([...rev.rows, { id: Math.max(0, ...rev.rows.map(x => x.id)) + 1, field: '', value: '', text: null, read: false }])}>+ ред</button>
       </div>
-      {rev.fact.snippet && !rev.rows.some(r => r.text) && <div className="small muted" style={{ marginTop: 8 }}>От текста: „{rev.fact.snippet}“</div>}
+      {rev.fact?.snippet && !rev.rows.some(r => r.text) && <div className="small muted" style={{ marginTop: 8 }}>От текста: „{rev.fact.snippet}“</div>}
     </Modal>}
-  </Card>;
+  </Card></div>;
 }

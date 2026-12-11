@@ -7,7 +7,8 @@ import { h, pick, num, reqStr, reqDate } from './app.js';
 import { registerEditor } from './editors.js';
 import { supplierOrderPhase, ORDER_PHASE_LABELS, lineTransportDue, workCalendar } from './calc.js';
 import { localToday, milestones } from './payments.js';
-import { orderDeadlineOf, confirmedFact } from './terms.js';
+import { orderDeadlineOf, confirmedFact, termsFor } from './terms.js';
+import { deliveryState } from './delivery_state.js';
 import { shiftMontagePlan } from './montage_shift.js';
 
 const DELIVERY_KINDS = ['to_site', 'return', 'other'];
@@ -37,10 +38,25 @@ export default function mountLogistics(app, db) {
     FROM project_lines l LEFT JOIN products pr ON pr.id = l.product_id
     LEFT JOIN suppliers ls ON ls.id = l.supplier_id LEFT JOIN suppliers ps ON ps.id IS NULL OR LOWER(ps.name) = LOWER(pr.supplier)
     WHERE l.project_id = ? AND l.removed = 0 ORDER BY l.sort, l.id`;
-  const lineOut = r => ({ ...r, supplier_id: r.supplier_ref_id ?? null, order_owner_label: ownerLabel(r.order_owner),
-    counter: { contracted: r.qty, ordered: r.ordered_now || 0, remaining: Math.max(0, (r.qty || 0) - (r.ordered_now || 0)) },
-    status: (r.qty || 0) - (r.ordered_now || 0) > 0 ? 'not_ordered' : 'ordered', status_label: (r.qty || 0) - (r.ordered_now || 0) > 0 ? 'Не е поръчано' : 'Поръчано',
-    ordered_now: undefined, supplier_ref_id: undefined, product_supplier: undefined });
+  // L1-14: a position with a live order shows that order's status from the one machine of 7 (the least advanced of its
+  // orders, red when any of them is late, „Поръчано от Технически“ for Technical's own order); „Не е поръчано“ only while
+  // no live order holds it, and the unordered rest of a partly ordered position is said next to it
+  const PHASE_RANK = ['awaiting_advance', 'in_production', 'ready_hold', 'seeking_transport', 'in_transit', 'delivered'];
+  const lineStatus = (r, remaining, today = localToday()) => {
+    const phases = db.prepare(`SELECT DISTINCT o.* FROM supplier_orders o JOIN supplier_order_items i ON i.order_id = o.id
+      WHERE i.project_line_id = ? AND o.status != 'cancelled' ORDER BY o.id`).all(r.id).map(o => supplierOrderPhase(db, o, today).ph);
+    if (!phases.length) return { status: 'not_ordered', status_label: ORDER_PHASE_LABELS.not_ordered, late: false };
+    const least = phases.reduce((a, b) => PHASE_RANK.indexOf(b.phase) < PHASE_RANK.indexOf(a.phase) ? b : a);
+    const late = phases.find(p => p.late) || null, shown = late || least;
+    const rest = remaining > 1e-9 ? ` · не е поръчано: ${Number(remaining.toFixed(3))}` : '';
+    return { status: late ? 'late' : least.phase, status_label: shown.label + rest, late: !!late };
+  };
+  const lineOut = r => {
+    const remaining = Math.max(0, (r.qty || 0) - (r.ordered_now || 0));
+    return { ...r, supplier_id: r.supplier_ref_id ?? null, order_owner_label: ownerLabel(r.order_owner),
+      counter: { contracted: r.qty, ordered: r.ordered_now || 0, remaining }, ...lineStatus(r, remaining),
+      ordered_now: undefined, supplier_ref_id: undefined, product_supplier: undefined };
+  };
 
   // the register is read by Logistics and by the catalogue (a product names its producer from it, decision 14)
   app.get('/api/suppliers', h(req => {
@@ -166,23 +182,26 @@ export default function mountLogistics(app, db) {
     const d = row;
     const pos = posMap(d.project_id);
     const items = deliveryItems(d.id).map(i => ({ ...i, pos: pos.get(i.project_line_id) || null, remaining_qty: i.ordered_qty != null ? Math.max(0, i.ordered_qty - i.qty - i.other_trips_qty) : null }));
-    const o = tripOrder(d), m = o ? supplierOrderPhase(db, o, today) : null, terms = m?.terms || null;
+    // L2-21/28/29/71/91/92: the one status of the 7, the date and what it is (server/delivery_state.js)
+    const st = deliveryState(db, d, today);
+    const o = st.order, m = st.m, terms = st.terms, road = st.road;
+    const { date, date_kind, at_risk, late, status_key, status_label } = st;
     const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(d.project_id);
     const deadline = c ? orderDeadlineOf(db, d.project_id) : null;
-    const interim = c ? milestones(db, c.id).find(x => x.kind === 'interim' && (x.gross ?? 0) > 0) : null;
+    const pays = c ? milestones(db, c.id) : [];
+    const interim = pays.find(x => x.kind === 'interim' && (x.gross ?? 0) > 0) || null;
+    // the contract's PAUSE reaches the people who dispatch the goods: the truck does not leave for an unprepared site or
+    // while the interim payment is unpaid (DESIGN §5.3)
+    const pause = c ? pauseNow(c, pays, today) : null;
     const contract = c ? { id: c.id, code: c.code, delivery_deadline: deadline, interim: !!interim, interim_paid_at: interim?.paid_at ?? null,
-      readiness_letter_required: !!Number(c.readiness_letter_required), readiness_date: confirmedFact(db, c.id, 'readiness_date') } : null;
-    const road = o ? (m.overrides || []).filter(r => r.field === 'expected_arrival' && r.kind === 'road_delay' && !r.superseded_at).at(-1) || null : null;
-    const live = !['delivered', 'cancelled'].includes(d.status);
-    // L2-28: one date and what it is — the ППП once delivered, the trip's arrival on the road, a forecast before it leaves
-    const date = d.status === 'delivered' ? d.delivered_on : d.status === 'in_transit' ? road?.value || d.expected_arrival || terms?.expected_arrival || null
-      : d.expected_arrival || terms?.expected_arrival || terms?.forecast_arrival || d.planned_date || null;
-    const date_kind = d.status === 'delivered' ? (d.delivered_on ? 'Реална (ППП)' : null) : d.status === 'in_transit' ? 'Очаквана' : date ? (o ? 'Прогноза' : 'Планирана') : null;
-    // L2-21/29/91/92: red when the arrival passes the contract's delivery deadline, the trip is overdue, or the road reported a delay
-    const at_risk = !!(live && o && deadline && date && date > deadline);
-    const late = live && (at_risk || (d.status === 'in_transit' && !!date && date < today) || (d.status === 'in_transit' && !!road));
-    const status_key = d.status === 'cancelled' ? 'cancelled' : d.status === 'delivered' ? 'delivered' : late ? 'late' : d.status === 'in_transit' ? 'in_transit' : o ? 'seeking_transport' : 'planned';
-    const status_label = status_key === 'planned' ? 'Планирана' : ORDER_PHASE_LABELS[status_key];
+      readiness_letter_required: !!Number(c.readiness_letter_required), readiness_date: confirmedFact(db, c.id, 'readiness_date'),
+      pause: pause ? { from: pause.from, lift: pause.lift, open: pause.open, reasons: pause.reasons } : null } : null;
+    // L2-57: what of the whole order has no live trip yet — the 2nd partial trip carries it, also a position taken out of this one
+    const order_rest = o ? db.prepare(`SELECT i.id AS supplier_order_item_id, i.project_line_id, i.qty AS ordered_qty, l.description, l.unit,
+        i.qty - (SELECT COALESCE(SUM(x.qty), 0) FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id
+          WHERE x.supplier_order_item_id = i.id AND dd.status != 'cancelled') AS rest
+      FROM supplier_order_items i LEFT JOIN project_lines l ON l.id = i.project_line_id WHERE i.order_id = ? ORDER BY i.id`).all(o.id)
+      .filter(x => x.rest > 1e-9).map(x => ({ ...x, pos: pos.get(x.project_line_id) || null })) : [];
     const documents = db.prepare(`SELECT doc.id, doc.title, doc.category, doc.entity_type, doc.current_version, v.id AS version_id, v.filename, v.created_at AS uploaded_at
       FROM documents doc LEFT JOIN document_versions v ON v.document_id = doc.id AND v.version = doc.current_version
       WHERE (doc.entity_type = 'supplier_order' AND doc.entity_id = ?) OR (doc.entity_type = 'delivery' AND doc.entity_id = ?) ORDER BY doc.entity_type DESC, doc.id`)
@@ -193,9 +212,25 @@ export default function mountLogistics(app, db) {
       supplier_order_supplier: o?.supplier ?? d.supplier_order_supplier ?? null, supplier_order_specifics: o?.specifics ?? d.supplier_order_specifics ?? null,
       transport_days: d.transport_days ?? o?.transport_days ?? null, order_phase: m?.ph.phase ?? null, order_terms: terms ? { ready_date: terms.ready_date, expected_arrival: terms.expected_arrival,
         forecast: terms.forecast, producer_delay: terms.producer_delay } : null,
-      road_delay: road ? { value: road.value, reason: road.reason, at: road.created_at } : null, contract, at_risk, late, status_key, status_label, date, date_kind, documents, machinery };
+      road_delay: road ? { value: road.value, reason: road.reason, at: road.at } : null, contract, at_risk, late, status_key, status_label, date, date_kind, documents, machinery,
+      order_rest, carrier_text: carrierText(d), freight_text: d.freight_eur != null && d.transport_by !== 'supplier' ? (d.freight_with_project ? '(вкл. в доставката)' : '(отд. ф-ра)') : null,
+      // L2-18: the object's values the trip started with — the card says which fields are the object's and which were typed
+      // for this trip only (the object profile is never written from here)
+      site_defaults: siteDefaults(d.project_id) };
   };
   const deliveryById = id => deliveryOut(db.prepare(`${delivView} WHERE d.id = ?`).get(id));
+  // L2-26: „ПРЕВОЗВАЧ / НАВЛО“ — the carrier, else who still looks for one (the company's Logistics), or the supplier's transport
+  const carrierText = d => d.carrier || (d.transport_by === 'supplier' ? 'Транспорт от доставчик (вкл.)'
+    : ['planned', 'in_transit'].includes(d.status) ? `Търси се превоз (${setting(db, 'company_name', '') || 'Логистика'})` : '—');
+  const siteDefaults = pid => { const p = project(pid) || {};
+    return { address: p.site_address ?? null, access_notes: p.access_notes ?? null, unloading: p.unloading_notes ?? null, storage_notes: p.storage_notes ?? null,
+      parking_notes: p.parking_notes ?? null, courier_office: p.courier_office ?? null }; };
+  /** The contract's PAUSE as it holds today (DESIGN §5.3): it began and has not lifted yet. */
+  function pauseNow(c, pays = undefined, today = localToday()) {
+    const p = termsFor(db, c, pays ?? milestones(db, c.id), today)?.pause;
+    return p?.active && p.from && p.from <= today && (p.open || (p.lift && p.lift > today)) ? p : null;   // review wf_406a3f68, L2: begun
+  }
+  const PAUSE_REASON = { payment: 'неплатено междинно плащане', readiness: 'няма писмо за готовност на обекта' };
 
   const checkItems = (items, excludeDeliveryId = null) => {
     if (!Array.isArray(items) || !items.length) throw bad('Доставката трябва да има поне един артикул');
@@ -239,19 +274,21 @@ export default function mountLogistics(app, db) {
       WHERE p.archived = 0 ORDER BY p.id DESC`).all()
       .filter(p => canSeeProject(db, req.user, p.id))
       .map(p => {
-        const d = db.prepare(`SELECT COUNT(*) AS total,
-            SUM(CASE WHEN status = 'planned' THEN 1 ELSE 0 END) AS planned,
-            SUM(CASE WHEN status = 'in_transit' THEN 1 ELSE 0 END) AS in_transit,
-            SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
-            SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
-          FROM deliveries WHERE project_id = ?`).get(p.id);
+        // L2-71: the counters read the same 7 statuses as the list and the card (server/delivery_state.js)
+        const today = localToday(), d = { total: 0, planned: 0, in_transit: 0, late: 0, delivered: 0, cancelled: 0 };
+        for (const row of db.prepare('SELECT * FROM deliveries WHERE project_id = ?').all(p.id)) {
+          const k = deliveryState(db, row, today).status_key;
+          d.total++;
+          d[k === 'seeking_transport' ? 'planned' : k]++;
+        }
         const a = db.prepare(`SELECT COUNT(*) n FROM asset_allocations WHERE project_id = ? AND status IN ${LIVE_ALLOC}`).get(p.id);
-        return { ...p, deliveries: { total: d.total, planned: d.planned || 0, in_transit: d.in_transit || 0, delivered: d.delivered || 0, cancelled: d.cancelled || 0 }, active_allocations: a.n };
+        return { ...p, deliveries: d, active_allocations: a.n };
       });
     const fleet = db.prepare('SELECT status, COUNT(*) n FROM assets GROUP BY status').all();
     return { projects, fleet: Object.fromEntries(fleet.map(f => [f.status, f.n])),
       totals: { projects: projects.length, deliveries: projects.reduce((s, p) => s + p.deliveries.total, 0),
         in_transit: projects.reduce((s, p) => s + p.deliveries.in_transit, 0),
+        late: projects.reduce((s, p) => s + p.deliveries.late, 0),
         active_allocations: projects.reduce((s, p) => s + p.active_allocations, 0) } };
   }));
 
@@ -277,10 +314,19 @@ export default function mountLogistics(app, db) {
     const pid = Number(req.params.pid);
     const lines = db.prepare(`SELECT l.id AS project_line_id, l.code, l.description, l.unit, l.qty, l.order_owner, l.transport_by_logistics,
         COALESCE(s.name, pr.supplier) AS supplier_name, s.id AS supplier_id,
-        i.id AS supplier_order_item_id, i.qty AS ordered_qty, o.id AS order_id
+        i.id AS supplier_order_item_id, i.qty AS ordered_qty, i.order_id
       FROM project_lines l LEFT JOIN suppliers s ON s.id = l.supplier_id LEFT JOIN products pr ON pr.id = l.product_id
-      LEFT JOIN supplier_order_items i ON i.project_line_id = l.id LEFT JOIN supplier_orders o ON o.id = i.order_id AND o.status != 'cancelled'
+      LEFT JOIN (SELECT x.id, x.qty, x.project_line_id, x.order_id FROM supplier_order_items x JOIN supplier_orders so ON so.id = x.order_id
+        WHERE so.status != 'cancelled') i ON i.project_line_id = l.id
       WHERE l.project_id = ? AND l.removed = 0 ORDER BY COALESCE(s.name, pr.supplier), l.sort, l.id`).all(pid);
+    // L1-24: only live orders hold a position (a cancelled order's items are not joined); what a partly ordered position still
+    // misses is its own „Не е поръчано“ row
+    const orderedOf = new Map();
+    for (const l of lines) if (l.order_id) orderedOf.set(l.project_line_id, (orderedOf.get(l.project_line_id) || 0) + Number(l.ordered_qty || 0));
+    for (const [lineId, ordered] of orderedOf) {
+      const l = lines.find(x => x.project_line_id === lineId), rest = Number(l.qty || 0) - ordered;
+      if (rest > 1e-9) lines.push({ ...l, supplier_order_item_id: null, ordered_qty: 0, order_id: null, rest_qty: rest });
+    }
     const orders = [...new Set(lines.map(l => l.order_id).filter(Boolean))].map(id => db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(id));
     const meta = new Map(orders.map(o => [o.id, supplierOrderPhase(db, o, localToday())]));
     // the position numbers the contract and the calendar use (Поз. N = the КС row's place)
@@ -303,14 +349,19 @@ export default function mountLogistics(app, db) {
       // L1-30: production shows its end; L1-28: delivered carries its ППП
       if (phase === 'in_production' && !late && m.terms.ready_date) status += ` (край ${dm(m.terms.ready_date)})`;
       if (phase === 'delivered' && done) status += ' (ППП)';
-      // L1-31: one date column that says what the date is — the real ППП, a forecast while the advance waits, else the expected
-      const date = phase === 'delivered' ? done : m?.terms.forecast ? m.terms.forecast_arrival || m.terms.ready_forecast
-        : trip?.expected_arrival || m?.terms.expected_arrival || m?.terms.ready_date || null;
-      const date_kind = !m ? null : phase === 'delivered' ? (done ? 'Реална' : null) : m.terms.forecast ? 'Прогноза' : 'Очаквана';
+      // L1-31: one date column that says what the date is (the same rule as the trip, server/delivery_state.js) — the real ППП;
+      // „Очаквана“ once a trip has left or has its departure, or the road reported a delay; before that a forecast from
+      // production and readiness
+      const moving = ds.find(d => d.status === 'in_transit') || ds.find(d => d.status === 'planned' && d.departure_date) || null;
+      const expected = !!(moving || m?.terms.road_delay || m?.order.owner_dept === 'technical');
+      const date = phase === 'delivered' ? done : !m ? null : expected ? m.terms.road_delay?.value || moving?.expected_arrival || m.terms.expected_arrival || m.terms.ready_date || null
+        : m.terms.forecast ? m.terms.forecast_arrival || m.terms.ready_forecast : m.terms.expected_arrival || m.terms.ready_date || null;
+      const date_kind = !m ? null : phase === 'delivered' ? (done ? 'Реална' : null) : !date ? null : expected ? 'Очаквана' : 'Прогноза';
       const nums = ls.map(x => posOf.get(x.project_line_id)).filter(Boolean);
       return { project_line_id: l.project_line_id, project_line_ids: ls.map(x => x.project_line_id), positions: nums.length ? `Поз. ${nums.join(', ')}` : '',
-        line_code: l.code, description: ls.map(x => x.description).join(' · '), unit: l.unit, qty: l.qty,
-        lines: ls.map(x => ({ project_line_id: x.project_line_id, pos: posOf.get(x.project_line_id) || null, code: x.code, description: x.description, qty: x.qty, unit: x.unit, ordered_qty: x.ordered_qty || 0 })),
+        line_code: l.code, description: ls.map(x => x.description).join(' · '), unit: l.unit, qty: l.rest_qty ?? l.qty,
+        lines: ls.map(x => ({ project_line_id: x.project_line_id, pos: posOf.get(x.project_line_id) || null, code: x.code, description: x.description, qty: x.rest_qty ?? x.qty, unit: x.unit, ordered_qty: x.ordered_qty || 0,
+          ...(x.rest_qty != null ? { rest_of_ordered: true } : {}) })),
         supplier_id: l.supplier_id, supplier: (m?.order.supplier) || l.supplier_name || '—', owner: l.order_owner, transport_by_logistics: ls.some(x => !!x.transport_by_logistics),
         order_id: l.order_id || null, order_code: m?.order.code || null, supplier_order_item_id: l.supplier_order_item_id || null, ordered_qty: l.ordered_qty || 0,
         phase, status, late, date, date_kind,
@@ -390,14 +441,14 @@ export default function mountLogistics(app, db) {
   })));
   // one write path (server/editors.js): this route and an approved change request both edit a delivery through editDelivery
   const DELIVERY_EDIT = ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id', 'status', 'items', 'freight_eur', 'freight_with_project', 'departure_date', 'expected_arrival', 'delivered_on', 'unloading_contact', 'driver_name', 'driver_contact', 'vehicle_plate_text', 'packaging', 'delivery_note',
-    'storage_notes', 'parking_notes', 'gross_kg', 'volume_m3', 'transport_by', 'transport_days'];
+    'storage_notes', 'parking_notes', 'gross_kg', 'volume_m3', 'transport_by', 'transport_days', 'dimensions'];
   const editDelivery = (user, id, body, { guard } = {}) => {
     const d = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(Number(id));
     if (!d) throw new HttpError(404, 'Няма такава доставка');
     guard?.(d);
     const b = body || {};
     const f = pick(b, ['carrier', 'courier_office', 'pallets', 'palletized', 'unloading', 'address', 'access_notes', 'note', 'planned_date', 'kind', 'request_id', 'vehicle_asset_id', 'freight_eur', 'departure_date', 'expected_arrival', 'delivered_on', 'unloading_contact', 'driver_name', 'driver_contact', 'vehicle_plate_text', 'packaging', 'delivery_note',
-      'storage_notes', 'parking_notes', 'gross_kg', 'volume_m3', 'transport_by', 'transport_days']);
+      'storage_notes', 'parking_notes', 'gross_kg', 'volume_m3', 'transport_by', 'transport_days', 'dimensions']);
     for (const [k, label] of [['departure_date', 'Дата на тръгване'], ['expected_arrival', 'Очаквано пристигане'], ['delivered_on', 'Дата на ППП']])
       if (f[k] !== undefined) f[k] = f[k] === '' || f[k] === null ? null : reqDate(f[k], label);
     for (const [k, label] of [['gross_kg', 'Бруто тегло'], ['volume_m3', 'Обем'], ['transport_days', 'Срок транспорт']])
@@ -445,6 +496,18 @@ export default function mountLogistics(app, db) {
       if (!merged.departure_date) throw bad('За тръгване въведете дата на тръгване');
       if (merged.departure_date > today) throw bad('Доставката не е тръгнала — датата на тръгване е в бъдещето');
     }
+    // the contract's PAUSE: goods leave for the site while the contract waits for the interim payment or the readiness letter
+    // only when Logistics confirms it — a warning, not a stop; the confirmation is kept in the audit
+    let pauseConfirmed = null;
+    if ((f.status || d.status) === 'in_transit' && d.status !== 'in_transit' && (d.supplier_order_id || d.kind === 'to_site')) {
+      const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(d.project_id);
+      const p = c ? pauseNow(c, undefined, today) : null;
+      if (p) {
+        const why = p.reasons.map(x => PAUSE_REASON[x] || x).join(', ');
+        if (!b.confirm_pause) throw new HttpError(409, `Договор ${c.code} е в ПАУЗА (${why}). Потвърдете, че стоката тръгва въпреки паузата.`, { needs_confirm: 'pause' });
+        pauseConfirmed = { contract: c.code, reasons: p.reasons, from: p.from };
+      }
+    }
     if (b.items !== undefined) {
       checkItems(b.items, d.id);
       db.prepare('DELETE FROM delivery_items WHERE delivery_id = ?').run(d.id);
@@ -452,7 +515,7 @@ export default function mountLogistics(app, db) {
     }
     updateRow(db, 'deliveries', d.id, f, b.row_version);
     audit(db, user, { project_id: d.project_id, entity_type: 'delivery', entity_id: d.id, action: f.status ? 'status' : 'update',
-      before: pick(d, Object.keys(f).filter(k => k !== 'status')), after: f, module: 'logistics' });
+      before: pick(d, Object.keys(f).filter(k => k !== 'status')), after: pauseConfirmed ? { ...f, pause_confirmed: pauseConfirmed } : f, module: 'logistics' });
     // the delivery is the physical move: an approved request linked to it is issued to the site now (one fact, not two)
     if (f.status === 'delivered' && d.request_id) {
       const m = db.prepare('SELECT status FROM material_requests WHERE id = ?').get(d.request_id);
@@ -463,6 +526,14 @@ export default function mountLogistics(app, db) {
       emit(db, user, { type: 'delivery.updated', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
         prev: pick(d, Object.keys(f)), next: { ...f, ...(b.items !== undefined ? { items: b.items } : {}) } });
     if (f.status === 'delivered') {
+      // L2-91: a road delay holds until the goods it delayed arrive — the trip that carries it (review wf_406a3f68, L5): the
+      // order's other trips go by their own dates from here, with the delay kept in the history
+      if (o) {
+        const roadRow = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? AND field = 'expected_arrival' AND kind = 'road_delay' AND superseded_at IS NULL ORDER BY id DESC").get(o.id);
+        const others = db.prepare("SELECT COUNT(*) n FROM deliveries WHERE supplier_order_id = ? AND id != ? AND status NOT IN ('delivered', 'cancelled')").get(o.id, d.id).n;
+        if (roadRow && others && d.expected_arrival === roadRow.value)
+          db.prepare("UPDATE term_overrides SET superseded_at = datetime('now'), superseded_by = ? WHERE id = ?").run(user?.id ?? null, roadRow.id);
+      }
       emit(db, user, { type: 'delivery.delivered', origin: 'logistics', project_id: d.project_id, entity_type: 'delivery', entity_id: d.id,
         dedupe_key: `delivery.delivered:${d.id}`, prev: { status: d.status }, next: { status: 'delivered' }, affected: ['brigadier', 'technical', 'logistics'] });
       // L2-88: the order's goods are all on site — the montage of its positions can start (decision: notice, contract dates stay)
@@ -520,7 +591,9 @@ export default function mountLogistics(app, db) {
       supplier_address: sup ? [sup.address, sup.city, sup.country].filter(Boolean).join(', ') : (o?.supplier || ''),
       loading_place: sup ? [sup.country, sup.city].filter(Boolean).join('/') : (o?.supplier || ''),
       ready_date: o?.ready_confirmed_at || d.planned_date || '', expected_date: d.expected_arrival || d.planned_date || '',
-      cargo: [d.pallets ? `${d.pallets} палети` : '', d.packaging || ''].filter(Boolean).join(', ') || items,
+      // L2-68: „Брой палети, размери, тегло“ — what the card holds of the cargo, else the positions
+      cargo: [d.pallets ? `${d.pallets} палети` : '', d.dimensions ? `размери ${d.dimensions}` : '', d.gross_kg ? `${d.gross_kg} кг бруто` : '',
+        d.volume_m3 ? `${d.volume_m3} м³` : '', d.packaging || ''].filter(Boolean).join(', ') || items,
       unloading: d.unloading || p?.unloading_notes || '', carrier: d.carrier || '', vehicle_plate: d.vehicle_plate_text || d.vehicle_plate || '',
       driver_contact: d.driver_contact || '', items };
     for (const [k, v] of Object.entries(vals)) text = text.replaceAll(`{${k}}`, v ?? '');

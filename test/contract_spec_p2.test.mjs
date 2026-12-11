@@ -128,6 +128,8 @@ test('C34-58/60/61: one sub-row per supplier of the КС — „Не е поръ
     assert.ok(row, 'the supplier of the КС has its row');
     assert.deepEqual([row.sub, row.state, row.what], ['Не е поръчано', 'pending', line.description]);
     const so = Number(t.db.prepare("INSERT INTO supplier_orders(code, project_id, supplier, supplier_id, total_eur, advance_eur, status, ordered_on) VALUES ('SO-P2', ?, '„Хъс“ ООД', ?, 1000, 0, 'ordered', '2026-12-02')").run(pid, sid).lastInsertRowid);
+    // L1-36: the order holds the КС position (an order is made of positions) — else the position is still „Не е поръчано“
+    t.db.prepare('INSERT INTO supplier_order_items(order_id, project_line_id, qty) SELECT ?, id, qty FROM project_lines WHERE id = ?').run(so, line.id);
     const dl = lane((await a.get(`/api/projects/${pid}/calendar`)).data, 'deliveries');
     row = dl.items.find(i => i.label === '„Хъс“ ООД');
     assert.deepEqual([row.sub, row.state], ['В производство', 'active']);

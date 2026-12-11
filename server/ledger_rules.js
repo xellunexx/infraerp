@@ -65,6 +65,8 @@ export function settleRow(db, id, { before = null, separate = false } = {}) {
     else if (t.has_vat && !(t.vat_amount >= 0 && t.vat_amount < t.amount)) throw bad('ДДС трябва да е по-малко от сумата');
   }
   if (t.status === 'paid' || t.status === 'reported') bankDate(t.tx_date);
-  if (t.status === 'paid' && before?.status !== 'paid' && !separate && !kids.length) { const like = similarPayments(db, t); if (like.length) refuseSimilar(like); }
+  // the duplicate-money guard is for money: an invoice on a proforma is a document (decision 25), its money is the payment
+  const pfInvoice = roleOf(t) === 'income_doc' && t.proforma_id != null;
+  if (t.status === 'paid' && before?.status !== 'paid' && !separate && !kids.length && !pfInvoice) { const like = similarPayments(db, t); if (like.length) refuseSimilar(like); }
   return row(id);
 }

@@ -6,6 +6,7 @@ import { ContractDocuments } from './ContractDocuments';
 import { ContractVersions } from './ContractVersions';
 import { ContractCalendar } from '../../Calendar';
 import { ContractAnnexes } from './AnnexTermsCard';
+import { ContractCards, SUBJECT_LABEL, termsOf } from './ContractCards';
 
 // R-M1/R-M2: one screen per contract in the „Договори“ module. Every value comes from
 // GET /api/contracts/:id (the same view the project card reads) and every edit writes to the
@@ -14,12 +15,12 @@ import { ContractAnnexes } from './AnnexTermsCard';
 // T8a — zones 1 and 2. Zones 3 (T8b) and 4 (T8c) land in their own slices.
 
 const KIND_LABEL: Record<string, string> = { standard: 'Образец Инфра Концепт', client_template: 'Образец клиент/Обществена поръчка' };
-const SUBJECT_LABEL: Record<string, string> = { supply_install: 'Доставка и монтаж', supply_only: 'Само доставка', service_only: 'Само услуга', other: 'Друго' };
 const dm = (iso?: string | null) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : '—';
 
 function Trace({ o }: { o: any }) {
   if (!o) return null;
-  if (o.kind === 'annex') return <div className="trace small muted">{o.annex_text || `Актуализирано по Анекс №${o.amendment ?? '—'}`} · {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
+  // C34-99: the annex marker says what the date was before the annex
+  if (o.kind === 'annex') return <div className="trace small muted">{o.annex_text || `Актуализирано по Анекс №${o.amendment ?? '—'}`}{o.was ? ` · било ${fmtDate(o.was)}` : ''} · {fmtDateTime(o.at)}</div>;
   return <div className="trace small muted">по формула {fmtDate(o.formula_value)} · ръчно от {o.by_name || '—'} на {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
 }
 
@@ -79,17 +80,13 @@ export function ContractScreen({ id }: { id: number }) {
   const draft = d.status === 'draft' && write;
   const working = d.days_unit === 'working';
   const unit = working ? 'р.д.' : 'дни';   // 2.1: „р.д.“ only where the days really are working days
-  // a calendar-day contract shows the dates typed on it (no engine, no pins) instead of empty engine fields
-  const t = d.terms || { base_date: { value: d.deadline_start }, delivery_deadline: { value: d.delivery_due }, install_start: { value: d.install_start },
-    install_end: { value: d.install_deadline || d.final_deadline } };
+  // a calendar-day contract shows the dates typed on it (no engine, no pins) instead of empty engine fields (termsOf)
+  const { t } = termsOf(d);
   // 2.2: where Ден 0 comes from, or what it waits for
   const day0Note = working ? (t.base_date?.value
     ? <span className="small muted">{t.base_date.override ? '(ръчно)' : Number(d.advance_pct) > 0 ? '(от осчетоводен аванс)' : '(от подписване)'}</span>
     : <span className="badge warn">{t.status === 'awaiting_advance' ? 'Очаква аванс' : 'Очаква подпис'}</span>) : null;
-  const unitLocked = !draft || busy;
   const vatPct = Number(state.settings.vat_pct ?? 20);
-  const value = d.contract_value ?? d.total ?? null;   // decision 5: the agreed value with the approved annexes
-  const gross = value == null ? null : Math.round(value * (1 + vatPct / 100) * 100) / 100;
 
   const patchContract = (body: any, ok = 'Записано') => run(async () => {
     await api.patch(`/projects/${pid}/contract`, { ...body, row_version: d.row_version }); await c.reload();
@@ -102,6 +99,8 @@ export function ContractScreen({ id }: { id: number }) {
     <Field label={label}>
       <input type="number" min="0" step="1" disabled={!editable || busy} defaultValue={d[field] ?? ''} key={field + String(d[field]) + String(d.row_version)} placeholder={placeholder}
         onBlur={e => { const v = e.target.value; if (String(v) !== String(d[field] ?? '')) patchContract({ [field]: v === '' ? null : num(v) }); }} />
+      {/* C34-98: a day term agreed by an annex names it, with the days before it */}
+      {d.day_annex?.[field] && <div className="trace small muted">{d.day_annex[field].text}{d.day_annex[field].was != null ? ` · било ${d.day_annex[field].was}` : ''}</div>}
     </Field>
   );
   const pinable = working && write;
@@ -115,41 +114,8 @@ export function ContractScreen({ id }: { id: number }) {
 
   const supplyOnly = d.subject_kind === 'supply_only';
   const serviceOnly = d.subject_kind === 'service_only';
-  const progressPct = d.progress_pct ?? 0;
-  const progressState = progressPct >= 100 ? '(изпълнен)' : progressPct > 0 ? '(в процес)' : '(предстои)';
-
-  // the five cards of zone 1 — in place, and again in the fixed bar
-  const zone1 = (inPlace: boolean) => <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: inPlace ? 14 : 0 }}>
-    <div className="kpi"><div className="label">ИЗПЪЛНЕНИЕ</div>
-      <div className="value">{progressPct}%</div>
-      <div className="sub">{progressState}</div>
-      <Progress pct={progressPct} />
-    </div>
-    <div className="kpi"><div className="label">СТОЙНОСТ НА ДОГОВОРА</div>
-      <div className="value">{fmtMoney(value, cur)}</div>
-      <div className="sub">без ДДС · {fmtMoney(gross, cur)} с ДДС</div>
-      {d.value_annex
-        ? <div className="sub" title={d.value_annex.text}>{d.value_annex.text}{d.value_annex.was != null ? ` · било ${fmtMoney(d.value_annex.was, cur)}` : ''}</div>
-        : <div className="sub">(от потвърдена оферта)</div>}
-    </div>
-    <div className="kpi"><div className="label">ДОГОВОР</div>
-      <div className="value">{d.code}</div>
-      <div className="sub">{d.subject_text || SUBJECT_LABEL[d.subject_kind] || '—'}</div>
-    </div>
-    <div className="kpi"><div className="label">СРОК НА ДОГОВОРА</div>
-      {working && t.card4?.from
-        ? <>
-          <div className="value" style={{ fontSize: 15 }}>{fmtDate(t.card4.from)} — {fmtDate(t.card4.to)}</div>
-          {t.card4.shift_wd > 0 ? <div className="sub">(динамичен; изместен с +{t.card4.shift_wd} р.д. след пауза)</div> : <div className="sub">(динамичен)</div>}
-        </>
-        : <div className="value" style={{ fontSize: 15 }}>{d.final_deadline ? `до ${fmtDate(d.final_deadline)}` : '—'}</div>}
-    </div>
-    <div className="kpi"><div className="label">ОТГОВОРНИЦИ</div>
-      <div className="sub" style={{ marginTop: 4 }}><b>Р-л обект:</b> {d.technical_name || '—'}</div>
-      <div className="sub"><b>Бригадир:</b> {d.brigadier_name || '—'}</div>
-      <div className="sub"><b>Счетоводство:</b> {d.accountant_name || '—'}</div>
-    </div>
-  </div>;
+  // the five cards of zone 1 — in place, and again in the fixed bar (one component with the object page, decision 20)
+  const zone1 = (inPlace: boolean) => <ContractCards d={d} cur={cur} vatPct={vatPct} inPlace={inPlace} />;
 
   return <>
     <div className="page-head">
@@ -205,12 +171,15 @@ export function ContractScreen({ id }: { id: number }) {
         <Field label="Дата на сключване">
           <input type="date" value={d.signed_on || ''} disabled title="Записва се при подписване или при потвърден документ в Секция А" readOnly />
           {d.signed_on && <div className="small muted">{d.signed_source === 'section_a' ? 'от подписания договор в Секция А' : 'въведена при подписване — потвърждава се с договора в Секция А'}</div>}
+          {d.signed_trace && <div className="small muted">поправена от {fmtDate(d.signed_trace.was)}{d.signed_trace.by ? ` · ${d.signed_trace.by}` : ''}{d.signed_trace.at ? ` · ${fmtDate(String(d.signed_trace.at).slice(0, 10))}` : ''}</div>}
         </Field>
         <Field label="Сроковете се броят в">
-          <select disabled={unitLocked} value={d.days_unit || 'calendar'} title={unitLocked && d.status !== 'signed' ? 'Променя се в проект на договора (след връщане за корекция)' : undefined}
+          {/* decision 19 (C1-02): before signing a calendar-day contract can be moved to working days in any status */}
+          <select disabled={busy || !write || d.status === 'signed' || d.days_unit === 'working' && !draft} value={d.days_unit || 'calendar'}
+            title={d.status === 'signed' ? 'Подписан договор остава в единицата, с която е сключен' : undefined}
             onChange={e => patchContract({ days_unit: e.target.value }, e.target.value === 'working' ? 'Сроковете се броят в работни дни' : 'Сроковете се броят в календарни дни')}>
             <option value="working">Работни дни</option>
-            {d.days_unit === 'calendar' && <option value="calendar">Календарни дни (сключен по стария начин)</option>}
+            {d.days_unit === 'calendar' && <option value="calendar">{d.status === 'signed' ? 'Календарни дни (сключен по стария начин)' : 'Календарни дни (стар начин — сменете на работни дни)'}</option>}
           </select>
         </Field>
         <Field label="Предмет – кратко описание" full>
@@ -281,8 +250,6 @@ export function ContractScreen({ id }: { id: number }) {
       {!working && <div className="small muted" style={{ marginTop: 8 }}>Договорът се брои в календарни дни: датите са въведените в договора. Изчисленията в работни дни (Ден 0, ПАУЗА, ръчни корекции със следа) важат за договорите в работни дни.</div>}
     </Card>
 
-    <ContractAnnexes pid={pid} d={d} write={write} onChange={c.reload} />
-
     {/* a status change from anywhere starts the table over from the server's plan: typed edits belonged to the plan before it */}
     <PaymentSchedule key={d.status} d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} onDirty={setPlanDirty} />
 
@@ -292,6 +259,8 @@ export function ContractScreen({ id }: { id: number }) {
     {/* 1.5: appendices and the version history v1, v2… */}
     <ContractVersions d={d} />
     <ContractDocuments d={d} onChange={c.reload} />
+    {/* C1-03: the annexes are documents of zone 4 — read from Section А, applied and approved below its files */}
+    <ContractAnnexes pid={pid} d={d} write={write} onChange={c.reload} />
 
     {signF && <Modal title={`Подписване на ${d.code}`} onClose={() => setSignF(null)}>
       {working

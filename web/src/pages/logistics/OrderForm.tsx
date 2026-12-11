@@ -17,6 +17,9 @@ export function OrderForm({ projects, pid, row, initialItems, initialSupplierId,
   const { run, busy } = useAction();
   const can = useCan();
   const edit = !!row;
+  // L1-43: [Смени доставчик ⇄] — an open order's supplier is changed on purpose; its КС positions follow it
+  const [swap, setSwap] = useState(false);
+  const closed = edit && ['delivered', 'cancelled'].includes(row.phase || row.status);
   const f = useForm({ project_id: row ? String(row.project_id) : pid, supplier_id: row?.supplier_id ? String(row.supplier_id) : (initialSupplierId ? String(initialSupplierId) : ''),
     order_doc_no: row?.order_doc_no || '', total_eur: row?.total_eur != null ? String(row.total_eur) : '', advance_eur: row?.advance_eur != null ? String(row.advance_eur) : '',
     advance_pct: row ? pctOf(String(row.advance_eur ?? ''), String(row.total_eur ?? '')) : '',
@@ -76,8 +79,12 @@ export function OrderForm({ projects, pid, row, initialItems, initialSupplierId,
         : <Field label="Обект"><select value={f.v.project_id} onChange={e => { f.set('project_id', e.target.value); setRows([]); }} required>
           <option value="">— изберете —</option>{projects.map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></Field>}
       {/* L1-41/43: the supplier comes from the register; in an open order it can be changed („Смени доставчик ⇄“) */}
-      <Field label={edit ? 'Доставчик / Производител — Смени доставчик ⇄' : 'Доставчик / Производител'}>
-        <SupplierSelect value={f.v.supplier_id} onChange={chooseSupplier} prefer={prefer} disabled={edit && ['delivered', 'cancelled'].includes(row.status)} /></Field>
+      <Field label="Доставчик / Производител">
+        <div className="row" style={{ gap: 8, flexWrap: 'nowrap', alignItems: 'center' }}>
+          <SupplierSelect value={f.v.supplier_id} onChange={chooseSupplier} prefer={prefer} disabled={edit && (closed || !swap)} />
+          {edit && !closed && !swap && <button type="button" className="sm" onClick={() => setSwap(true)}>Смени доставчик ⇄</button>}
+        </div>
+        {swap && <div className="small muted">Позициите на поръчката минават към новия доставчик — в КС, в календара на договора и в брояча.</div>}</Field>
 
       <div style={SECTION}>ПОЗИЦИИ В ПОРЪЧКАТА</div>
       {edit ? <div style={{ gridColumn: '1 / -1' }}>
@@ -119,7 +126,7 @@ export function OrderForm({ projects, pid, row, initialItems, initialSupplierId,
       <Field label="Условие за експедиция"><select {...f.bind('release_condition')}><option value="final_payment">Изисква окончателно плащане</option><option value="deferred">Отложено плащане / разрешение</option></select></Field>
       {f.v.release_condition === 'deferred' && <Field label="Разрешение / бележка"><input {...f.bind('release_note')} placeholder="кой и как разреши отложеното плащане" /></Field>}
       <Field label="Специфика към поръчката" full><textarea {...f.bind('specifics')} placeholder="RAL цвят, товарене отстрани, сертификати в камиона…" /></Field>
-      {edit && <Field label="Статус"><select {...f.bind('status')}><option value="auto">Автоматичен (по дати и ППП)</option><option value="ordered">Нулирай към автоматичен</option><option value="delivered">Доставена</option><option value="cancelled">Отменена</option></select></Field>}
+      {edit && <Field label="Статус"><select {...f.bind('status')}><option value="auto">Автоматичен (по дати и ППП)</option><option value="ordered">Нулирай към автоматичен</option><option value="cancelled">Отменена</option></select></Field>}
       <Field label="Бележка" full><input {...f.bind('note')} /></Field>
       {edit ? <OrderDocuments row={row} /> : <div className="muted small" style={{ gridColumn: '1 / -1' }}>Документите (оферта, проформа, потвърдена поръчка) се качват след като поръчката е записана — отворете я с ✎.</div>}
     </div>

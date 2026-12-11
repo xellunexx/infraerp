@@ -62,11 +62,23 @@ test('partial interim keeps the pause', () => {
   assert.equal(t.pause.open, true);
   assert.deepEqual(t.pause.reasons, ['payment', 'readiness']);
   assert.equal(t.delivery_anchor, '2027-01-11');
-  // sent but still inside the 3 working days of grace at the first delivery day: no financial hold
+  // C1-61 (Ч.3 „Финансово условие“): sent 28.12, still inside the 3 working days of grace at the first delivery day (30.12).
+  // It is judged when the grace ends (31.12): unpaid then, it holds from the next working day and the pause stays open
   const late = [{ ...PROFORMAS[0] }, { ...PROFORMAS[1], sent_at: '2026-12-28' }];
   const g = contractTerms(CTR, ctx({ milestones: stages({ interimPaid: null }), proformas: late }));
-  assert.deepEqual(g.pause.reasons, ['readiness']);
-  assert.equal(g.pause.lift, '2026-12-30');
+  assert.deepEqual(g.pause.reasons, ['payment', 'readiness']);
+  assert.equal(g.pause.from, '2026-12-30');
+  assert.equal(g.pause.open, true);
+  // paid inside the grace (31.12): no financial hold, only the letter
+  const inGrace = contractTerms(CTR, ctx({ milestones: stages({ interimPaid: '2026-12-31' }), proformas: late }));
+  assert.deepEqual(inGrace.pause.reasons, ['readiness']);
+  assert.equal(inGrace.pause.lift, '2026-12-30');
+  // paid after the grace (05.01): held from 04.01 (the working day after 31.12) and lifted by the payment
+  const after = contractTerms(CTR, ctx({ milestones: stages({ interimPaid: '2027-01-05' }), proformas: late, facts: { readiness_date: '2026-12-01' } }));
+  assert.deepEqual(pause(after.pause), { active: true, from: '2027-01-04', lift: '2027-01-05', open: false, reasons: ['payment'] });
+  // today still inside the grace and unpaid: nothing holds yet
+  const waiting = contractTerms(CTR, ctx({ milestones: stages({ interimPaid: null }), proformas: late, facts: { readiness_date: '2026-12-01' }, today: '2026-12-30' }));
+  assert.equal(waiting.pause.active, false);
   // not sent at all counts as holding
   const unsent = contractTerms(CTR, ctx({ milestones: stages({ interimPaid: null }), proformas: [PROFORMAS[0]], facts: { readiness_date: '2026-12-01' }, today: '2027-01-11' }));
   assert.deepEqual(unsent.pause.reasons, ['payment']);
@@ -128,4 +140,21 @@ test('an override pins its field and the fields after it follow the pinned value
   assert.deepEqual(t.delivery_deadline.override, { value: '2027-01-08', formula_value: '2027-01-05', by: 7, at: '2026-12-20 10:00:00', reason: 'x', kind: 'override', amendment: null });
   assert.deepEqual(v(t, 'install_start', 'install_end', 'final_due'), { install_start: '2027-01-11', install_end: '2027-02-04', final_due: '2027-02-24' });
   assert.equal(t.install_start.formula, '2027-01-11', 'a dependent formula reads the pinned parent');
+  // UNCOV Ч.4 кол.7: the interim falls due 5 р.д. before the deadline that was set by hand (08.01 − 5 р.д., през 01.01 и уикенда = 31.12)
+  assert.equal(t.interim_due.value, '2026-12-31');
+  // C1-21: a pinned date is not a pause shift — the deadline is set by hand, so the PAUSE (30.12) moves nothing: 0
+  assert.equal(t.card4.shift_wd, 0);
+  const unpinned = contractTerms(CTR, ctx());
+  assert.equal(unpinned.card4.shift_wd, 1);
+  // no pause at all: a later hand-set deadline moves nothing on card 4
+  const calm = contractTerms({ ...CTR, readiness_letter_required: 0 }, ctx({ overrides: ov }));
+  assert.equal(calm.pause.active, false);
+  assert.equal(calm.card4.shift_wd, 0);
+});
+
+test('C1-47: the internal delivery days are worked out from the typed terms before Ден 0 (a draft shows „авт. 3“)', () => {
+  const draft = contractTerms({ ...CTR, signed_on: null, status: 'draft' }, ctx({ milestones: [] }));
+  assert.equal(draft.status, 'awaiting_signature');
+  assert.equal(draft.internal_delivery_days, 3, '20 − 17');
+  assert.equal(contractTerms({ ...CTR, signed_on: null, status: 'draft', internal_delivery_days: 4 }, ctx({ milestones: [] })).internal_delivery_days, 4);
 });

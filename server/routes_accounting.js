@@ -4,7 +4,7 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, canSeeProject, scopeRows, redactMoney, audit, record, updateRow, emit, notify, on, onNotify, setting, resolveApproval, setOverride } from './core.js';
 import { withLinks } from './links.js';
 import { roleOf } from './roles.js';
-import { proformaState, orderDates, localToday, stageForProforma } from './payments.js';
+import { proformaState, orderDates, localToday, stageForProforma, NOT_PF_INVOICE } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
 import { finance, personCard, supplierOrderView, round2, workCalendar, supplierOrderPhase } from './calc.js';
@@ -21,7 +21,9 @@ const TX_STATUSES = ['planned', 'committed', 'paid', 'voided'];
 const KIND_DIR = { supplier_doc: 'out', fiscal: 'out', no_doc: 'out', labour: 'out', store: 'out', bank_out: 'out', client: 'in', proforma: 'in', bank_in: 'in' };
 const TX_KINDS = ['client', 'supplier_doc', 'bank_in', 'bank_out', 'proforma', 'labour', 'fiscal', 'card', 'no_doc', 'store', 'other'];
 const TX_METHODS = ['bank', 'cash', 'card', 'eurowag'];
-const SO_MANUAL_STATUSES = ['ordered', 'delivered', 'cancelled']; // 'ordered' resets to auto-derived status
+// decision 22 (L1-34): „Доставено на обект“ comes only from the ППП of the trips (decision 9) — by hand an order is only
+// cancelled, or 'ordered' to reset it to the derived status
+const SO_MANUAL_STATUSES = ['ordered', 'cancelled'];
 
 export default function mountAccounting(app, db) {
   const project = id => db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
@@ -41,7 +43,7 @@ export default function mountAccounting(app, db) {
     LEFT JOIN accountable_persons ap ON ap.id = t.person_id LEFT JOIN cost_centers cc ON cc.id = t.cost_center_id
     LEFT JOIN assets ast ON ast.id = t.asset_id LEFT JOIN transactions d ON d.id = t.document_id`;
   // open balance lives on document rows: what the invoice is still owed after its settlement rows
-  const viaProforma = t => roleOf(t) === 'income_doc' && t.proforma_id ? db.prepare("SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE proforma_id = ? AND document_id IS NULL AND id != ? AND direction = 'in' AND status = 'paid'").get(t.proforma_id, t.id).s : 0;
+  const viaProforma = t => roleOf(t) === 'income_doc' && t.proforma_id ? db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM transactions t WHERE proforma_id = ? AND document_id IS NULL AND id != ? AND direction = 'in' AND status = 'paid' AND ${NOT_PF_INVOICE('t')}`).get(t.proforma_id, t.id).s : 0;
   const withOpen = t => t ? withOpenRaw({ ...t, paid_sum: (t.paid_sum || 0) + viaProforma(t) }) : t;
   const withOpenRaw = t => t ? { ...t, open_amount: roleOf(t) === 'stock' || t.document_id != null || t.status === 'voided' || t.status === 'reported' ? null : t.paid_sum ? round2(Math.max(0, t.amount - t.paid_sum)) : t.status === 'paid' ? 0 : t.amount } : t;
   const pfView = f => f ? { ...f, ...proformaState(db, f) } : f;
@@ -228,7 +230,9 @@ export default function mountAccounting(app, db) {
     const rows = scopeRows(db, req.user, db.prepare(`${txView}${sql} ORDER BY t.tx_date DESC, t.id DESC`).all(...args)).map(withOpen);
     // a document with payments is represented by them; planned and reported rows are not owed yet
     const live = rows.filter(t => !['voided', 'planned', 'reported'].includes(t.status)).map(t => t.document_id == null && t.paid_sum ? { ...t, represented: true } : t);
-    const moved = live.filter(t => t.status === 'paid' && !t.represented && roleOf(t) !== 'stock' && !(t.person_id && t.direction === 'out' && roleOf(t) !== 'advance'));
+    // decision 25 (review wf_406a3f68, M3): an invoice on a proforma is no money — its money is the payments on the proforma
+    const moved = live.filter(t => t.status === 'paid' && !t.represented && roleOf(t) !== 'stock' && !(t.person_id && t.direction === 'out' && roleOf(t) !== 'advance')
+      && !(roleOf(t) === 'income_doc' && t.proforma_id != null));
     const totals = { in: round2(moved.filter(t => t.direction === 'in').reduce((s, t) => s + t.amount, 0)),
       out: round2(moved.filter(t => t.direction === 'out').reduce((s, t) => s + t.amount, 0)),
       open_in: round2(live.filter(t => t.direction === 'in' && t.open_amount > 0).reduce((s, t) => s + t.open_amount, 0)),
@@ -551,7 +555,7 @@ export default function mountAccounting(app, db) {
     if (f.days_unit === 'calendar' && row?.days_unit !== 'calendar') throw bad('Сроковете по поръчките се броят в работни дни');
     if (b.release_condition !== undefined) { if (!['final_payment', 'deferred'].includes(b.release_condition)) throw bad('Невалидно условие за експедиция'); f.release_condition = b.release_condition; }
     if (b.advance_paid_at || b.final_paid_at) throw bad('Датата идва от самото плащане — използвайте „Запиши плащане“ по поръчката');
-    if (b.status !== undefined) { if (!SO_MANUAL_STATUSES.includes(b.status)) throw bad('Статусът се извежда сам; ръчно може само „delivered“, „cancelled“ или „ordered“ за връщане към автоматичен'); f.status = b.status; }
+    if (b.status !== undefined) { if (!SO_MANUAL_STATUSES.includes(b.status)) throw bad('Статусът се извежда сам (доставено — от ППП на курса); ръчно може само „cancelled“ или „ordered“ за връщане към автоматичен'); f.status = b.status; }
     if (b.project_line_id !== undefined) f.project_line_id = b.project_line_id == null || b.project_line_id === '' ? null : (db.prepare('SELECT id FROM project_lines WHERE id = ? AND project_id = ?').get(Number(b.project_line_id), pid) || (() => { throw bad('Няма такъв ред от КС'); })()).id;
     if ((f.advance_eur ?? row?.advance_eur ?? 0) > (f.total_eur ?? row?.total_eur ?? 0)) throw bad('Авансът не може да е над общата стойност');
     return f;
@@ -697,7 +701,28 @@ export default function mountAccounting(app, db) {
     const f = soFields(req, req.body || {}, { row: o });
     // the target of a payment is not moved by those who may only report payments
     if (['total_eur', 'advance_eur'].some(k => f[k] !== undefined && f[k] !== o[k]) && db.prepare("SELECT 1 FROM transactions WHERE supplier_order_id = ? AND status IN ('paid', 'reported')").get(o.id)) need(req.user, 'finance', 'write');
+    // L1-43/45: [Смени доставчик ⇄] — the order's КС positions follow their order to the new supplier (one supplier per
+    // position, so the calendar row, the КС and the counter show the new name); a position also held by a live order of
+    // another supplier cannot move
+    const movedLines = [];
+    if (f.supplier_id !== undefined && f.supplier_id != null && f.supplier_id !== o.supplier_id) {
+      for (const it of orderItems(o.id)) {
+        const line = db.prepare('SELECT * FROM project_lines WHERE id = ?').get(it.project_line_id);
+        if (!line || line.supplier_id === f.supplier_id) continue;
+        const other = db.prepare(`SELECT o2.code FROM supplier_order_items i JOIN supplier_orders o2 ON o2.id = i.order_id
+          WHERE i.project_line_id = ? AND o2.id != ? AND o2.status != 'cancelled' AND (o2.supplier_id IS NULL OR o2.supplier_id != ?) LIMIT 1`).get(line.id, o.id, f.supplier_id);
+        if (other) throw bad(`Позиция ${line.code || line.id} е и в поръчка ${other.code} към друг доставчик — сменете доставчика и там или отменете поръчката`);
+        movedLines.push(line);
+      }
+    }
     updateRow(db, 'supplier_orders', o.id, f, req.body?.row_version);
+    for (const line of movedLines) {
+      updateRow(db, 'project_lines', line.id, { supplier_id: f.supplier_id });
+      const auditId = audit(db, req.user, { project_id: line.project_id, entity_type: 'project_line', entity_id: line.id, action: 'update',
+        before: { supplier_id: line.supplier_id }, after: { supplier_id: f.supplier_id, via_order: o.code }, module: 'logistics' });
+      emit(db, req.user, { type: 'project_line.supplier_changed', origin: 'logistics', project_id: line.project_id, entity_type: 'project_line', entity_id: line.id,
+        dedupe_key: `project_line.supplier_changed:${line.id}:${auditId}`, prev: { supplier_id: line.supplier_id }, next: { supplier_id: f.supplier_id }, affected: ['technical'] });
+    }
     // L2-04: „Отложено плащане / разрешение“ set on an order that is already ready releases it now (idempotent otherwise)
     transformReadyOrder(o.id, req.user);
     record(db, req.user, { type: 'supplier_order.updated', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, action: 'update', before: pick(o, Object.keys(f)), after: f, module: 'accounting' });

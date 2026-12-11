@@ -68,6 +68,8 @@ test('linear schedule: man-days from the offer labour, people per day', async ()
     const it = (await a.get(`/api/projects/${pid}/schedule`)).data.items[0];
     await a.patch(`/api/schedule-items/${it.id}`, { start_date: '2026-12-01', end_date: '2026-12-20', row_version: it.row_version });
     const s = (await a.get(`/api/projects/${pid}/schedule`)).data.items[0];
-    assert.deepEqual([s.man_days, s.duration_days, s.workers, s.qty_per_day], [57.4, 20, 2.87, 28.7]);
+    // C1-01 + review wf_406a3f68 (SD0): the crew works working days — 01.12..20.12.2026 is 14 of them (6 weekend days), so
+    // 57.4 man-days are 4.1 people a day and 574 м are 41 м a day (in calendar days it was 20 / 2.87 / 28.7)
+    assert.deepEqual([s.man_days, s.duration_days, s.workers, s.qty_per_day], [57.4, 14, 4.1, 41]);
   } finally { await t.stop(); }
 });

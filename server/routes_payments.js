@@ -4,6 +4,7 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, scopeRows, audit, record, emit, notify, onNotify, updateRow } from './core.js';
 import { milestones, proformaOpenSql, similarPayments, vatInside, ratePct, stageLabel } from './payments.js';
 import { bankDate, refuseSimilar, settleRow } from './ledger_rules.js';
+import { roleOf } from './roles.js';
 import { h, reqStr } from './app.js';
 
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -131,6 +132,26 @@ export default function mountPayments(app, db) {
     if (!into || !similarPayments(db, t).some(s => s.id === into.id)) throw bad('Изберете плащане със същата сума и близка дата по същия обект');
     const clash = ['proforma_id', 'contract_payment_id', 'supplier_order_id', 'order_stage', 'document_id'].find(k => into[k] != null && t[k] != null && into[k] !== t[k]);
     if (clash) throw bad('Двете плащания са за различни неща — не са едно и също');
+    // decision 25 (review wf_406a3f68, M0): an invoice is a document, its money is the payment. The report is that
+    // invoice's payment — confirmed and tied to it — never voided into it: the invoice would take the proforma and stop being money
+    if (roleOf(into) === 'income_doc') {
+      if (t.document_id != null && t.document_id !== into.id) throw bad('Плащането вече е по друг документ');
+      // an invoice booked „Платено“ stood for its own money: it waits for its payment for the moment the payment is tied, then
+      // is paid by it (a document with payments is represented by them — the money is counted once, on the payment)
+      if (into.status === 'paid') db.prepare("UPDATE transactions SET status = 'committed' WHERE id = ?").run(into.id);
+      updateRow(db, 'transactions', t.id, { status: 'paid', document_id: into.id }, req.body?.row_version);
+      settleRow(db, t.id, { before: t, separate: true });
+      const docLinks = {};
+      for (const k of ['proforma_id', 'contract_payment_id']) if (into[k] == null && t[k] != null) docLinks[k] = t[k];
+      const docBefore = rowOf(db, into.id);
+      updateRow(db, 'transactions', into.id, { ...docLinks, status: into.status });
+      settleRow(db, into.id, { before: docBefore, separate: true });
+      record(db, req.user, { type: 'payment.merged', project_id: t.project_id, entity_type: 'transaction', entity_id: t.id, action: 'payment_merge', before: { status: t.status, amount: t.amount },
+        after: { status: 'paid', pays: into.code, links: docLinks }, next: { into: into.code, reporter_id: t.created_by }, module: 'accounting' });
+      emit(db, req.user, { type: 'contract.payment_recorded', origin: 'accounting', project_id: t.project_id, entity_type: 'transaction', entity_id: t.id, dedupe_key: `payment.paid:${t.id}`,
+        next: { code: t.code, amount: t.amount, tx_date: t.tx_date }, affected: ['accounting', 'contracts', 'management'] });
+      return { payment: rowOf(db, t.id) };
+    }
     const links = {};
     for (const k of ['proforma_id', 'contract_payment_id', 'supplier_order_id', 'order_stage', 'document_id']) if (into[k] == null && t[k] != null) links[k] = t[k];
     if (Object.keys(links).length) updateRow(db, 'transactions', into.id, links);

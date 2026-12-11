@@ -131,7 +131,10 @@ export function paidState(rows, gross, net = null) {
 // of the same kind counts only when the contract has a single stage of that kind (several interim stages: an unnamed interim
 // proforma would otherwise be counted for each of them)
 // `without`: leave out the payments made on that proforma (what the stage received from other money)
-const milestoneRows = (db, m, projectId, status, without = null) => db.prepare(`SELECT * FROM transactions t WHERE direction = 'in' AND status = ? AND project_id = ? AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND
+/** Decision 25 (C34-16): the invoice booked against a proforma is a document, not money — the money is the payment on the
+ *  proforma (or on the invoice). Counted as „Платено“ it doubled „Получена сума“, or marked a stage paid with no money in. */
+export const NOT_PF_INVOICE = a => `NOT (${a}.document_id IS NULL AND ${a}.proforma_id IS NOT NULL AND COALESCE(${a}.tx_kind, '') IN ('client', 'proforma'))`;
+const milestoneRows = (db, m, projectId, status, without = null) => db.prepare(`SELECT * FROM transactions t WHERE direction = 'in' AND status = ? AND project_id = ? AND ${NOT_PF_INVOICE('t')} AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND
   (contract_payment_id = ? OR (contract_payment_id IS NULL AND proforma_id IN (SELECT id FROM proformas WHERE contract_payment_id = ?))
     OR (contract_payment_id IS NULL AND (SELECT COUNT(*) FROM contract_payments x WHERE x.contract_id = ? AND x.kind = ?) = 1
     AND proforma_id IN (SELECT id FROM proformas WHERE project_id = ? AND kind = ?))) AND (? IS NULL OR proforma_id IS NOT ?)`).all(status, projectId, m.id, m.id, m.contract_id, m.kind, projectId, m.kind, without, without);
@@ -202,11 +205,11 @@ export function milestones(db, contractId, today = localToday()) {
 
 export function proformaState(db, pf) {
   const gross = grossOf(pf.amount, pf.vat_pct);
-  const st = paidState(db.prepare("SELECT * FROM transactions t WHERE proforma_id = ? AND direction = 'in' AND status = 'paid' AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid')").all(pf.id), gross);
+  const st = paidState(db.prepare(`SELECT * FROM transactions t WHERE proforma_id = ? AND direction = 'in' AND status = 'paid' AND ${NOT_PF_INVOICE('t')} AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid')`).all(pf.id), gross);
   return { gross, paid: st.paid, paid_at: st.paid_at, status: pf.status === 'cancelled' ? 'cancelled' : st.paid_at ? 'paid' : 'issued' };
 }
 /** SQL condition: the proforma (alias) is issued and its payments have not reached its gross amount. */
-export const proformaOpenSql = a => `${a}.status != 'cancelled' AND (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t WHERE t.proforma_id = ${a}.id AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND t.direction = 'in' AND t.status = 'paid') < ROUND(${a}.amount * (1 + ${a}.vat_pct / 100.0), 2) - ${EPS}`;
+export const proformaOpenSql = a => `${a}.status != 'cancelled' AND (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t WHERE t.proforma_id = ${a}.id AND ${NOT_PF_INVOICE('t')} AND NOT EXISTS (SELECT 1 FROM transactions k WHERE k.document_id = t.id AND k.status = 'paid') AND t.direction = 'in' AND t.status = 'paid') < ROUND(${a}.amount * (1 + ${a}.vat_pct / 100.0), 2) - ${EPS}`;
 
 /** A document with payments is worth what was paid on it; without payments its own status decides. */
 export function documentState(doc, paidChildren) {
@@ -223,7 +226,8 @@ export function projectMoney(db, projectId) {
   const m = { received: 0, paid_out: 0, payables: 0, received_net: 0, paid_net: 0, expense_net: 0, planned_out: 0 };
   for (const d of docs) {
     const role = roleOf(d), paid = kids.all(d.id), { settled, open } = documentState(d, paid), share = netOf(d, vat) / d.amount;
-    if (d.direction === 'in') { if (role !== 'return') { m.received += settled; m.received_net += settled * share; } continue; }
+    // decision 25: an invoice on a proforma brings money only through the payments made on it
+    if (d.direction === 'in') { if (role !== 'return' && !(role === 'income_doc' && d.proforma_id != null && !paid.length)) { m.received += settled; m.received_net += settled * share; } continue; }
     if (role === 'stock') { if (d.status !== 'planned') m.expense_net += d.amount * share; continue; } // cost of the project, never a bill, never money paid
     if (role === 'advance') continue; // money handed to a person: the project spends it through the costs the person pays
     m.paid_out += settled; m.paid_net += settled * share;
@@ -273,6 +277,8 @@ export function orderDates(db, order) {
   return { awaiting_invoice: !!unlinked, last_vat_pct: last ? ratePct(last) : null, advance_paid_at: a.paid_at, final_paid_at, advance_paid_amount: a.paid, final_paid_amount: f.paid };
 }
 
-/** Payments that could be the same transfer: same project and direction, same amount, within 5 days. */
-export const similarPayments = (db, { id = 0, project_id, direction, amount, tx_date }) => db.prepare(`SELECT id, code, amount, tx_date, status, document_ref FROM transactions
-  WHERE id != ? AND project_id = ? AND direction = ? AND status IN ('reported', 'paid') AND ABS(amount - ?) < ${EPS} AND ABS(julianday(tx_date) - julianday(?)) <= 5 ORDER BY id`).all(id, project_id, direction, amount, tx_date);
+/** Payments that could be the same transfer: same project and direction, same amount, within 5 days. An invoice on a
+ *  proforma is a document, never money (decision 25): it is no transfer to compare with (review wf_406a3f68, M0). */
+export const similarPayments = (db, { id = 0, project_id, direction, amount, tx_date }) => db.prepare(`SELECT t.id, t.code, t.amount, t.tx_date, t.status, t.document_ref, t.tx_kind, t.document_id FROM transactions t
+  WHERE t.id != ? AND t.project_id = ? AND t.direction = ? AND t.status IN ('reported', 'paid') AND ABS(t.amount - ?) < ${EPS} AND ABS(julianday(t.tx_date) - julianday(?)) <= 5
+    AND ${NOT_PF_INVOICE('t')} ORDER BY t.id`).all(id, project_id, direction, amount, tx_date);

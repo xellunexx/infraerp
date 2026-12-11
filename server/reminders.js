@@ -1,9 +1,10 @@
 // Автоматични напомняния: случай, който чака повече от 12 часа, известява отговорния
 // отдел/потребител. Всяко изпращане се записва в reminders_log (дедупликация: 1/ден/случай)
 // — това е историческата основа, върху която отчетите мерят „изпратено ли е, Attention ли е обърнато“.
-import { audit } from './core.js';
-import { proformaOpenSql, orderDates, localToday } from './payments.js';
-import { lineTransportDue, supplierOrderPhase } from './calc.js';
+import { audit, activeOverrides } from './core.js';
+import { proformaOpenSql, orderDates, localToday, milestones } from './payments.js';
+import { lineTransportDue, supplierOrderPhase, dueOf } from './calc.js';
+import { termsFor } from './terms.js';
 import { nextCode } from './db.js';
 
 const HOUR_MS = 3600e3;
@@ -110,12 +111,26 @@ export function sweepReminders(db) {
     // the same reading as the Orders list and the calendar (orderTermsOf): day 0, pinned dates, the delivery deadline
     const { terms, overrides, ph } = supplierOrderPhase(db, o, today);
     if (!o.ready_confirmed_at && terms.ready_signal_on && today >= terms.ready_signal_on) {
-      // L1-73: the letter opens the contract with its payment schedule and names the stage it asks for
-      const c = db.prepare('SELECT id, code FROM contracts WHERE project_id = ?').get(o.project_id);
-      once('supplier_order', o.id, 'interim_payment_letter', { departments: ['accounting', 'logistics'], users: [] },
-        `Изпрати писмо за междинно плащане към клиента: ${o.code}`,
-        `Готовност по поръчката е ${terms.ready_date}. Междинно плащане по Разплащателния график${c ? ` на договор ${c.code}` : ''}.`,
+      // L1-73 / decision 23: the letter names the stage it asks for (its name, amount with VAT and due date) — Finance opens
+      // the contract's payment schedule, Logistics its order (Logistics has no contract screen)
+      const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(o.project_id);
+      const ms = c ? milestones(db, c.id, today) : [];
+      const st = ms.find(m => m.kind === 'interim' && (m.gross ?? 0) > 0 && !m.paid_at) || null;
+      // the due date zone 3 shows (review wf_406a3f68, L3): the engine's for a working-day contract, a hand-set one wins,
+      // the typed due date for a calendar-day one
+      const ct = st ? termsFor(db, c, ms, today) : null;
+      const due = st ? dueOf(st, ct, ct ? activeOverrides(db, 'contract_payment', st.id).get('due_on') : null).value : null;
+      const money = v => `${Number(v).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+      const stage = st ? `„${st.label}“ — ${money(st.gross)} с ДДС${due ? `, падеж ${due}` : ''}` : 'Междинно плащане';
+      const title = `Изпрати писмо за междинно плащане към клиента: ${o.code}`;
+      const body = `Готовност по поръчката е ${terms.ready_date}. ${stage} по Разплащателния график${c ? ` на договор ${c.code}` : ''}.`;
+      // the letter sent before the Logistics copy had its own kind went to both departments: no second copy for those orders
+      // (review wf_406a3f68, L8)
+      const sentBefore = !!db.prepare("SELECT 1 FROM reminders_log WHERE entity_type = 'supplier_order' AND entity_id = ? AND kind = 'interim_payment_letter'").get(o.id);
+      once('supplier_order', o.id, 'interim_payment_letter', { departments: ['accounting'], users: [] }, title, body,
         c ? `/contracts/${c.id}` : '/accounting', o.project_id, 'info');
+      if (!sentBefore) once('supplier_order', o.id, 'interim_payment_letter_logistics', { departments: ['logistics'], users: [] }, title, body,
+        `/logistics?tab=orders&focus=${o.id}`, o.project_id, 'info');
     }
     // L1-61: the advance still waits and the forecast arrival passes the delivery deadline — Finance sees it in red
     if (terms.forecast && terms.forecast_arrival && terms.deadline && terms.forecast_arrival > terms.deadline) {

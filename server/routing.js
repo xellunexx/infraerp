@@ -102,6 +102,9 @@ export const ROUTING = {
   'material_request.fulfilled': () => to([...SITE, 'logistics']),
   'delivery.updated': () => to(['warehouse', ...SITE]),
   'schedule.changed': () => to(['warehouse']),
+  // C34-66/97: the linear plan runs past the montage end — Technical decides (move activities, add crew, or an annex)
+  // its one notice, with the dates, is sent by its handler (domain.js)
+  'schedule.exceeds_window': FEED,
   'asset.created': () => to(['technical']),
   'asset.updated': (db, ev) => {
     // the machine is booked on live projects: their technician and brigadier plan with it

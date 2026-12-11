@@ -1,16 +1,18 @@
 // Картон на доставка (Указания „Логистика — поръчки и доставки“, 11.12.2026, ч. Доставки): един екран за курса —
 // А обект и товар, Б транспорт и срокове, В позиции, Г бланки, Д документи. Всичко се чете от /api/deliveries/:id
 // (същата форма като списъка) и се пише през единствения път за промяна на доставка (PATCH /api/deliveries/:id).
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, fmtDate, fmtNum } from '../../api';
 import { Card, Field, Link, Loader, Modal, useAction, useCan, useForm, useLoad } from '../../ui';
 
 export const DELIVERY_TONE: Record<string, string> = { late: 'bad', delivered: 'ok', in_transit: 'info', seeking_transport: 'warn', planned: '', cancelled: '' };
 export const StatusBadge = ({ r }: { r: any }) => <span className={'badge ' + (DELIVERY_TONE[r.status_key] ?? '')}>{r.status_label || r.status}</span>;
 
-const FIELDS = ['address', 'access_notes', 'unloading', 'storage_notes', 'parking_notes', 'unloading_contact', 'pallets', 'packaging', 'gross_kg', 'volume_m3',
-  'transport_by', 'carrier', 'freight_eur', 'departure_date', 'transport_days', 'expected_arrival', 'driver_name', 'driver_contact', 'vehicle_plate_text', 'delivery_note', 'note'] as const;
-const NUMERIC = new Set(['pallets', 'gross_kg', 'volume_m3', 'freight_eur', 'transport_days']);
+const FIELDS = ['address', 'access_notes', 'unloading', 'storage_notes', 'parking_notes', 'courier_office', 'unloading_contact', 'pallets', 'packaging', 'gross_kg', 'volume_m3',
+  'dimensions', 'transport_by', 'carrier', 'freight_eur', 'freight_with_project', 'departure_date', 'transport_days', 'expected_arrival', 'driver_name', 'driver_contact',
+  'vehicle_plate_text', 'delivery_note', 'note'] as const;
+const NUMERIC = new Set(['pallets', 'gross_kg', 'volume_m3', 'freight_eur', 'transport_days', 'freight_with_project']);
+export const PAUSE_REASON: Record<string, string> = { payment: 'неплатено междинно плащане', readiness: 'няма писмо за готовност на обекта' };
 const str = (v: any) => v == null ? '' : String(v);
 
 export function ProjSelect({ projects, value, onChange }: { projects: any[]; value: string; onChange: (v: string) => void }) {
@@ -60,13 +62,13 @@ export function AllocationForm({ projects, assets, pid, initial, onClose, onDone
   </Modal>;
 }
 
-export function DeliveryCard({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
+export function DeliveryCard({ id, onClose, onChanged, focus }: { id: number; onClose: () => void; onChanged: () => void; focus?: 'docs' }) {
   const d = useLoad<any>(`/deliveries/${id}`, [id]);
-  return d.data ? <CardBody key={d.data.row_version} r={d.data} reload={async () => { await d.reload(); onChanged(); }} onClose={onClose} />
+  return d.data ? <CardBody key={d.data.row_version} r={d.data} reload={async () => { await d.reload(); onChanged(); }} onClose={onClose} focus={focus} />
     : <Modal title="Картон на доставка" onClose={onClose}><Loader state={d}>{null}</Loader></Modal>;
 }
 
-function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>; onClose: () => void }) {
+function CardBody({ r, reload, onClose, focus }: { r: any; reload: () => Promise<void>; onClose: () => void; focus?: 'docs' }) {
   const can = useCan();
   const write = can('logistics', 'write');
   const live = !['delivered', 'cancelled'].includes(r.status);
@@ -81,6 +83,9 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
   const [letter, setLetter] = useState(1);
   const fileRef = useRef<HTMLInputElement>(null);
   const pppRef = useRef<HTMLInputElement>(null);
+  // L2-30/34: [Документи] opens the card at its folder (Блок Д)
+  const docsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (focus === 'docs') docsRef.current?.scrollIntoView({ block: 'start' }); }, [focus]);
   const assets = useLoad<any[]>(modal === 'machinery' ? '/assets' : null, [modal]);
   const next: string[] = r.status === 'planned' ? ['in_transit', 'cancelled'] : r.status === 'in_transit' ? (trip ? ['cancelled'] : ['delivered', 'cancelled']) : [];
   const STATUS_TEXT: Record<string, string> = { planned: trip ? 'Търси се превоз / Бланки' : 'Планирана', in_transit: 'На път / В транзит', delivered: 'Доставено на обект', cancelled: 'Отменено' };
@@ -95,13 +100,19 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
     if (status !== r.status) body.status = status;
     if (itemsChanged) body.items = (r.items || []).map((i: any) => ({ supplier_order_item_id: i.supplier_order_item_id ?? undefined, product_id: i.supplier_order_item_id ? undefined : i.product_id, qty: Number(qty[i.id]) }))
       .filter((i: any) => i.qty > 0);
-    await api.patch(`/deliveries/${r.id}`, body);
+    try { await api.patch(`/deliveries/${r.id}`, body); }
+    catch (e: any) {
+      // the contract's PAUSE: the trip leaves only when Logistics confirms it (kept in the audit)
+      if (e?.status !== 409 || e?.data?.needs_confirm !== 'pause' || !window.confirm(`${e.message}\n\nТръгва ли стоката въпреки паузата?`)) throw e;
+      await api.patch(`/deliveries/${r.id}`, { ...body, confirm_pause: true });
+    }
     await reload();
   }, 'Картонът на доставката е записан');
-  // L2-57: the rest of the order travels as a second trip of the same order
-  const rest = (r.items || []).filter((i: any) => (i.remaining_qty || 0) > 0 && i.supplier_order_item_id);
+  // L2-57: what of the whole order has no live trip yet travels as a second trip of the same order (a position taken out of
+  // this trip too)
+  const rest: any[] = r.order_rest || [];
   const split = () => run(async () => {
-    await api.post('/deliveries', { project_id: r.project_id, items: rest.map((i: any) => ({ supplier_order_item_id: i.supplier_order_item_id, qty: i.remaining_qty })) });
+    await api.post('/deliveries', { project_id: r.project_id, items: rest.map((i: any) => ({ supplier_order_item_id: i.supplier_order_item_id, qty: i.rest })) });
     await reload();
   }, 'Създадена е 2-ра частична доставка за остатъка');
   const reportRoad = () => run(async () => {
@@ -119,8 +130,15 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
       await reload();
     }, done);
   };
-  const inp = (k: string, label: string, type = 'text', extra: any = {}) => <Field label={label}><input type={type} {...f.bind(k)} disabled={!write || !live} {...extra} /></Field>;
-  const ro = (label: string, v: React.ReactNode) => <div><div className="small muted">{label}</div><div>{v ?? '—'}</div></div>;
+  // where a value comes from: the object's profile (copied into this trip, changed here for this trip only), the Packing List
+  // typed by hand, the contract, the order, the ППП
+  const site = r.site_defaults || {};
+  const srcTag = (k: string, src?: string) => {
+    const t = src ?? (k in site ? (String(site[k] ?? '') === String(f.v[k] ?? '') ? 'авто · от обекта' : 'ръчно · само за този курс') : null);
+    return t ? <span className="small muted" style={{ fontWeight: 400 }}> · {t}</span> : null;
+  };
+  const inp = (k: string, label: string, type = 'text', extra: any = {}, src?: string) => <Field label={<>{label}{srcTag(k, src)}</>}><input type={type} {...f.bind(k)} disabled={!write || !live} {...extra} /></Field>;
+  const ro = (label: React.ReactNode, v: React.ReactNode) => <div><div className="small muted">{label}</div><div>{v ?? '—'}</div></div>;
   const groups: [string, any[]][] = [['От поръчката', (r.documents || []).filter((x: any) => x.source === 'order')], ['От доставката', (r.documents || []).filter((x: any) => x.source === 'delivery')]];
   const c = r.contract;
 
@@ -133,9 +151,10 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
       <StatusBadge r={r} />
       {write && next.length > 0 && <select value={status} onChange={e => setStatus(e.target.value)} aria-label="Статус">
         {[r.status, ...next].map(s => <option key={s} value={s}>{STATUS_TEXT[s]}</option>)}</select>}
-      {trip && <Link to={`/logistics?tab=orders&focus=${r.supplier_order_id}`}>Към поръчка {r.supplier_order_code} →</Link>}
+      {trip && <Link to={`/logistics?tab=orders&focus=${r.supplier_order_id}`} onClick={onClose}>Към поръчка {r.supplier_order_code} ↗</Link>}
     </div>
-    {r.supplier_order_specifics && <div className="alert warn"><b>Специфики по поръчката:</b> {r.supplier_order_specifics}</div>}
+    {c?.pause && live && <div className="alert bad"><b>Договор {c.code} е в ПАУЗА</b> ({(c.pause.reasons || []).map((x: string) => PAUSE_REASON[x] || x).join(', ')}{c.pause.lift ? `; вдига се на ${fmtDate(c.pause.lift)}` : ''}) — стоката не тръгва към обекта без изрично потвърждение.</div>}
+    {r.supplier_order_specifics && <div className="alert warn"><b>Специфики по поръчката:</b> {r.supplier_order_specifics} <span className="small muted">· авто · от поръчката</span></div>}
     {r.road_delay && <div className="alert bad">Отчетена забава на пътя: нова дата {fmtDate(r.road_delay.value)} — {r.road_delay.reason}</div>}
 
     <div className="grid g2">
@@ -144,9 +163,12 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
           {inp('address', 'Адрес на обекта')}{inp('access_notes', 'Достъп')}
           {inp('unloading', 'Разтоварване')}{inp('unloading_contact', 'Контакт на обекта')}
           {inp('storage_notes', 'Склад / съхранение')}{inp('parking_notes', 'Паркиране')}
-          {inp('pallets', 'Палети', 'number', { min: 0, step: 1 })}{inp('packaging', 'Опаковка')}
-          {inp('gross_kg', 'Бруто тегло (кг)', 'number', { min: 0, step: 'any' })}{inp('volume_m3', 'Обем (м³)', 'number', { min: 0, step: 'any' })}
+          {inp('courier_office', 'Куриерски офис')}
+          {inp('pallets', 'Палети', 'number', { min: 0, step: 1 }, 'ръчно · от Packing List')}{inp('packaging', 'Опаковка', 'text', {}, 'ръчно · от Packing List')}
+          {inp('gross_kg', 'Бруто тегло (кг)', 'number', { min: 0, step: 'any' }, 'ръчно · от Packing List')}{inp('volume_m3', 'Обем (м³)', 'number', { min: 0, step: 'any' }, 'ръчно · от Packing List')}
+          {inp('dimensions', 'Размери / габарити', 'text', { placeholder: 'напр. 120×80×150 см' }, 'ръчно · от Packing List')}
         </div>
+        <div className="small muted" style={{ marginTop: 4 }}>Полетата от обекта се копират в курса; промяна тук е само за този курс — профилът на обекта не се променя.</div>
         <div className="small" style={{ marginTop: 8 }}><span className="muted">Разтоварваща техника: </span>
           {(r.machinery || []).length ? r.machinery.map((m: any) => `${m.asset_name}${m.asset_plate ? ' (' + m.asset_plate + ')' : ''} ${fmtDate(m.date_from)}`).join('; ') : 'няма резервирана'}</div>
         {write && live && <button className="sm" style={{ marginTop: 6 }} onClick={() => setModal('machinery')}>Заяви / Резервирай разтоварваща техника →</button>}
@@ -158,6 +180,8 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
             <option value="logistics">Организира Логистика</option><option value="supplier">От доставчика (вкл. в цената)</option></select></Field>
           {inp('carrier', 'Превозвач / Спедитор')}
           {f.v.transport_by !== 'supplier' && inp('freight_eur', 'Навло €', 'number', { min: 0, step: 'any' })}
+          {f.v.transport_by !== 'supplier' && <Field label="Фактуриране"><select {...f.bind('freight_with_project')} disabled={!write || !live}>
+            <option value="0">Отделна фактура от превозвача</option><option value="1">Включено в доставката</option></select></Field>}
           {inp('departure_date', 'Дата на тръгване', 'date')}
           {inp('transport_days', `Срок транспорт (${r.order_terms ? 'дни по поръчката' : 'дни'})`, 'number', { min: 0, step: 1 })}
           {inp('expected_arrival', 'Очаквано пристигане', 'date')}
@@ -166,10 +190,11 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
         </div>
         <div className="small muted" style={{ margin: '4px 0 8px' }}>Пристигането се смята само: тръгване + срок транспорт. Превозвач + навло (или „от доставчика“) + настъпила дата на тръгване ⇒ „На път“.</div>
         <div className="grid g2">
-          {ro('Срок за доставка по договор', c?.delivery_deadline ? fmtDate(c.delivery_deadline) : '—')}
-          {ro(`${r.date_kind || 'Дата'}`, r.date ? <b>{fmtDate(r.date)}</b> : '—')}
-          {c?.interim && ro('Междинно плащане', c.interim_paid_at ? <span className="badge ok">платено {fmtDate(c.interim_paid_at)}</span> : <span className="badge warn">не е платено</span>)}
-          {c?.readiness_letter_required && ro('Писмо за готовност', c.readiness_date ? <span className="badge ok">{fmtDate(c.readiness_date)}</span> : <span className="badge warn">не е изпратено</span>)}
+          {ro(<>Срок за доставка по договор<span className="small"> · авто · от договора</span></>, c?.delivery_deadline ? fmtDate(c.delivery_deadline) : '—')}
+          {ro(<>{r.date_kind || 'Дата'}<span className="small"> · {r.status === 'delivered' ? 'авто · от ППП' : 'авто · тръгване + срок транспорт'}</span></>, r.date ? <b>{fmtDate(r.date)}</b> : '—')}
+          {c?.interim && ro(<>Междинно плащане<span className="small"> · авто · от договора</span></>, c.interim_paid_at ? <span className="badge ok">платено {fmtDate(c.interim_paid_at)}</span> : <span className="badge warn">не е платено</span>)}
+          {c?.readiness_letter_required && ro(<>Писмо за готовност<span className="small"> · авто · от договора</span></>, c.readiness_date ? <span className="badge ok">{fmtDate(c.readiness_date)}</span> : <span className="badge warn">не е изпратено</span>)}
+          {c?.pause && ro('ПАУЗА по договора', <span className="badge bad">{(c.pause.reasons || []).map((x: string) => PAUSE_REASON[x] || x).join(', ')}</span>)}
           {r.at_risk && ro('Риск', <span className="badge bad">Излиза след срока на договора</span>)}
         </div>
         {write && live && trip && (road
@@ -182,7 +207,7 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
       </Card>
     </div>
 
-    <Card title="Блок В · Позиции в курса" pad={false}>
+    <Card title="Блок В · Позиции в курса (авто · от поръчката)" pad={false}>
       <div className="table-wrap"><table className="t"><thead><tr><th>Поз.</th><th>Описание</th><th className="num">Поръчано</th><th className="num">В други курсове</th><th className="num">В този курс</th><th className="num">Остава</th></tr></thead>
         <tbody>{(r.items || []).map((i: any) => <tr key={i.id}>
           <td>{i.pos ?? '—'}</td>
@@ -195,6 +220,7 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
           <td className="num">{i.remaining_qty != null ? fmtNum(i.remaining_qty) : '—'}</td>
         </tr>)}</tbody></table></div>
       {write && trip && <div className="row" style={{ padding: 10, gap: 8 }}>
+        {rest.length > 0 && <span className="small muted">Без курс: {rest.map((i: any) => `${i.pos ? 'Поз. ' + i.pos + ' ' : ''}${i.description || ''} ×${fmtNum(i.rest)}`).join('; ')}</span>}
         <button className="sm" disabled={busy || itemsChanged || !rest.length} onClick={split} title={itemsChanged ? 'Първо запазете количествата в този курс' : !rest.length ? 'Цялата поръчка е в курсове' : ''}>Създай 2-ра частична доставка</button>
         {itemsChanged && <span className="small muted">Запазете количествата в този курс — остатъкът ще може да тръгне с 2-ра доставка.</span>}
       </div>}
@@ -208,7 +234,7 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
           <button className="sm" onClick={() => { setLetter(3); setModal('letters'); }}>Уведомление към Технически</button>
         </div>
       </Card>
-      <Card title="Блок Д · Документи">
+      <div ref={docsRef}><Card title="Блок Д · Документи (папка на доставката)">
         {groups.map(([title, rows]) => <div key={title} style={{ marginBottom: 8 }}>
           <div className="small muted">{title}</div>
           {rows.length ? rows.map((x: any) => <div key={x.id} className="small">
@@ -226,7 +252,7 @@ function CardBody({ r, reload, onClose }: { r: any; reload: () => Promise<void>;
           </div>
           {r.status === 'in_transit' && trip && <div className="small muted" style={{ marginTop: 4 }}>Доставката по поръчка се приключва с ППП и датата му (или от ППП в Раздел А на договора).</div>}
         </>}
-      </Card>
+      </Card></div>
     </div>
 
     {modal === 'letters' && <LettersModal row={r} start={letter} onClose={() => setModal(null)} />}

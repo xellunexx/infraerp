@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
   supplier_order_id INTEGER REFERENCES supplier_orders(id), origin TEXT NOT NULL DEFAULT 'manual', origin_note TEXT,
   freight_eur REAL, freight_with_project INTEGER, departure_date TEXT, expected_arrival TEXT, delivered_on TEXT,
   unloading_contact TEXT, driver_name TEXT, driver_contact TEXT, vehicle_plate_text TEXT, packaging TEXT, delivery_note TEXT,
-  storage_notes TEXT, parking_notes TEXT, gross_kg REAL, volume_m3 REAL, transport_by TEXT, transport_days INTEGER);
+  storage_notes TEXT, parking_notes TEXT, gross_kg REAL, volume_m3 REAL, transport_by TEXT, transport_days INTEGER, dimensions TEXT);
 CREATE TABLE IF NOT EXISTS delivery_items (id INTEGER PRIMARY KEY, delivery_id INTEGER NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
   product_id INTEGER REFERENCES products(id), qty REAL NOT NULL,
   supplier_order_item_id INTEGER REFERENCES supplier_order_items(id), project_line_id INTEGER REFERENCES project_lines(id));
@@ -380,6 +380,7 @@ export function ensureProformaStageBackfill(db) {
     return n;
   });
 }
+
 
 const defOf = table => SCHEMA.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([^]*?)\\);`))?.[1];
 /** Tables rebuilt when their definition changed in a way SQLite cannot ALTER: every table whose SCHEMA id is AUTOINCREMENT,

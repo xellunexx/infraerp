@@ -89,7 +89,8 @@ test('zone 2 chooses the unit of the terms and says „р.д.“ only for workin
   const src = fs.readFileSync(new URL('../web/src/pages/contract/ContractScreen.tsx', import.meta.url), 'utf8');
   // decision 1 (11.12.2026): the calendar option shows only on a contract already counted in calendar days
   assert.ok(src.includes('Сроковете се броят в') && src.includes('<option value="working">Работни дни</option>')
-    && src.includes(`{d.days_unit === 'calendar' && <option value="calendar">Календарни дни (сключен по стария начин)</option>}`));
+    // decision 19 (C1-02): a signed calendar-day contract keeps its unit; an unsigned one is told to switch
+    && src.includes(`{d.days_unit === 'calendar' && <option value="calendar">{d.status === 'signed' ? 'Календарни дни (сключен по стария начин)' : 'Календарни дни (стар начин — сменете на работни дни)'}</option>}`));
   assert.ok(!/label=\{?['"`][^'"`]*р\.д\./.test(src), 'no field label hard-codes р.д.');
   for (const s of ['(от осчетоводен аванс)', '(от подписване)', 'Очаква аванс']) assert.ok(src.includes(s), s);
   const sched = fs.readFileSync(new URL('../web/src/pages/contract/PaymentSchedule.tsx', import.meta.url), 'utf8');

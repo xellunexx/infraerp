@@ -7,7 +7,8 @@ import { fmtMoney } from './api';
 import { Card, navigate, useCurrency, useLoad } from './ui';
 
 type Item = { id: string; kind: 'point' | 'range' | 'undated'; date?: string; start?: string; end?: string; label: string; sub?: string | null; amount?: number | null; state: string; link?: string; extra?: boolean; ppp?: string | null; eta?: string | null;
-  what?: string | null; hint?: string | null; remainder?: number | null; behind?: number | null };
+  what?: string | null; hint?: string | null; remainder?: number | null; behind?: number | null;
+  moved?: { baseline_start: string; baseline_end: string; by: string | null; at: string | null } | null; goods_on_site?: boolean | null };
 type Lane = { key: string; title: string; deadline?: string | null; counter?: string; real_delivery?: string | null; real_source?: string | null; on_time?: boolean | null; items: Item[] };
 
 const DAY = 86400000;
@@ -96,6 +97,10 @@ export function ContractCalendar({ pid, lanes: only, title = 'Календар �
           if (i.hint) sub += ` · ${i.hint}`;
         }
         if (l.key === 'activities' && sub && /^\d+%$/.test(sub) && ACTIVITY_STATE[i.state]) sub = `${sub} ${ACTIVITY_STATE[i.state]}${i.behind ? ` · изоставане ${i.behind} д.` : ''}`;
+        // zone 4's override rule: an activity moved by hand says so — the dates by the schedule, who and when
+        if (l.key === 'activities' && i.moved) sub = [sub, `ръчно · по график ${short(i.moved.baseline_start)}–${short(i.moved.baseline_end)}${i.moved.by ? ` · ${i.moved.by}` : ''}${i.moved.at ? ` ${short(i.moved.at)}` : ''}`].filter(Boolean).join(' · ');
+        // L2-88: the position's goods are on site — the montage can start
+        if (l.key === 'activities' && i.goods_on_site) sub = [sub, 'стоката е на обекта'].filter(Boolean).join(' · ');
         // C34-76: an amount in the contract's currency; a part payment says what is left
         const money = i.amount != null ? `${fmtMoney(i.amount)} ${cur}` : null;
         const rest = i.remainder != null ? `остатък ${fmtMoney(i.remainder)} ${cur}` : null;

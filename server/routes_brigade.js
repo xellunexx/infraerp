@@ -9,7 +9,7 @@ import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, no
 import { progressSummary, calendarDay } from './calc.js';
 import { h, pick, num, reqStr, reqDate, refId } from './app.js';
 import { registerEditor, editorOf } from './editors.js';
-import { confirmedFact } from './terms.js';
+import { confirmedFact, termsFor, montageInversion } from './terms.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const ISSUE_KINDS = ['problem', 'delay', 'material_shortage', 'damage', 'additional_work', 'other'];
@@ -932,8 +932,8 @@ export default function mountBrigade(app, db) {
   // confirm of a reading, the manual date, the correction and the mark (review 10.12.2026: each path had its own half).
   const signingEvidence = (d, { evidenceOnly = false } = {}) => {
     if (!d || d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null || d.category !== 'contract') throw bad('Датата на сключване и подписите на двете страни се вземат само от файл „Договор“ в Секция А');
-    // C1-34, C34-46: after signing the file's date is evidence — the fact is confirmed (the calendar's „Подписан“ reads it),
-    // the contract's signing date does not move
+    // C34-46: after signing a new contract file is not signing evidence by itself (only the confirm/correct paths below,
+    // which write the date with its trace — C1-34)
     if (!evidenceOnly && db.prepare('SELECT status FROM contracts WHERE id = ?').get(d.entity_id)?.status === 'signed') throw bad('Договорът е подписан — датата на подписване вече не се променя от файл');
   };
   // decision 9 (L2-85): a contract ППП names the deliveries it closes — Contracts picks them from the trips on the road of the
@@ -949,6 +949,14 @@ export default function mountBrigade(app, db) {
       return edit.fn(req.user, id, { delivered_on: value });
     });
   };
+  // the signing date moves Ден 0 of a contract with no advance: like every other change of Ден 0 it is refused when it
+  // inverts the montage window or makes an inversion worse (montageInversion, the contract route's rule)
+  const writeSignedOn = (cid, value) => {
+    const windowOf = () => { const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(cid); return c ? montageInversion(termsFor(db, c)) : 0; };
+    const before = windowOf();
+    updateRow(db, 'contracts', cid, { signed_on: value });
+    if (windowOf() > before) throw bad('С тази дата на сключване краят на монтажа идва преди началото му — първо махнете ръчния срок за монтаж');
+  };
   const decideFact = (req, status) => {
     need(req.user, 'contracts', 'write');
     const f = db.prepare('SELECT * FROM document_facts WHERE id = ?').get(Number(req.params.id));
@@ -960,6 +968,8 @@ export default function mountBrigade(app, db) {
     const isText = f.fact === 'subject_text';
     if (status === 'confirmed' && isText && !value) throw bad('Въведете предмета на договора');
     if (status === 'confirmed' && !isText && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    // a date read from paper may not exist (31.02): confirmed, it would date the contract with no day (review wf_406a3f68)
+    if (status === 'confirmed' && !isText && !calendarDay(value)) throw bad('Такава дата няма в календара');
     if (status === 'confirmed' && f.fact === 'signed_date') signingEvidence(db.prepare('SELECT * FROM documents WHERE id = ?').get(f.document_id), { evidenceOnly: true });
     // the engine reads the latest confirmed letter date: what it was before this confirm, for the notice
     const readinessBefore = status === 'confirmed' && f.fact === 'readiness_date' && f.entity_type === 'contract' ? confirmedFact(db, f.entity_id, 'readiness_date') : undefined;
@@ -981,9 +991,12 @@ export default function mountBrigade(app, db) {
       record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { subject_text: c?.subject_text ?? null },
         after: { subject_text: value, source: 'документ в Секция А' }, module: 'contracts' });
     }
-    if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract' && db.prepare('SELECT status FROM contracts WHERE id = ?').get(f.entity_id)?.status !== 'signed') {
+    // C1-34 / decision 18: the confirmed date of the contract file is the signing date — before signing it dates the
+    // contract, after signing it corrects it with a trace (the old date, who, when; Zone 2 shows it). With an advance the
+    // term runs from the advance, so only the advance due date moves; without one Ден 0 moves with it.
+    if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract' && db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(f.entity_id)?.signed_on !== value) {
       const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(f.entity_id);
-      updateRow(db, 'contracts', f.entity_id, { signed_on: value });
+      writeSignedOn(f.entity_id, value);
       record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
     }
     if (status === 'confirmed' && f.fact === 'ppp_date' && f.entity_type === 'contract') closeDeliveries(req, pid, req.body?.delivery_ids, value);
@@ -1034,6 +1047,7 @@ export default function mountBrigade(app, db) {
     }
     const value = String(req.body?.value || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    if (!calendarDay(value)) throw bad('Такава дата няма в календара');
     const prev = confirmed('signed_date');
     let fid;
     if (prev) {
@@ -1044,8 +1058,9 @@ export default function mountBrigade(app, db) {
       record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed', before: { signed_date: prev.value }, after: { signed_date: value }, module: 'contracts' });
     } else fid = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'signed_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
     if (req.body?.bilateral === true && !confirmed('bilateral_signed')) markBilateral();
-    if (c?.status !== 'signed') updateRow(db, 'contracts', d.entity_id, { signed_on: value });
-    if (c?.status !== 'signed') record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
+    // C1-34 / decision 18: the file's date (typed or corrected) is the signing date, on a signed contract too — with its trace
+    if (c?.signed_on !== value) writeSignedOn(d.entity_id, value);
+    if (c?.signed_on !== value) record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(fid);
   })));
 

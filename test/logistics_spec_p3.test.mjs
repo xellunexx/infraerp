@@ -19,6 +19,22 @@ async function world(t) {
   return { s, project, lg, sup, lines: t.db.prepare('SELECT * FROM project_lines WHERE project_id = ? ORDER BY sort, id').all(project.id) };
 }
 const ordersOf = async (u, pid) => (await u.get(`/api/supplier-orders?project_id=${pid}`)).data;
+/** The real way an order ends: the final payment, readiness, its trip on the road and the trip's ППП. */
+async function deliverByTrip(t, lg, o, finalAmount) {
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Sofia' });
+  assert.equal((await t.admin.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'final', vat_pct: 0, amount: finalAmount, tx_date: today })).status, 200);
+  assert.equal((await lg.post(`/api/supplier-orders/${o.id}/ready`, {})).status, 200);
+  t.sync();
+  const trip = t.db.prepare("SELECT * FROM deliveries WHERE supplier_order_id = ? AND status != 'cancelled'").get(o.id);
+  assert.ok(trip, 'the ready, paid order became its trip');
+  const go = await lg.patch(`/api/deliveries/${trip.id}`, { carrier: 'Дискордиа АД', freight_eur: 100, departure_date: today, row_version: trip.row_version });
+  assert.equal(go.status, 200, JSON.stringify(go.data));
+  assert.equal(go.data.status, 'in_transit');
+  const ppp = await lg.patch(`/api/deliveries/${trip.id}`, { delivered_on: today, row_version: go.data.row_version });
+  assert.equal(ppp.status, 200, JSON.stringify(ppp.data));
+  t.sync();
+  return ppp.data;
+}
 
 test('decision 7 (L1-65): the advance day is production day 1 — 02.12.2026 + 15 р.д. = 22.12.2026, signal 11.12.2026', async () => {
   // the spec's own example, on the pure rule
@@ -130,8 +146,9 @@ test('L1-28/34/36/70, decision 10: a delivered order is never late; a producer d
     row = (await ordersOf(lg, project.id)).find(x => x.id === o.id);
     assert.equal(row.late, true, 'a producer delay stays red while the goods are not on the road');
 
-    const del = await lg.patch(`/api/supplier-orders/${o.id}`, { status: 'delivered', row_version: row.row_version });
-    assert.equal(del.status, 200, JSON.stringify(del.data));
+    // decision 22: not by hand — the order is delivered by the ППП of its trip (decision 9)
+    assert.equal((await lg.patch(`/api/supplier-orders/${o.id}`, { status: 'delivered', row_version: row.row_version })).status, 400);
+    await deliverByTrip(t, lg, o, 50);
     row = (await ordersOf(lg, project.id)).find(x => x.id === o.id);
     assert.equal(row.phase, 'delivered');
     assert.equal(row.late, false, 'delivered is green');
@@ -224,6 +241,7 @@ test('L1-24/30/31: the object tab shows one row per order with its КС position
     const r = rows.find(x => x.order_id === o.id);
     assert.equal(r.phase, 'in_production');
     assert.match(r.status, /\(край 22\.12\)/);
-    assert.equal(r.date_kind, 'Очаквана');
+    // L1-31 (spec example „В производство (край 12.01) | Прогноза: 16.01.2027“): in production the arrival is a forecast
+    assert.equal(r.date_kind, 'Прогноза');
   } finally { await t.stop(); }
 });

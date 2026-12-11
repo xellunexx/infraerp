@@ -5,7 +5,7 @@ import fs from 'node:fs';
 const parseCookie = header => Object.fromEntries(String(header).split(';').map(p => p.trim().split('=')).filter(p => p[0] && p.length > 1).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 import { tx, nextCode } from './db.js';
 import { bootstrap, HttpError, bad, hashPassword, verifyPassword, createSession, userFromToken, need, needAdmin, audit, record, updateRow, reindex, ROLES, RESOURCES } from './core.js';
-import './domain.js';
+import { ensureWorkingDaysUnsigned } from './domain.js';
 import { calendarDay, isWorkday as calendarWorkday } from './calc.js';
 import { registerEditor } from './editors.js';
 import { CUSTOMER_KINDS, cleanContacts, mirrorOf, saveContacts, contactsOf, withContacts } from './contacts.js';
@@ -73,6 +73,7 @@ export const resolveClientIp = (headers, remote) => (/^(::1|(::ffff:)?127\.)/.te
 
 export function createApp(db, routeModules = []) {
   bootstrap(db);
+  ensureWorkingDaysUnsigned(db);   // decision 19: once, with the contract text re-stated (domain.js)
   const app = express();
   app.disable('x-powered-by');
   // ---- internet exposure hardening

@@ -84,27 +84,44 @@ export function finance(db, projectId) {
 export function scheduleStatus(db, projectId, today = new Date().toISOString().slice(0, 10)) {
   const items = db.prepare(`SELECT s.*, l.qty AS line_qty, l.unit AS line_unit, l.code AS line_code, ol.labour_days AS labour_per_unit,
       (SELECT status FROM amendments a WHERE a.id = s.amendment_id) AS amendment_status, (SELECT code FROM amendments a WHERE a.id = s.amendment_id) AS amendment_code,
-      COALESCE((SELECT SUM(qty) FROM progress_entries p WHERE p.project_line_id = s.project_line_id AND p.voided = 0), 0) AS done_qty
+      COALESCE((SELECT SUM(qty) FROM progress_entries p WHERE p.project_line_id = s.project_line_id AND p.voided = 0), 0) AS done_qty,
+      (SELECT COUNT(*) FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id WHERE i.project_line_id = s.project_line_id AND o.status != 'cancelled') AS goods_orders,
+      (SELECT COALESCE(SUM(i.qty), 0) FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id WHERE i.project_line_id = s.project_line_id AND o.status != 'cancelled') AS goods_ordered,
+      (SELECT COALESCE(SUM(x.qty), 0) FROM delivery_items x JOIN deliveries d ON d.id = x.delivery_id JOIN supplier_order_items i ON i.id = x.supplier_order_item_id
+        JOIN supplier_orders o ON o.id = i.order_id WHERE i.project_line_id = s.project_line_id AND d.status = 'delivered' AND o.status != 'cancelled') AS goods_delivered,
+      (SELECT MAX(d.delivered_on) FROM delivery_items x JOIN deliveries d ON d.id = x.delivery_id JOIN supplier_order_items i ON i.id = x.supplier_order_item_id
+        WHERE i.project_line_id = s.project_line_id AND d.status = 'delivered') AS goods_on_site_on
     FROM schedule_items s LEFT JOIN project_lines l ON l.id = s.project_line_id LEFT JOIN offer_lines ol ON ol.id = l.source_offer_line_id
     WHERE s.project_id = ? ORDER BY s.sort, s.id`).all(projectId);
   const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+  const cal = workCalendar(db);   // C1-01: laid out in working days, measured in them (review wf_406a3f68)
   return items.map(s => {
     const pct = s.line_qty > 0 ? Math.min(100, r2(s.done_qty / s.line_qty * 100)) : null;
     let planned = null, late_days = 0;
     if (s.start_date && s.end_date) {
-      const total = Math.max(1, days(s.start_date, s.end_date) + 1);
-      planned = today < s.start_date ? 0 : today > s.end_date ? 100 : r2((days(s.start_date, today) + 1) / total * 100);
+      const total = workdaysIn(cal, s.start_date, s.end_date);
+      planned = today < s.start_date ? 0 : today > s.end_date ? 100 : r2(Math.min(total, workdaysIn(cal, s.start_date, today)) / total * 100);
       if (pct != null && pct < 100 && today > s.end_date) late_days = days(s.end_date, today);
     }
     const slip = s.baseline_end && s.end_date ? days(s.baseline_end, s.end_date) : 0;
     // the linear schedule as in the company's file: quantity, man-days (qty × labour per unit from the offer), days, people per day
     const qty = s.line_qty ?? s.qty ?? null, unit = s.line_unit ?? s.unit ?? null;
     const man_days = qty != null && s.labour_per_unit ? r2(qty * s.labour_per_unit) : null;
-    const duration_days = s.start_date && s.end_date ? days(s.start_date, s.end_date) + 1 : null;
+    const duration_days = s.start_date && s.end_date ? workdaysIn(cal, s.start_date, s.end_date) : null;
+    // the days off inside the activity (weekends, holidays): no one works them, the chart leaves them without people
+    const rest_days = [];
+    if (s.start_date && s.end_date && days(s.start_date, s.end_date) <= 400)
+      for (let d = s.start_date; d <= s.end_date; d = new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)) if (!cal.isWorkday(d)) rest_days.push(d);
     const workers = man_days != null && duration_days ? r2(man_days / duration_days) : (duration_days && s.crew && !isNaN(Number(s.crew)) ? Number(s.crew) : null);
     const qty_per_day = qty != null && duration_days ? r2(qty / duration_days) : null;
-    return { ...s, qty, unit, man_days, duration_days, workers, qty_per_day, materials: s.materials ? JSON.parse(s.materials) : [],
-      pct, planned_pct: planned, late_days, slip_days: slip, behind: pct != null && planned != null && pct + 10 < planned };
+    // L2-88 / decision 26: status 6 activates the montage — the position's goods are all on site (every live order of it
+    // delivered by ППП); null for a position no supplier order carries (works, own stock)
+    // decision 26: the order delivered in full — every live order holding the position is on site (review wf_406a3f68, L7:
+    // the ordered quantity, not the whole КС quantity, which a part order never reaches)
+    const goods_on_site = s.goods_orders > 0 ? Number(s.goods_delivered || 0) >= Number(s.goods_ordered || 0) - 1e-9 : null;
+    return { ...s, qty, unit, man_days, duration_days, rest_days, workers, qty_per_day, materials: s.materials ? JSON.parse(s.materials) : [],
+      pct, planned_pct: planned, late_days, slip_days: slip, behind: pct != null && planned != null && pct + 10 < planned,
+      goods_on_site, goods_on_site_on: goods_on_site ? s.goods_on_site_on : null, goods_orders: undefined, goods_delivered: undefined };
   });
 }
 
@@ -228,6 +245,7 @@ export const isWorkday = plainCalendar.isWorkday, addWorkdays = plainCalendar.ad
  *  every field after it is computed from the pinned value. convention 'A': Ден 0 is not counted; 'B': Ден 0 counts as
  *  production day 1 when it is a working day (setting terms_day0_convention). */
 const maxIso = (...a) => a.filter(Boolean).sort().at(-1) ?? null;
+const minIso = (...a) => a.filter(Boolean).sort()[0] ?? null;
 /** The trace a hand-set value carries (term_overrides row → what the reader shows). */
 const overrideTrace = o => o ? { value: o.value, formula_value: o.formula_value ?? null, by: o.created_by ?? null, at: o.created_at ?? null,
   reason: o.reason ?? null, kind: o.kind ?? 'override', amendment: o.amendment_id ?? null } : null;
@@ -262,6 +280,9 @@ export function contractTerms(c, ctx = {}) {
   pin('advance_due', advPct > 0 && c.signed_on && advPf?.issued_on && advPf?.sent_at ? add(maxIso(c.signed_on, advPf.issued_on, advPf.sent_at), ADVANCE_DUE_WD) : null);
   const base = pin('base_date', advPct > 0 ? adv?.paid_at ?? null : c.signed_on ?? null);
   const none = { active: false, from: null, lift: null, open: false, reasons: [] };
+  const P = num(c.internal_prod_days), I = num(c.install_days), F = num(c.final_payment_days);
+  const D0 = service ? null : num(c.internal_delivery_days) ?? (num(c.prod_delivery_days) != null && P != null ? num(c.prod_delivery_days) - P : null);
+  const D = D0 != null && D0 < 0 ? null : D0;   // internal production longer than the contract term: no delivery date rather than one before production ends
   if (!base) {
     // what the contract waits for, in its order: the signature first, then the advance (a contract row always has its
     // status; an engine call without one keeps the advance rule)
@@ -269,11 +290,8 @@ export function contractTerms(c, ctx = {}) {
     for (const f of TERM_FIELDS) if (!out[f]) pin(f, null);
     // the end of the contract by its kind (a hand-set date counts): the delivery for supply only, else the montage end
     const contract_end = (supplyOnly ? out.delivery_deadline : out.install_end)?.value ?? null;
-    return { ...out, contract_end, pause: none, delivery_anchor: null, internal_delivery_days: null, card4: { from: null, to: null, shift_wd: 0 } };
+    return { ...out, contract_end, pause: none, delivery_anchor: null, internal_delivery_days: D, card4: { from: null, to: null, shift_wd: 0 } };
   }
-  const P = num(c.internal_prod_days), I = num(c.install_days), F = num(c.final_payment_days);
-  const D0 = service ? null : num(c.internal_delivery_days) ?? (num(c.prod_delivery_days) != null && P != null ? num(c.prod_delivery_days) - P : null);
-  const D = D0 != null && D0 < 0 ? null : D0;   // internal production longer than the contract term: no delivery date rather than one before production ends
   const day0Span = (anchor, n) => !anchor || n == null ? null : convention === 'B' && n > 0 && cal.isWorkday(anchor) ? add(anchor, n - 1) : add(anchor, n);
   let planned = null, deliveryDeadline = null, anchor = null, pause = none;
   if (!service) {
@@ -282,7 +300,7 @@ export function contractTerms(c, ctx = {}) {
     const prodEnd = pin('prod_end', ov.has('prod_start') ? (prodStart && P != null ? (P > 0 ? add(prodStart, P - 1) : prodStart) : null) : day0Span(base, P));
     planned = pin('planned_delivery_end', prodEnd && D != null ? add(prodEnd, D) : null);   // unpaused: only for the interim due date
     if (prodEnd) {
-      pause = pauseOf(c, ms, facts, prodEnd, next(prodEnd), add, proformaOf);
+      pause = pauseOf(c, ms, facts, next(prodEnd), { add, next, today }, proformaOf);
       anchor = pause.active ? pause.lift ?? maxIso(prodEnd, today) : prodEnd;
       out.forecast = pause.active && pause.open;
     }
@@ -292,7 +310,8 @@ export function contractTerms(c, ctx = {}) {
       : anchor && D != null ? add(anchor, D) : null);
   } else for (const f of ['prod_start', 'prod_end', 'planned_delivery_end', 'delivery_start', 'delivery_deadline']) pin(f, null);
   const hasInterim = ms.some(m => m.kind === 'interim' && (m.gross ?? m.amount ?? 0) > 0);
-  pin('interim_due', hasInterim && planned ? add(planned, -5) : null);
+  const pinnedDelivery = ov.has('delivery_deadline') || ov.has('delivery_start') ? out.delivery_deadline?.value ?? null : null;
+  pin('interim_due', hasInterim && (pinnedDelivery || planned) ? add(pinnedDelivery || planned, -5) : null);
   let installEnd = null;
   if (!supplyOnly) {
     const installStart = pin('install_start', service ? next(base) : deliveryDeadline ? next(deliveryDeadline) : null);
@@ -304,29 +323,57 @@ export function contractTerms(c, ctx = {}) {
   const finalFrom = supplyOnly && facts.delivery_ppp ? facts.delivery_ppp : end;
   pin('final_due', finalFrom && F != null ? add(finalFrom, F) : null);
   // card 4: Ден 0 → end of the contract, and how many working days the pause moved the end
-  const unpausedEnd = service || !planned ? end : supplyOnly ? planned : I > 0 ? add(next(planned), I - 1) : null;
+  const pinned = f => ov.has(f) ? ov.get(f).value : undefined;
+  const endFrom = a => {
+    const ds = pinned('delivery_start') ?? (a ? next(a) : null);
+    const dd = pinned('delivery_deadline') ?? (ov.has('delivery_start') ? (ds && D != null ? (D > 0 ? add(ds, D - 1) : ds) : null) : a && D != null ? add(a, D) : null);
+    if (supplyOnly) return dd;
+    const is = pinned('install_start') ?? (dd ? next(dd) : null);
+    return pinned('install_end') ?? (is && I > 0 ? add(is, I - 1) : null);
+  };
+  const unpausedEnd = service || !pause.active ? end : endFrom(out.prod_end?.value ?? null);
   let shift = 0;
   if (unpausedEnd && end && end > unpausedEnd) for (let d = unpausedEnd; d < end; d = next(d)) if (++shift > CARD4_CAP) { shift = null; break; }
   return { ...out, contract_end: end, pause, delivery_anchor: anchor, internal_delivery_days: D, card4: { from: base, to: end, shift_wd: shift } };
 }
 /** PAUSE (DESIGN §5.3), judged at d0 = first working day after production. A condition met before d0 does not hold.
- *  Financial: an interim stage not fully booked, whose proforma was not sent or whose 3 working days of grace are over.
+ *  Financial: an interim stage not fully booked, whose proforma was not sent by d0 or whose 3 working days of grace are
+ *  over. C1-61: a grace still running at d0 is judged when it ends — paid by then, no hold; unpaid, the hold starts the
+ *  working day after the grace (while today is still inside the grace nothing holds yet).
  *  Readiness: the readiness letter is required and its date is not before d0. The pause lifts on the later of the
  *  conditions that hold; while one of them has no date yet the pause is open. */
-function pauseOf(c, ms, facts, prodEnd, d0, add, proformaOf) {
-  const holds = [];
-  const holding = ms.filter(m => m.kind === 'interim' && (m.gross ?? m.amount ?? 0) > 0 && !(m.paid_at && m.paid_at < d0))
-    .filter(m => { const pf = proformaOf(m), sent = pf?.sent_at && pf.sent_at < d0 ? pf.sent_at : null; return !sent || d0 > add(sent, 3); });
-  if (holding.length) holds.push({ reason: 'payment', lift: holding.every(m => m.paid_at) ? maxIso(...holding.map(m => m.paid_at)) : null });
+function pauseOf(c, ms, facts, d0, { add, next, today }, proformaOf) {
+  const holds = [], money = [];
+  for (const m of ms) {
+    if (m.kind !== 'interim' || !((m.gross ?? m.amount ?? 0) > 0) || (m.paid_at && m.paid_at < d0)) continue;
+    const pf = proformaOf(m), sent = pf?.sent_at && pf.sent_at < d0 ? pf.sent_at : null;
+    const graceEnd = sent ? add(sent, 3) : null;
+    if (!sent || d0 > graceEnd) { money.push({ from: d0, lift: m.paid_at || null }); continue; }
+    if (m.paid_at ? m.paid_at <= graceEnd : today <= graceEnd) continue;
+    money.push({ from: next(graceEnd), lift: m.paid_at || null });
+  }
+  if (money.length) holds.push({ reason: 'payment', from: minIso(...money.map(h => h.from)), lift: money.every(h => h.lift) ? maxIso(...money.map(h => h.lift)) : null });
   const rd = facts.readiness_date || null;
-  if (Number(c.readiness_letter_required) && !(rd && rd < d0)) holds.push({ reason: 'readiness', lift: rd });
+  if (Number(c.readiness_letter_required) && !(rd && rd < d0)) holds.push({ reason: 'readiness', from: d0, lift: rd });
   if (!holds.length) return { active: false, from: null, lift: null, open: false, reasons: [] };
   const open = holds.some(h => !h.lift);
-  return { active: true, from: d0, lift: open ? null : maxIso(...holds.map(h => h.lift)), open, reasons: holds.map(h => h.reason) };
+  return { active: true, from: minIso(...holds.map(h => h.from)), lift: open ? null : maxIso(...holds.map(h => h.lift)), open, reasons: holds.map(h => h.reason) };
 }
 /** The calendar every working-day term uses: official holidays + the decree days stored in holiday_adjustments. */
 export function workCalendar(db) {
   return makeWorkCalendar(db.prepare('SELECT day, kind FROM holiday_adjustments').all());
+}
+/** The working days of an activity, start and end included (C1-01: the schedule is laid out in working days, so it is
+ *  measured in them too — „Дни“, people and quantity per day, the planned %). At least 1 for a dated activity; a span
+ *  longer than ten years is counted in calendar days (no stored value can stall the server). */
+export function workdaysIn(cal, s, e) {
+  if (!s) return null;
+  const end = e || s, span = Math.round((Date.parse(end) - Date.parse(s)) / 86400000);
+  if (!(span >= 0)) return 1;
+  if (span > 3660) return span + 1;
+  let n = 0;
+  for (let d = s; d <= end; d = new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)) if (cal.isWorkday(d)) n++;
+  return Math.max(1, n);
 }
 
 /** Logistics canonical status names (DESIGN §4): one machine for the module, the object tab and the contract calendar. */
@@ -347,7 +394,8 @@ export function orderTerms(o, ctx = {}) {
   const active = rows.filter(r => !r.superseded_at).sort((a, b) => a.id - b.id);
   const paidPin = active.filter(r => r.field === 'advance_paid_at').at(-1);
   const advance_booked_at = paidPin?.value || o.advance_paid_at || null;
-  const anchor = advance_booked_at || o.ordered_on || null;
+  // L1-58/59/64: production runs from the booked advance; the order date is day 0 only for an order that needs no advance
+  const anchor = advance_booked_at || ((o.advance_eur || 0) > 0 ? null : o.ordered_on) || null;
   // decision 7 (L1-65, the spec's example 02.12 + 15 р.д. = 22.12): the advance day is production day 1 when it is a working
   // day (setting order_day0_convention, 'B'); 'A' counts from the next day. A calendar-day order keeps its arithmetic.
   const conv = ctx.convention || 'B';
@@ -377,6 +425,8 @@ export function orderTerms(o, ctx = {}) {
     ready_forecast, expected_arrival, producer_delay: delay ? { value: delay.value, reason: delay.reason, at: delay.created_at } : null,
     delay_history: delays.map(d => ({ id: d.id, value: d.value, reason: d.reason, at: d.created_at, by: d.created_by })),
     at_risk: !!(deadline && ((expected_arrival && expected_arrival > deadline) || (forecast_arrival && forecast_arrival > deadline))),
+    // L2-91: a delay the road reported holds until the goods are delivered
+    road_delay: road ? { value: road.value, reason: road.reason, at: road.created_at } : null,
     forecast: waiting };
 }
 
@@ -394,12 +444,22 @@ export function orderPhase(order, items = [], deliveries = [], terms = {}, today
   else if (order.ready_confirmed_at) phase = (order.release_condition === 'deferred' || order.final_paid_at) ? 'seeking_transport' : 'ready_hold';
   else if ((order.advance_eur || 0) > 0 && !order.advance_paid_at) phase = 'awaiting_advance';
   else phase = 'in_production';
-  // L1-28/36: delivered is green whatever the dates were; decision 10 / L1-70: a producer delay is red until the goods leave
-  const beforeShipping = ['awaiting_advance', 'in_production', 'ready_hold'].includes(phase);
-  const late = phase !== 'delivered' && !!(terms.at_risk || (terms.ready_date && today > terms.ready_date && beforeShipping) || (terms.producer_delay && beforeShipping));
+  // L1-28/36: delivered is green whatever the dates were; decision 10 / L1-70: a producer delay is red until the goods leave.
+  // The one rule of „Забавено / Просрочено“ (L2-71/91/92) — the order, its trips, the calendar and the reminders read it:
+  // the arrival passes the deadline, the ready date passed while the goods are not ready (L2-71: goods confirmed ready and
+  // waiting for the payment are not late by their ready date), a road delay, the contract's delivery deadline passed, or a
+  // trip on the road past its arrival.
+  const preReady = ['awaiting_advance', 'in_production'].includes(phase);
+  const beforeShipping = preReady || phase === 'ready_hold';
+  // the reasons that belong to the order's goods as a whole; the arrival ones (at risk, road, on the road past the date) a
+  // trip judges by its own date (delivery_state.js — review wf_406a3f68, L0/L5)
+  const goods_late = phase !== 'delivered' && !!((terms.ready_date && today > terms.ready_date && preReady) || (terms.producer_delay && beforeShipping)
+    || (terms.deadline && today > terms.deadline));
+  const late = goods_late || (phase !== 'delivered' && !!(terms.at_risk || terms.road_delay
+    || (phase === 'in_transit' && terms.expected_arrival && terms.expected_arrival < today)));
   let label = late ? ORDER_PHASE_LABELS.late : ORDER_PHASE_LABELS[phase];
   if (order.owner_dept === 'technical' && ['awaiting_advance', 'in_production', 'ready_hold'].includes(phase) && !late) label = ORDER_PHASE_LABELS.technical;
-  return { phase, label, late };
+  return { phase, label, late, goods_late };
 }
 
 /** The one place an order's terms are read from the database (the Orders list, Logistics, the contract calendar and the
@@ -427,6 +487,7 @@ export function supplierOrderPhase(db, order, today = new Date().toISOString().s
   const items = db.prepare('SELECT * FROM supplier_order_items WHERE order_id = ?').all(order.id)
     .map(i => ({ ...i, delivered_qty: db.prepare(`SELECT COALESCE(SUM(x.qty),0) q FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = ? AND dd.status = 'delivered'`).get(i.id).q || 0 }));
   const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(order.id);
-  const ph = orderPhase(merged, items, deliveries, terms, today);
+  // L1-57: a corrected booked-advance date counts for the phase as it counts for the terms
+  const ph = orderPhase({ ...merged, advance_paid_at: terms.advance_booked_at || null }, items, deliveries, terms, today);
   return { order, merged, terms, ph, deliveries, items, overrides };
 }

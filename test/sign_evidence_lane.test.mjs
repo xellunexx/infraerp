@@ -96,14 +96,23 @@ test('only a contract file, and only until signing, decides the signing date', a
     assert.equal((await a.post(`/api/document-facts/${cf}/confirm`, { value: '2026-12-01', bilateral: true })).status, 200);
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, {})).status, 200);
     assert.equal(signedOn(), '2026-12-01');
-    // C34-46 (11.12.2026): after signing a contract file is evidence only — it is taken, the signing date does not move
+    // C1-34 / decision 18 (11.12.2026): after signing the contract file's date still corrects the signing date — with its
+    // trace (the date it replaced, who, when), shown in Zone 2
     assert.equal((await a.post(`/api/documents/${ctr.data.id}/facts`, { fact: 'signed_date', value: '2026-12-15' })).status, 200, 'the file is evidence after signing');
-    assert.equal(signedOn(), '2026-12-01', 'no correction of the signing date through the file after signing');
+    assert.equal(signedOn(), '2026-12-15', 'the file corrects the signing date after signing');
+    // review wf_406a3f68 (SD2): a date read from paper may not exist — refused, the contract keeps its date and opens
+    assert.equal((await a.post(`/api/documents/${ctr.data.id}/facts`, { fact: 'signed_date', value: '2026-02-31' })).status, 400, 'no 31 February');
+    assert.equal((await a.post(`/api/documents/${ctr.data.id}/facts`, { fact: 'signed_date', value: '2026-13-01' })).status, 400, 'no 13th month');
+    assert.equal(signedOn(), '2026-12-15');
+    assert.equal((await a.get(`/api/projects/${pid}/contract`)).status, 200);
+    const view = (await a.get(`/api/projects/${pid}/contract`)).data;
+    assert.equal(view.signed_source, 'section_a');
+    assert.equal(view.signed_trace?.was, '2026-12-01', 'the corrected date keeps the one it replaced');
     const v2 = await upload(t, pid, await docx('ДОГОВОР № 7, сключен на 15.12.2026 г.'), { title: 'Договор', category: 'contract', section: 'A', entity_type: 'contract', entity_id: cid }, 'dogovor.docx');
     assert.equal(v2.data.id, ctr.data.id, 'a new version of the contract file');
     const nf = t.db.prepare("SELECT id FROM document_facts WHERE document_id = ? AND fact = 'signed_date' AND status = 'proposed'").get(ctr.data.id);
-    if (nf) assert.equal((await a.post(`/api/document-facts/${nf.id}/confirm`, { value: '2026-12-15' })).status, 200, 'a new reading is evidence only');
-    assert.equal(signedOn(), '2026-12-01');
+    if (nf) assert.equal((await a.post(`/api/document-facts/${nf.id}/confirm`, { value: '2026-12-15' })).status, 200, 'a new reading confirms the same date');
+    assert.equal(signedOn(), '2026-12-15');
   } finally { await t.stop(); }
 });
 

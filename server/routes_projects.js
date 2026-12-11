@@ -3,7 +3,7 @@ import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
 import { milestones, grossOf, localToday, stageStatus, stageNet, stageLabel, contractPlan, sharePcts } from './payments.js';
 import { planValue, nextPlanTotal } from './plan.js';
-import { signContract, advancePct, inHundredths, PCT_DECIMALS, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
+import { signContract, advancePct, inHundredths, PCT_DECIMALS, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged, restateWorkingDays } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
@@ -12,7 +12,7 @@ import { humanAudit, humanEvent } from './human.js';
 import { lineMaterials } from './materials.js';
 import { amendmentsOf, decideExtraWork, closeAmendment } from './amendments.js';
 import { contractCalendar } from './calendar.js';
-import { termsFor, contractDates, calendarTerm, contractTermEnd } from './terms.js';
+import { termsFor, contractDates, calendarTerm, contractTermEnd, annexTypedDates, montageInversion } from './terms.js';
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
 import { registerEditor } from './editors.js';
 import { annexVersion } from './routes_brigade.js';
@@ -27,9 +27,17 @@ const noteCategories = db => [...new Set(String(setting(db, 'note_categories', '
 const EXEC_CATEGORY = 'Изпълнение';
 // C1-60 (задание „Договор и Финанси“, ч.5 т.3): the contract dates an annex of the day terms moves — they carry its marker
 const PROD_DAYS = ['prod_delivery_days', 'internal_prod_days', 'internal_delivery_days'];
-const ANNEX_MARKS = [['delivery_deadline', PROD_DAYS], ['install_start', PROD_DAYS], ['install_end', ['install_days', ...PROD_DAYS]], ['final_due', ['install_days', ...PROD_DAYS]]];
+// C34-98: every date an annex of days moves carries its marker — production end, delivery start, the interim due date too
+// (the production start moves only with Ден 0, never with the days)
+const ANNEX_MARKS = [['prod_end', ['internal_prod_days']], ['delivery_start', ['internal_prod_days']], ['interim_due', PROD_DAYS], ['delivery_deadline', PROD_DAYS],
+  ['install_start', PROD_DAYS], ['install_end', ['install_days', ...PROD_DAYS]], ['final_due', ['install_days', ...PROD_DAYS]]];
 // C34-91: the dates the annex window may set by hand — approved, they are pinned with the annex as their source
 const ANNEX_DATES = ['delivery_deadline', 'install_start', 'install_end'];
+const ANNEX_INPUTS_VIEW = ['install_days', 'prod_delivery_days', 'internal_prod_days', 'internal_delivery_days'];
+/** A calendar-day contract keeps these dates typed in its own columns (decision 21: an annex writes them there). */
+const TYPED_COL = { delivery_deadline: 'delivery_deadline', install_start: 'install_start', install_end: 'install_deadline' };
+const calAdd = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
+const calSpan = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
 /** The internal production is part of the contract production + delivery term, never longer than it — one rule for every
  *  write of the day terms: the contract form, an annex confirmed and an annex approved (review wf_2e7be613, 10.12.2026: the
@@ -61,17 +69,20 @@ export default function mountProjects(app, db) {
     const adv = c.payments.find(p => p.kind === 'advance');
     c.advance_paid_at = adv?.paid_at || null;
     // a contract without an advance runs from its signing; with one, from the day the advance is complete in the ledger
-    const term = calendarTerm(c, c.payments);   // one rule with the contracts list (server/terms.js)
+    // decision 21: the dates an approved annex wrote into a calendar-day contract (while the columns still hold them)
+    const typed = annexTypedDates(db, c);
+    const term = calendarTerm(c, c.payments, typed);   // one rule with the contracts list (server/terms.js)
     c.deadline_start = term.start;
     c.unmatched_paid_at = c.payments.filter(p => p.unmatched_date).map(p => ({ kind: p.kind, label: p.label, date: p.unmatched_date }));
     const days = (a, n) => new Date(Date.parse(a) + Math.round(Number(n)) * 86400000).toISOString().slice(0, 10);
     c.final_deadline = term.end;
     // §14.3: delivery deadline anchors to the real advance payment once paid; before that the typed date is only a forecast.
     // Once the advance is real, a missing production term means "not specified yet" — the stale typed date must not pose as a forecast.
-    c.delivery_due = c.deadline_start
+    // decision 21: a delivery deadline an annex wrote is the agreed one, over the term worked out from the advance
+    c.delivery_due = typed.delivery_deadline ? typed.delivery_deadline.value : c.deadline_start
       ? (c.prod_delivery_days != null ? days(c.deadline_start, c.prod_delivery_days) : null)
       : c.delivery_deadline;
-    c.delivery_due_real = !!(c.deadline_start && c.prod_delivery_days != null);
+    c.delivery_due_real = !!typed.delivery_deadline || !!(c.deadline_start && c.prod_delivery_days != null);
     // DESIGN §5: a contract counted in working days gets its terms from the engine (holidays, PAUSE, hand-set terms);
     // the deadline fields every other reader uses then follow the engine, so the contract has one deadline
     c.terms = null;
@@ -89,13 +100,19 @@ export default function mountProjects(app, db) {
         if (o?.kind === 'annex' && o.amendment) {
           const am = db.prepare('SELECT code, created_at, decided_at FROM amendments WHERE id = ?').get(o.amendment);
           if (am) o.annex_text = `Актуализирано по Анекс №${am.code}/${(am.decided_at || am.created_at || '').slice(0, 10)}`;
+          // C34-99: the date the annex replaced („било“) — as the window named it, else the formula of that moment
+          const ch = am ? JSON.parse(db.prepare('SELECT changes FROM amendments WHERE id = ?').get(o.amendment).changes || '{}') : {};
+          o.was = ch[k]?.old ?? o.formula_value ?? null;
         }
       }
       // C1-60: an approved annex agrees days, not dates — the dates stay the formula's (a later PAUSE or Ден 0 still moves
       // them) and carry the annex as a marker, with the date shown before it („видима следа“, ч.5 т.3)
       for (const am of approvedAnnexes(projectId)) for (const [field, keys] of ANNEX_MARKS) {
         const term = c.terms[field];
-        if (!term || term.override || !keys.some(k => am.changes[k])) continue;
+        if (!term || term.override) continue;
+        // the dates the annex really moved (its record `_dates`, judged at approval); an annex recorded before that kept
+        // only its days, so it is read by the days it changed (review wf_406a3f68: an unmoved date was marked)
+        if (am.changes._dates ? !(field in am.changes._dates) : !keys.some(k => am.changes[k])) continue;
         term.annex = { code: am.code, date: am.date, text: `Актуализирано по Анекс №${am.code}/${am.date}`, was: am.changes._dates?.[field] ?? null };
       }
     }
@@ -110,19 +127,50 @@ export default function mountProjects(app, db) {
     const nameOf = uid => uid == null ? null : db.prepare('SELECT full_name FROM users WHERE id = ?').get(uid)?.full_name ?? null;
     if (c.terms) for (const k of Object.keys(c.terms)) { const o = c.terms[k]?.override; if (o) o.by_name = nameOf(o.by); }
     for (const m of c.payments) { const o = m.due?.override; if (o) o.by_name = nameOf(o.by); }
+    // C1-77: the trace of a hand-corrected net / gross — shown while the stage still holds the corrected value
+    for (const m of c.payments) {
+      if (m.id == null) continue;
+      const ov = activeOverrides(db, 'contract_payment', m.id);
+      const tr = (f, now) => { const o = ov.get(f); return o && now != null && Math.abs(Number(o.value) - Number(now)) <= 0.004
+        ? { value: Number(o.value), formula_value: o.formula_value == null ? null : Number(o.formula_value), by: o.created_by, by_name: nameOf(o.created_by), at: o.created_at, reason: o.reason } : null; };
+      m.amount_trace = tr('amount', m.net ?? m.amount);
+      m.gross_trace = tr('gross', m.gross);
+    }
     const progress = progressSummary(db, projectId);
     c.total = progress.contract_value;
     c.progress_pct = progress.progress_pct;
     // the value the payment plan adds up to (one source: the screen settles and splits against it, the server writes by it)
     const value = planValue(db, projectId);
     c.plan_total = value.plan_total;
+    c.plan_billed_apart = value.annexed || 0;   // C34-03: annex work billed on its own proforma — outside the plan
     // card 2 (C1-13, C34-03): the value the active version agreed, with its annexes — not the sum of the КС lines
     c.contract_value = value.agreed ?? c.total;
     const valueAnnex = approvedAnnexes(projectId).filter(a => a.changes.total_net).at(-1);
+    // C34-98: each day term an annex agreed names it under its field, with the days before it
+    // — the last annex that set the term, and only while the contract still holds what it agreed (a later hand edit is not
+    // the annex's: review wf_406a3f68)
+    c.day_annex = {};
+    for (const am of approvedAnnexes(projectId)) for (const k of ANNEX_INPUTS_VIEW) if (am.changes[k]?.new != null)
+      c.day_annex[k] = { code: am.code, date: am.date, text: `Актуализирано по Анекс №${am.code}/${am.date}`, was: am.changes[k].old ?? null, to: am.changes[k].new };
+    for (const [k, a] of Object.entries(c.day_annex)) if (Number(c[k]) !== Number(a.to)) delete c.day_annex[k];
+    // C34-98/99: a value annex re-split the stages — each stage names it, with its amount and % before
+    const stageAnnex = new Map();
+    for (const am of approvedAnnexes(projectId)) for (const [id, w] of Object.entries(am.changes._stages || {}))
+      stageAnnex.set(Number(id), { code: am.code, date: am.date, text: `Актуализирано по Анекс №${am.code}/${am.date}`, was_amount: w.amount ?? null, was_pct: w.pct ?? null });
+    for (const m of c.payments) if (m.id != null && stageAnnex.has(m.id)) m.annex = stageAnnex.get(m.id);
     c.value_annex = valueAnnex ? { code: valueAnnex.code, date: valueAnnex.date, text: `Актуализирано по Анекс №${valueAnnex.code}/${valueAnnex.date}`, was: valueAnnex.changes.total_net.old ?? null } : null;
     // C1-80, C34-46: where the signing date comes from — the confirmed date of the Section А contract file, or typed at signing
+    // decision 21: a calendar-day contract's typed dates name the annex that set them, with the date before it
+    if (!c.terms) {
+      c.typed_annex = Object.fromEntries(Object.entries(TYPED_COL).filter(([, col]) => typed[col]).map(([f, col]) => [f, typed[col]]));
+    }
     c.section_a_signed = confirmedFact(c.id, 'signed_date');
     c.signed_source = !c.signed_on ? null : c.section_a_signed === c.signed_on ? 'section_a' : 'manual';
+    // C1-34: a signing date corrected after signing keeps its trace — the date it replaced, who and when
+    const fixed = c.status === 'signed' ? db.prepare(`SELECT a.before, a.ts, u.full_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.entity_type = 'contract' AND a.entity_id = ? AND a.after LIKE '%"signed_on"%' AND a.before LIKE '%"signed_on":"%' ORDER BY a.id DESC LIMIT 1`).get(c.id) : null;
+    const was = fixed ? JSON.parse(fixed.before || '{}').signed_on : null;
+    c.signed_trace = was && was !== c.signed_on ? { was, by: fixed.full_name || null, at: fixed.ts } : null;
     // before signing the plan is worked out at every read (payments.js planOf): the stages not written yet come with it,
     // each with its money, and the screen is told by how much the advance and the interims exceed the value
     const plan = contractPlan(db, c.id);
@@ -136,7 +184,7 @@ export default function mountProjects(app, db) {
   // The montage window runs start..end. Every change that moves it (a hand-set date, its removal, the day terms) is refused
   // when IT inverts the window or makes an inversion worse; an inversion that came another way (a pause, a holiday) does not
   // block a change that leaves the window alone (review 10.12.2026: the rule sat on the pin routes and judged the state).
-  const inversion = v => { const s = v.terms?.install_start?.value, e = v.terms?.install_end?.value; return s && e && e < s ? Date.parse(s) - Date.parse(e) : 0; };
+  const inversion = v => montageInversion(v.terms);   // one rule with the signing-date correction (routes_brigade.js)
   const keepsWindow = (before, after) => {
     if (inversion(after) > inversion(before)) throw bad(`Крайният срок е преди началото на монтажа (${after.terms.install_end.value} < ${after.terms.install_start.value})`);
     return after;
@@ -240,6 +288,8 @@ export default function mountProjects(app, db) {
     // договорените клаузи са заключени след изпращане за одобрение и се менят само с анекс.
     // decision 4 (C1-27): the special terms are an operational note outside the contract text — written at any time
     const OPERATIONAL = ['prod_delivery_days', 'install_days', 'internal_prod_days', 'internal_delivery_days', 'subject_text', 'special_terms'];
+    // decision 19 (C1-02): an unsigned calendar-day contract is moved to working days in any status before signing
+    if (f.days_unit === 'working') OPERATIONAL.push('days_unit');
     if (c.status !== 'draft' && Object.keys(f).some(k => !OPERATIONAL.includes(k)))
       throw bad('Договорът вече е изпратен за одобрение. Променя се само след връщане или с анекс. Дневните срокове се уточняват и след подпис.');
     if (f.contract_kind !== undefined && f.contract_kind != null && !['standard', 'client_template'].includes(f.contract_kind)) throw bad('Невалиден вид договор');
@@ -259,6 +309,7 @@ export default function mountProjects(app, db) {
     updateRow(db, 'contracts', c.id, f, body?.row_version);
     keepsWindow(before, contractView(pid));
     record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
+    if (f.days_unit === 'working') restateWorkingDays(db, user, pid);   // decision 19: the text says working days at once
     return contractView(pid);
   };
   // 1.3: „Аванс %“ is one number — contracts.advance_pct (Ден 0, Приложение 3, signing) and the advance stage of the plan
@@ -294,6 +345,22 @@ export default function mountProjects(app, db) {
   // input days onto the contract, a new contract version for the amount with the payment plan re-split, and the derived
   // end-dates pinned as term_overrides kind 'annex' — the legal freeze of what the annex agreed, with its trace.
   const ANNEX_INPUTS = ['install_days', 'prod_delivery_days', 'internal_prod_days', 'internal_delivery_days'];
+  // decision 21 (C34-91/95): the typed dates an annex writes on a calendar-day contract — the delivery deadline, the montage
+  // start and end; a new montage length moves the end from the start in calendar days, a moved start keeps the length. One
+  // computation for apply (an inverted window is refused there, never left pending: review wf_406a3f68) and the approval.
+  const typedAnnexDates = (cur, ch) => {
+    const set = {};
+    for (const f of ANNEX_DATES) if (ch[f]?.new && cur[TYPED_COL[f]] !== ch[f].new) set[TYPED_COL[f]] = ch[f].new;
+    const start = set.install_start ?? cur.install_start;
+    if (!ch.install_end?.new && start) {
+      if (ch.install_days?.new != null) set.install_deadline = calAdd(start, Number(ch.install_days.new) - 1);
+      else if (set.install_start && cur.install_start && cur.install_deadline) set.install_deadline = calAdd(start, calSpan(cur.install_start, cur.install_deadline));
+      if (set.install_deadline === cur.install_deadline) delete set.install_deadline;
+    }
+    const end = set.install_deadline ?? cur.install_deadline;
+    if (start && end && end < start) throw bad('По анекса краят на монтажа е преди началото му');
+    return set;
+  };
   /** The plan re-split onto a new plan value: a stage with booked money keeps its history, the open stages share the
    *  remainder in proportion to their percents; the last open stage absorbs the rounding of the net AND of the gross, so the
    *  gross parts add up to the contract gross (as at signing). A value below the money already booked is refused: the
@@ -363,8 +430,8 @@ export default function mountProjects(app, db) {
         const iso = String(v ?? '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) throw bad('Въведете дата във вида ГГГГ-ММ-ДД');
         if (!calendarDay(iso)) throw bad('Такава дата няма в календара');
-        if (c.days_unit !== 'working') throw bad('Дати по анекс се задават само при договор в работни дни');
-        const cur = contractView(pid).terms?.[k]?.value ?? null;
+        // decision 21 (C34-91/95): on a calendar-day contract the annex date is the typed date it replaces
+        const cur = c.days_unit !== 'working' ? c[TYPED_COL[k]] ?? null : contractView(pid).terms?.[k]?.value ?? null;
         if (iso !== cur) changes[k] = { old: cur, new: iso };
       } else if (k === 'total_net') {
         const n = Math.round(Number(v) * 100) / 100;
@@ -375,6 +442,7 @@ export default function mountProjects(app, db) {
     }
     if (!Object.keys(changes).length) throw bad('Няма промяна за прилагане');
     internalWithinDelivery(k => changes[k] ? changes[k].new : c[k]);
+    if (c.days_unit !== 'working') typedAnnexDates(c, changes);   // the typed window as the approval would write it
     // the montage window by the contract form's rule (keepsWindow), on the terms as they would be — probed and undone; the
     // approval judges it again on the contract as it is then (review wf_13b28655: an annex inverted a window the form refuses)
     const terms = Object.fromEntries(ANNEX_INPUTS.filter(k => changes[k]).map(k => [k, changes[k].new]));
@@ -426,11 +494,20 @@ export default function mountProjects(app, db) {
       // the plan re-splits onto the new plan value (the annexed value without the annex work billed on its own proforma)
       const interims = db.prepare("SELECT COUNT(*) n FROM contract_payments WHERE contract_id = ? AND kind = 'interim'").get(c.id).n;
       const split = new Map(resplit(c, planValue(db, pid).plan_total).map(x => [x.m.id, x]));
-      for (const { m, net, gross } of split.values()) db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, gross, m.id);
+      // the re-split amounts are the stages' new formula: a hand correction of the old amount no longer stands on them
+      const supersede = db.prepare("UPDATE term_overrides SET superseded_at = datetime('now'), superseded_by = ? WHERE entity_type = 'contract_payment' AND entity_id = ? AND field IN ('amount', 'gross') AND superseded_at IS NULL");
+      for (const { m, net, gross } of split.values()) {
+        db.prepare('UPDATE contract_payments SET amount = ?, gross = ? WHERE id = ?').run(net, gross, m.id);
+        if (net !== m.amount || gross !== m.gross) supersede.run(req.user?.id ?? null, m.id);
+      }
       // decision 17 (C34-96): after a value annex each stage's % is its new share of the value, in hundredths adding up to
       // 100; the % before stays in the record — one notice per re-split stage (its amount and its %), a stage whose money
       // is booked keeps its amount and only its % moves (kept in the audit)
       const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
+      // C34-98/99: each stage keeps on the annex its amount and % before it (the marker's „било“)
+      const wasStages = Object.fromEntries([...split.values()].map(({ m }) => [m.id, { amount: m.amount ?? null, pct: m.pct ?? null }]));
+      const kS = JSON.parse(db.prepare('SELECT changes FROM amendments WHERE id = ?').get(am.id).changes || '{}');
+      db.prepare('UPDATE amendments SET changes = ? WHERE id = ?').run(JSON.stringify({ ...kS, _stages: wasStages }), am.id);
       const sum = stages.reduce((s, m) => s + (m.amount || 0), 0);
       const list = stages.map(m => ({ m, net: m.amount || 0, pct: m.pct }));
       if (sum > 0) sharePcts(list, sum, 100);
@@ -444,21 +521,42 @@ export default function mountProjects(app, db) {
           after: { stage: stageLabel(r.m, interims), ...pcts[1], annex: am.code }, module: 'contracts' });
       }
     }
-    // C1-60: the annex agrees days, so the dates it moves stay the formula's — a later PAUSE or a hand-set Ден 0 still moves
-    // them. The annex keeps the dates as they were before it (the marker's „било“); a date the window named (C34-91) is pinned.
+    // C34-91: a date the window named is pinned with the annex as its source. What it replaced is the date shown before the
+    // annex (prior) — the same value the notice names, kept on the annex for the marker „било“ (review wf_406a3f68)
     const fresh = contractView(pid);
-    const dates = Object.fromEntries(ANNEX_MARKS.map(([f]) => [f, prior?.[f]?.value ?? null]).filter(([f, v]) => v && v !== fresh.terms?.[f]?.value));
     const kept = JSON.parse(db.prepare('SELECT changes FROM amendments WHERE id = ?').get(am.id).changes || '{}');
-    db.prepare('UPDATE amendments SET changes = ? WHERE id = ?').run(JSON.stringify({ ...kept, _dates: dates }), am.id);
-    // the dates the annex moved are announced old → new, naming the annex (a pinned date below announces itself)
-    const movedDates = Object.keys(dates).filter(f => !(ANNEX_DATES.includes(f) && ch[f]?.new));
-    if (movedDates.length) record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'annex_dates',
-      before: Object.fromEntries(movedDates.map(f => [f, dates[f]])), after: { ...Object.fromEntries(movedDates.map(f => [f, fresh.terms[f].value])), annex: am.code }, module: 'contracts' });
+    const pinned = [];
     for (const field of ANNEX_DATES) if (ch[field]?.new) {
       const term = fresh.terms?.[field];
       if (!term || term.value === ch[field].new) continue;
       setOverride(db, req.user, { project_id: pid, entity_type: 'contract', entity_id: c.id, field, value: ch[field].new, formula_value: term.formula ?? term.value,
         kind: 'annex', reason: `Актуализирано по Анекс ${am.code}`, amendment_id: am.id, shown: prior?.[field]?.value ?? null });
+      pinned.push(field);
+      kept[field] = { ...(kept[field] || {}), old: prior?.[field]?.value ?? null };
+    }
+    // C1-60 / C34-98: every other date the annex moved — by its days, or through a pinned date (the interim due follows a
+    // pinned delivery deadline) — stays the formula's and carries the annex marker with the date before it. Judged after
+    // the pins, so nothing the annex moved goes unmarked and nothing it left in place is marked
+    const after = fresh.terms && pinned.length ? contractView(pid) : fresh;
+    const dates = Object.fromEntries(ANNEX_MARKS.map(([f]) => f).filter(f => !pinned.includes(f) && after.terms?.[f] && (prior?.[f]?.value ?? null) !== (after.terms[f].value ?? null))
+      .map(f => [f, prior?.[f]?.value ?? null]));
+    db.prepare('UPDATE amendments SET changes = ? WHERE id = ?').run(JSON.stringify({ ...kept, _dates: dates }), am.id);
+    // the dates the annex moved are announced old → new, naming the annex (a pinned date announced itself above)
+    const movedDates = Object.keys(dates);
+    if (movedDates.length) record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'annex_dates',
+      before: Object.fromEntries(movedDates.map(f => [f, dates[f]])), after: { ...Object.fromEntries(movedDates.map(f => [f, after.terms[f].value ?? null])), annex: am.code }, module: 'contracts' });
+    // decision 21 (C34-91/95): a calendar-day contract has no engine dates — the annex writes its typed dates; the dates it
+    // replaced and the ones it wrote stay on the annex (the marker „било“ stands while the column holds what the annex wrote)
+    if (!fresh.terms) {
+      const cur = db.prepare('SELECT * FROM contracts WHERE id = ?').get(c.id), set = typedAnnexDates(cur, ch);
+      if (Object.keys(set).length) {
+        const old = Object.fromEntries(Object.keys(set).map(k => [k, cur[k] ?? null]));
+        updateRow(db, 'contracts', c.id, set);
+        const k2 = JSON.parse(db.prepare('SELECT changes FROM amendments WHERE id = ?').get(am.id).changes || '{}');
+        db.prepare('UPDATE amendments SET changes = ? WHERE id = ?').run(JSON.stringify({ ...k2, _typed: old, _typed_to: set }), am.id);
+        record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'annex_dates',
+          before: old, after: { ...set, annex: am.code }, module: 'contracts' });
+      }
     }
     closeAmendment(db, req.user, am, 'approved');
     return { status: 'approved', amendment_id: am.id };
@@ -632,6 +730,12 @@ export default function mountProjects(app, db) {
       pct = b.pct === undefined ? was('pct') : num(b.pct);
       amount = pctMoved ? (num(b.pct) == null ? null : stageNet(planTotal, num(b.pct))) : b.amount === undefined ? was('amount') : num(b.amount);
       gross = amount == null ? null : amount === before?.amount && before.gross != null ? before.gross : grossOf(amount, vat);
+      // C1-72 / decision 24: Accounting corrects the gross by hand too (a cent of rounding on the client's document)
+      if (b.gross !== undefined && num(b.gross) != null && num(b.gross) !== gross) {
+        need(user, 'finance', 'write');
+        if (amount == null || num(b.gross) < amount) throw bad('Сумата с ДДС не може да е по-малка от сумата без ДДС');
+        gross = num(b.gross);
+      }
     }
     const vals = [pct, amount, vat, gross, keep('note', b.note || null), keep('label', b.label || null), keep('due_on', b.due_on || null), keep('due_note', b.due_note || null)];
     if (before) db.prepare(`UPDATE contract_payments SET pct = ?, amount = ?, vat_pct = ?, gross = ?, note = ?, label = ?, due_on = ?, due_note = ?, updated_at = datetime('now') WHERE id = ?`).run(...vals, before.id);
@@ -639,9 +743,30 @@ export default function mountProjects(app, db) {
       const seq = kind === 'interim' ? (db.prepare("SELECT MAX(seq) s FROM contract_payments WHERE contract_id = ? AND kind = 'interim'").get(c.id).s || 0) + 1 : 1;
       db.prepare('INSERT INTO contract_payments(contract_id, kind, seq, pct, amount, vat_pct, gross, note, label, due_on, due_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(c.id, kind, seq, ...vals);
     }
-    const STAGE_FIELDS = ['kind', 'pct', 'amount', 'label', 'note', 'due_on', 'due_note'];   // every field a person edits in the plan
+    // C1-77 / decision 24: a hand-corrected net or gross after signing keeps its trace beside the cell — the formula value,
+    // who and when (term_overrides contract_payment amount / gross). The stored stage is the value; the trace says how it came.
+    if (c.status === 'signed' && before) {
+      const cur = activeOverrides(db, 'contract_payment', before.id);
+      const drop = f => { const o = cur.get(f); if (o) db.prepare("UPDATE term_overrides SET superseded_at = datetime('now'), superseded_by = ? WHERE id = ?").run(user?.id ?? null, o.id); };
+      const trace = (f, value, formula) => {
+        drop(f);
+        if (value != null && formula != null && Math.abs(Number(value) - Number(formula)) > 0.004) db.prepare(`INSERT INTO term_overrides (entity_type, entity_id, field, formula_value, value, kind, reason, created_by)
+          VALUES ('contract_payment', ?, ?, ?, ?, 'override', ?, ?)`).run(before.id, f, String(formula), String(value), b.reason || null, user?.id ?? null);
+      };
+      // the formula value is what the stage held before any hand correction: an active trace still standing on the stored
+      // value keeps its formula; else the stored value is the formula's own (the signed plan, a value annex's re-split) —
+      // never a % worked back onto the plan value, which is not the agreed amount of a stage typed by amount or of the rest
+      // (review wf_406a3f68, 11.12.2026)
+      const formulaOf = (f, stored) => { const o = cur.get(f); return o && stored != null && Math.abs(Number(o.value) - Number(stored)) <= 0.004 ? Number(o.formula_value) : stored; };
+      if (b.amount !== undefined && amount !== before.amount) trace('amount', amount, formulaOf('amount', before.amount));
+      else if (b.pct !== undefined && pct !== before.pct) drop('amount');   // a new % gives the amount by the rule again
+      // a gross is traced only when it moves: re-sending the same gross never re-attributes Accounting's correction
+      if (b.gross !== undefined && num(b.gross) != null && gross !== before.gross) trace('gross', gross, grossOf(amount, vat));
+      else if (amount !== before.amount) drop('gross');   // a new net carries its gross by the rule
+    }
+    const STAGE_FIELDS = ['kind', 'pct', 'amount', 'gross', 'label', 'note', 'due_on', 'due_note'];   // every field a person edits in the plan
     record(db, user, { type: 'contract_payment.changed', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'payment_plan', before: before ? pick(before, STAGE_FIELDS) : null,
-      after: { kind, seq: before?.seq ?? null, pct: vals[0], amount, note: vals[4], label: vals[5], due_on: vals[6], due_note: vals[7] }, module: 'contracts' });
+      after: { kind, seq: before?.seq ?? null, pct: vals[0], amount, gross, note: vals[4], label: vals[5], due_on: vals[6], due_note: vals[7] }, module: 'contracts' });
   };
   const planAccess = req => {
     if (!can(req.user, 'finance', 'write')) need(req.user, 'contracts', 'write'); // Accounting corrects the signed plan

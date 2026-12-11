@@ -50,7 +50,8 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
   // C34-46: a contract file is the signing evidence — before signing it dates the contract; after (the advance started it)
   // it is the paper coming back, which puts „Подписан“ on the calendar without moving the signing date
   const contractFile = doc.category === 'contract';
-  const evidence = contractFile && !signed;
+  // C1-34 / decision 18: the contract file's date stays correctable after signing too — it corrects the signing date with a trace
+  const evidence = contractFile;
   const correctable = write && evidence && !!confirmedDate;
   // C34-83/55: the date of a ППП in Section А is the real delivery (typed by hand when the file has no readable date)
   const hasPpp = rows.some((f: any) => f.fact === 'ppp_date' && f.status !== 'rejected');
@@ -66,7 +67,7 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
     {rows.map((f: any) => <div key={f.id} className="row" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
       <span className="small muted" style={{ minWidth: 170 }}>{FACT_LABEL[f.fact] || f.fact}</span>
       {f.fact === 'annex_terms'
-        ? <span className="small">{f.status === 'proposed' ? <>Анексът е прочетен — <Link to={`/projects/${pid}?tab=contract`}>прегледай и приложи</Link></> : f.status === 'confirmed' ? <>потвърден — <Link to={`/projects/${pid}?tab=contract`}>виж анекса</Link></> : 'отхвърлен'}</span>
+        ? <span className="small">{f.status === 'proposed' ? <>Анексът е прочетен — <a href="#annexes">прегледай и приложи</a></> : f.status === 'confirmed' ? <>потвърден — <a href="#annexes">виж анекса</a></> : 'отхвърлен'}</span>
         : f.status === 'proposed' && write && f.fact === 'signed_date' && !contractFile
           ? <><b>{fmtDate(f.value)}</b> <span className="small muted">датата на сключване се взема само от файл „Договор“</span>
             <button className="ghost sm" disabled={busy} onClick={() => decide(f, 'reject')}>Отхвърли</button></>
@@ -74,7 +75,7 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
           ? <>
             <input type={isText(f.fact) ? 'text' : 'date'} style={isText(f.fact) ? { minWidth: 360 } : undefined} maxLength={isText(f.fact) ? 500 : undefined}
               value={edit[f.id]?.value ?? f.value ?? ''} disabled={busy} onChange={e => setEdit({ ...edit, [f.id]: { value: e.target.value, bilateral: edit[f.id]?.bilateral ?? false } })} />
-            {f.fact === 'signed_date' && signed && <span className="small muted">договорът е подписан — потвърденият файл слага „Подписан“ в календара, датата на сключване остава</span>}
+            {f.fact === 'signed_date' && signed && <span className="small muted">договорът е подписан — потвърдената дата поправя датата на сключване (старата остава в следата)</span>}
             {f.fact === 'signed_date' && <label className="small"><input type="checkbox" checked={!!edit[f.id]?.bilateral} disabled={busy}
               onChange={e => setEdit({ ...edit, [f.id]: { value: edit[f.id]?.value ?? f.value, bilateral: e.target.checked } })} /> подписан от двете страни</label>}
             <button className="primary sm" disabled={busy} onClick={() => decide(f, 'confirm')}>Потвърди</button>
@@ -163,7 +164,9 @@ export function ContractDocuments({ d, onChange }: { d: any; onChange: () => voi
     </div>; })}</div>
     : <Empty title={section === 'A' ? 'Няма подписани документи' : section === 'B' ? 'Няма работни файлове' : 'Няма'} />;
 
+  // UNCOV (zone 4): Секция А | Секция Б side by side, as zone 1 row 2 uses two columns
   return <Loader state={docs}>
+    <div className="grid g2">
     <Card title="Секция А — двустранно подписани договор и приложения" actions={writeDocs && <>
       <select value={kindA} disabled={busy} onChange={e => setKindA(e.target.value)}>{SECTION_A_KINDS.map(v => <option key={v} value={v}>{SECTION_A_OPTION[v] || docKindLabel(v)}</option>)}</select>
       <input ref={fileA} type="file" accept={ACCEPT} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) send(f, 'A'); e.target.value = ''; }} />
@@ -178,6 +181,7 @@ export function ContractDocuments({ d, onChange }: { d: any; onChange: () => voi
       <div className="small muted" style={{ marginBottom: 8 }}>Чернови, оферти, скици и кореспонденция (Word или PDF). Не се четат и не променят датите в календара.</div>
       {list(B, 'B')}
     </Card>
+    </div>
     {older.length > 0 && <Card title="По-стари файлове към договора (без секция)">{list(older, null)}</Card>}
   </Loader>;
 }

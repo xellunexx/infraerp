@@ -76,9 +76,15 @@ export function reviewRows(value: string | null | undefined): ReviewRow[] {
   return rows;
 }
 
-/** „Сега“ of a field: the contract's term, or the value of the active version. */
+/** The typed date a calendar-day contract's annex writes (decision 21; the server's TYPED_COL), and the date the screen
+ *  shows when none is typed. */
+const TYPED_NOW: Record<string, [string, string]> = { delivery_deadline: ['delivery_deadline', 'delivery_due'], install_start: ['install_start', 'install_start'],
+  install_end: ['install_deadline', 'final_deadline'] };
+/** „Сега“ of a field: the contract's term (a calendar-day contract: its typed date — review wf_406a3f68, U4), or the value
+ *  of the active version. */
 export const nowOf = (field: string, d: any, curTotal: number | null) => !field ? null : field === 'total_net' ? curTotal
-  : isDateField(field) ? (d.terms?.[field]?.value ?? null) : (d[field] ?? null);
+  : isDateField(field) ? (d.terms ? d.terms[field]?.value ?? null : TYPED_NOW[field] ? d[TYPED_NOW[field][0]] ?? d[TYPED_NOW[field][1]] ?? null : null)
+  : (d[field] ?? null);
 
 /** What „Потвърди и приложи“ sends — or the reason it is refused: a row with no field, a field of another unit than the
  *  row was read with, one field on two rows, a field with no value. An empty row a person added and left is dropped. Every

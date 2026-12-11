@@ -1,5 +1,99 @@
 # Changelog
 
+## 2026-12-11 — Трите документа, пакет 5: остатъкът по „Логистика“ и „Договор и Финанси“ (решения 19–27)
+- **Task:** everything in the three attached documents must be fact, live and working on the VM. This package closes what the third check (`recheck.json`, `open58.txt`) left partial or open. The defaults are decisions 19–27 of `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`; the operator said not to ask.
+- **5a — Logistics:**
+  - **Late (L2-71/91/92):** one rule in `orderPhase`. A road delay inside the deadline, a passed deadline with a stale arrival, and a ready order waiting for payment are judged there. The calendar, the list and the reminders add nothing of their own.
+  - **Advance anchor (L1-57/58/59/60/64):** the order counts from the booked advance date; a corrected advance date moves the terms.
+  - **Procurement (L1-14/24/43/45):** the status label, the „rest“ row of the КС positions no live order holds, a cancelled order, „Поръчано от Технически“, and a supplier change that carries the КС lines (event `project_line.supplier_changed`, calendar label by the new supplier).
+  - **Decision 22 (L1-34):** an order is never set „Доставена“ by hand (400). „Доставено на обект“ comes only from the trip's ППП.
+  - **Trip papers (L2-57/68/18/26):** the order's rest, the courier office, the freight text, and the cargo line of letter 2 („2 палети, размери 120×80×150 см, 340 кг бруто, 2.5 м³“).
+  - **Decision 27 (PAUSE):** Logistics sees the contract's PAUSE on the card and in the list. A departure during a PAUSE answers 409 `needs_confirm:'pause'`; with `confirm_pause:true` it goes, and the audit records `pause_confirmed`.
+  - **Calendar:** the unordered rest is a grey „Не е поръчано (остатък)“ row after the supplier's order row (L1-36). A supplier is green only when every КС position is ordered and on site. The real delivery falls back to the latest ППП of a trip that brings goods to the site, not a return. One live trip folds into its supplier row; a split's trips stay points of their own, each with the date and state of the Доставки list (`deliveryState`), never red from a planned date alone (L2-93).
+  - **Decision 26 (L2-88):** an order delivered in full marks its activities „стоката е на обекта“.
+  - **Decision 23 (L1-73):** the interim letter names the stage (name, amount, due date). Finance gets the link to the contract, Logistics to the order (`/logistics?tab=orders&focus=id`).
+  - The logistics progress falls back to the order's ready date when there is no arrival.
+- **5b — Contract and finance:**
+  - **Decision 19 (C1-02):** `ensureWorkingDaysUnsigned` (db.js) runs once at start, guarded by the setting `contracts_working_days_unsigned`. It moves an unsigned (draft / review / approved) calendar-day contract with no typed dates and no booked income to working days, with an audit row (module `sync`). Expected on live: CTR-0002 and CTR-0004. An unsigned contract may switch to working days in any status before signing; a signed one keeps its unit. The select says „Календарни дни (стар начин — сменете на работни дни)“ before signing.
+  - **C1-01 / C34-66/97 — the activities in working days:** `dateSchedule` lays the linear schedule out on the work calendar (weekends and holidays skipped). `redateSchedule` runs for calendar-day contracts too. It moves each untouched row with its baseline by the working-day delta; a row moved by hand keeps its dates. Past the montage window it warns once: `schedule.exceeds_window` → Technical, „Дейностите излизат след срока за монтаж“.
+  - **C1-47:** an unsigned contract shows its internal delivery days.
+  - **C1-61 (decision 18):** an interim whose grace (3 working days from sending) is still running at Ден 0 does not hold. Unpaid when the grace ends, it holds from the next working day until paid.
+  - **C1-21:** card 4 counts the shift only from a PAUSE. A pinned or annex date is never a pause shift.
+  - **UNCOV:** the interim due date is 5 working days before a pinned delivery deadline.
+  - **Decision 24 (C1-72/77):** Accounting corrects a signed stage's net or gross by hand. A gross below the net is refused; non-finance users get 403. Each correction keeps the formula value, who, when and why (`term_overrides`, entity `contract_payment`) and shows beside the cell: „по формула X · ръчно от Y на Z“. A new net drops the gross trace (the gross follows the VAT rule again).
+  - **Decision 25 (C34-16):** an invoice tied to a proforma is a document, not money (`NOT_PF_INVOICE`, payments.js). It is not counted as received in the plan, the proforma state or the project money, and the similar-payment guard skips it. The form offers it as „Клиент (фактура)“, status „Задължение“. A 409 „similar“ asks before booking a second payment.
+  - **C1-34:** the date confirmed from the contract file corrects `signed_on` after signing too, with the trace „поправена от …“.
+  - **Decision 21 (C34-91/95):** an annex on a calendar-day contract writes the typed dates (delivery deadline, montage start and end). A moved start keeps the montage length; a new length moves the end from the start. The dates it replaced stay on the annex for the marker „било“. The activities follow the new window.
+  - **C34-98/99:** every date an annex of days moves carries its marker (production end, delivery start, interim due too). Each day term names its annex with the days before. A value annex marks each re-split stage with its amount and % before. Annex pins say „било <date>“.
+  - **C34-03:** card 2 and the schedule say what the plan splits on when work is billed on its own proforma.
+  - **C34-90:** a Section А annex with no reading gets „Въведи условията ръчно“ — the same window, empty, the same approval. The reading link goes to the annex card on the contract screen.
+  - **C1-03:** the annexes sit in zone 4, below Section А | Б, which are side by side.
+  - **C1-19:** card 4 of a calendar-day contract shows its range, or „до“ the typed end before the advance starts the count (one end rule: `contractEnd`).
+  - **Decision 20 (C1-MISSED-1):** `ContractCards.tsx` is the one component of the five zone-1 cards. The contract screen and the object page both use it. „Спешност“ is now „Специфика по изпълнението на обекта“, with the object's notes above the urgency.
+- **Old tests that held a superseded rule (each updated with its point):**
+  - `contract_terms_guards`: the lapsed grace now holds (C1-61); a pin is no shift (C1-21).
+  - `contract_screen_lifecycle`: the calendar option text (decision 19).
+  - `logistics` / `logistics_spec_p3`: no manual „delivered“ (decision 22).
+  - `technical`: activities start on a working day (C1-01).
+  - `contract_spec_p2`: the КС line is in the order (L1-36).
+- **Measured:**
+  - New tests: `logistics_spec_p5` 7/7 (before: 0/7), `contract_spec_p5` 5/5 (before: 0/3 of the first three), `contract_terms` 9/9 (before: 6/9).
+  - Contract, annex, payment, sign and urgency files: 241 tests, 229 pass, 4 fail before the test updates above. After them: 28/28 on the failing files, calendar and logistics.
+  - `web` tsc clean; `npm run build` ok.
+  - Browser, temp seeded server:
+    - The calendar-day contract shows „до 24.03.2027 г.“, the „било“ markers (1.03 → 15.03, 3.04 → 24.03, 6200 → 7200, the stage amounts), „Въведи условията ръчно“, and the annexes under Section А | Б.
+    - The object page shows the five cards and „Специфика по изпълнението на обекта“.
+    - CTR-2026-005 shows the corrected gross with „по формула 6338,40 EUR · ръчно от Админ …“.
+  - Full suite: 513 tests, 503 pass, 2 fail, 8 todo. The two (`phase1`, `tamnia3` т.8) expected the activities in calendar days; C1-01 lays them out in working days (weekend skipped; 3 March is a holiday). Updated: 9/9.
+- **Independent review before deploy (workflow `wf_406a3f68`, 5 reviewers + 5 verifiers, read-only).** It confirmed about 30 defects in the new code. Each fix targets the rule, not the case:
+  - **Contract terms:**
+    - **CS0/CS7:** a stage's hand-amount trace keeps the engine formula value. A re-sent gross that does not change keeps Accounting's trace and reason.
+    - **CS1:** a value annex that re-splits a stage supersedes that stage's hand amount and gross.
+    - **CS2/CS3/CS6:** an annex marker sits only on the dates the annex actually moved. Pinned dates are applied first, then the dates are compared. „било“ is the date before approval.
+    - **CS5:** a day term typed by hand after its annex loses the annex marker.
+    - **CS8:** an annex that ends the montage before it starts is refused at apply (`typedAnnexDates`).
+    - **U0:** the delivery deadline, card 4 and the contract end of a calendar-day contract read the annex-agreed typed dates (`annexTypedDates`, `calendarTerm(c, payments, typed)`), not the formula.
+  - **CS4/SD1 (decision 19):** moving an unsigned contract to working days re-states its text at once, both by the one-time migration and by a person. An approved contract gets a new version; a draft gets its appendices rewritten. Приложение №3 then counts working days, not the typed calendar dates. The migration moved from `db.js` to `domain.js` and runs from `createApp`.
+  - **SD0 (C1-01):** the schedule is laid out in working days, so it is measured in them too. „Дни“, people per day, quantity per day, the planned % and the variance report's planned days now count working days (`workdaysIn`). The Gantt leaves the weekend and holiday days of an activity without people.
+  - **SD2/SD3:** the signing date from a file must be a real day (31.02 and month 13 are refused; they gave 500 on the contract and the calendar). It is also refused when it would end the montage before its start (`montageInversion`, the same rule as the contract route).
+  - **Money (decision 25):**
+    - **M0:** „Същото като“ an invoice no longer voids the bank payment into it. The report becomes the invoice's payment, so the money stays and is counted once. The button says „Плаща фактура TXN-…“.
+    - **M0:** an invoice on a proforma is no candidate for „the same transfer“.
+    - **M3:** the Ledger KPI „Приходи (платени)“ does not count an invoice on a proforma as money.
+    - **M1:** the „Клиент (фактура) / Задължение“ proposal is made on a new row only. „Платено“ returns when the kind moves to a money kind.
+    - **M2:** a gross typed together with a changed net is kept.
+  - **Logistics:**
+    - **L0 (L2-93):** an order trip that has not left is not red from its release date or a formula arrival. Its own date counts once it leaves or has its own arrival.
+    - **L5:** a road delay belongs to the trip that reported it. The other trips keep their own arrival, and the delay is superseded when that trip arrives.
+    - **L1:** „Доставчици x/y“ counts only the suppliers the lane shows.
+    - **L2:** a PAUSE that has not begun holds no trip, on the card or in the calendar.
+    - **L3:** the interim letter names the due date zone 3 shows (the engine's date; a hand-set date wins).
+    - **L8:** orders whose letter went out before the Logistics copy got its own kind get no second copy.
+    - **L4/L6:** the Deliveries list shows the PAUSE, and its „На път“ button asks for the PAUSE confirmation like the card.
+    - **L7 (decision 26):** „стоката е на обекта“ means the ordered quantity is delivered in full, not the whole КС quantity.
+  - **Screens:**
+    - **U1:** a newly uploaded annex shows at once, and the `#annexes` anchor always exists.
+    - **U2:** the object page's cards reload with the object.
+    - **U3:** the days unit select is locked without write rights.
+    - **U4:** the annex window's „Сега“ reads the typed dates of a calendar-day contract.
+    - **U5:** the execution notes are shown once.
+  - **Kept as defaults** (listed in the report):
+    - CS9: a PAUSE after a lapsed grace restarts the delivery from the lift („камионът не тръгва неплатен“).
+    - A change request cannot send a trip during a PAUSE; Logistics sends it from the card with the confirmation.
+- **Measured, review fixes:**
+  - New and extended tests:
+    - `payments` (M0/M3).
+    - `logistics_spec_p5` (L0/L1/L7, L2, L3/L8).
+    - `technical` (SD0).
+    - `sign_evidence_lane` (SD2).
+    - `contract_spec_p5` (CS4/SD1, CS8, CS5, U0).
+  - On a copy with the fixes reverted: 45/52, 7 fail. With the fixes: 52/52.
+  - CS0/CS1/CS2/CS3/CS6/CS7, L4/L5/L6 and U1–U5 have no test of their own: their before→after is not measured. The existing annex, stage and logistics tests pass with them.
+  - `web` tsc clean; `npm run build` ok.
+  - Old test holding a superseded rule: `extra_work` „linear schedule“ expected a hand-set 01.12–20.12 activity in calendar days (20 days, 2.87 people, 28.7 м/day). By C1-01 + SD0 it is 14 working days, 4.1 people and 41 м/day. Updated: 3/3.
+  - Browser, temp seeded server: U4 — the annex window on the calendar-day contract shows „Сега“ 15.03.2027 г. for the montage start (before the fix it read only `d.terms`, which a calendar contract does not have, so „—“).
+  - Full suite with the review fixes: 516 tests, 507 pass, 1 fail, 8 todo. The one fail is the `extra_work` calendar-day expectation above, updated after the run (3/3).
+
 ## 2026-12-11 — Указания „Логистика“: доставки, картон А–Д, ППП, 7-те статуса, връзка с договора (пакет 4 от „всичко от прикачените файлове“)
 - **Task:** the Logistics document must be fact, live and working on the VM. This covers the deliveries part. The defaults are decisions 9, 10, 11, 12 and 13 of `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`; the rest follows gaps.json (L2-03…95, L1-05/37/45/69/79/81).
 - **The illness:**

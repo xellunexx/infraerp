@@ -5,6 +5,7 @@
 // Amounts are left out for whoever may not see money.
 import { can, canSeeMoney } from './core.js';
 import { scheduleStatus, supplierOrderPhase } from './calc.js';
+import { deliveryState } from './delivery_state.js';
 import { stageStatus } from './payments.js';
 import { recordLink } from './links.js';
 
@@ -94,9 +95,15 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
     // delivery deadline, or the one typed on a calendar-day contract
     if (c) {
       const sos = db.prepare('SELECT * FROM supplier_orders WHERE project_id = ? ORDER BY id').all(projectId);
-      // C34-58: the suppliers of the КС (the confirmed offer's lines), and any other supplier an order went to
-      const ks = db.prepare(`SELECT l.supplier_id, s.name AS supplier, l.description FROM project_lines l JOIN suppliers s ON s.id = l.supplier_id
-        WHERE l.project_id = ? AND l.removed = 0 ORDER BY l.sort, l.id`).all(projectId);
+      // C34-58: the suppliers of the КС (the confirmed offer's lines; a line without its own supplier by its product's
+      // producer) and any other supplier an order went to. L2-73: goods with no supplier yet are one „Без доставчик“ row.
+      // L1-36: each line carries what its live orders hold, so a supplier is not „done“ while part of its goods is unordered.
+      const ks = db.prepare(`SELECT l.id, l.qty, l.description, l.product_id, COALESCE(l.supplier_id, ps.id) AS supplier_id, COALESCE(s.name, ps.name) AS supplier,
+          COALESCE((SELECT SUM(i.qty) FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id WHERE i.project_line_id = l.id AND o.status != 'cancelled'), 0) AS ordered
+        FROM project_lines l LEFT JOIN suppliers s ON s.id = l.supplier_id LEFT JOIN products pr ON pr.id = l.product_id
+        LEFT JOIN suppliers ps ON l.supplier_id IS NULL AND pr.supplier IS NOT NULL AND LOWER(ps.name) = LOWER(pr.supplier)
+        WHERE l.project_id = ? AND l.removed = 0 ORDER BY l.sort, l.id`).all(projectId)
+        .filter(l => l.supplier_id != null || l.product_id != null);
       const groups = [];
       const norm = s => String(s || '').trim().toLowerCase();
       const groupOf = (id, name) => {
@@ -105,39 +112,48 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
         if (g.supplier_id == null && id != null) g.supplier_id = id;
         return g;
       };
-      for (const l of ks) groupOf(l.supplier_id, l.supplier).lines.push(l.description);
+      for (const l of ks) groupOf(l.supplier_id, l.supplier || 'Без доставчик').lines.push(l);
       for (const o of sos) groupOf(o.supplier_id, o.supplier).orders.push(o);
       const deliveredOn = db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE supplier_order_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL`);
-      const pause = !!c.terms?.pause?.active;
+      const p = c.terms?.pause;
+      const pause = !!(p?.active && p.from && p.from <= today && (p.open || (p.lift && p.lift > today)));   // holds today: begun, not lifted
       const deadline = c.terms ? c.terms.delivery_deadline?.value ?? null : c.delivery_deadline ?? null;
-      let done = 0;
+      let done = 0, shown = 0;   // „Доставчици: x/y“ counts the suppliers the lane shows (review wf_406a3f68, L1)
+      const whatOf = ls => ls.length ? (ls.length === 1 ? ls[0].description : `${ls[0].description} +${ls.length - 1}`) : null;
       groups.forEach((g, gi) => {
         // what the supplier delivers, from its КС lines (MISSED-1: „Хъс“ ООД (Съоръжения))
-        const what = g.lines.length ? (g.lines.length === 1 ? g.lines[0] : `${g.lines[0]} +${g.lines.length - 1}`) : null;
+        const what = whatOf(g.lines);
+        // L1-36 / L2-73: the part of the supplier's КС goods no live order holds yet — its own grey „Не е поръчано“ row
+        const unordered = g.lines.filter(l => Number(l.qty || 0) - Number(l.ordered || 0) > 1e-9);
         const rows = g.orders.map(o => {
           const est = o.advance_paid_at && (o.prod_days || o.transport_days) ? plus(o.advance_paid_at, (o.prod_days || 0) + (o.transport_days || 0)) : null;
           const { ph, terms, deliveries: orderDeliveries } = supplierOrderPhase(db, o, today);
+          // one live trip lives in its supplier's row; a split's trips stay points of their own (the CTR-2026-005 example),
+          // each with the date and state the Доставки list shows (L2-93: never red from a planned date alone, below)
           const live = orderDeliveries.filter(d => d.status !== 'cancelled');
           if (live.length === 1) foldedDeliveries.add(live[0].id);
           return { o, ph, est, ppp: deliveredOn.get(o.id).d || null, eta: terms?.expected_arrival || est || null, start: terms?.advance_booked_at || o.ordered_on || null };
         }).filter(r => r.ph.phase !== 'cancelled');
-        if (!rows.length) {
-          // C34-61 (1): a supplier of the КС with no order yet — grey, on the contract's delivery deadline
-          items.push({ id: `sup-${gi}`, kind: 'point', date: deadline || today, label: g.name, what, sub: NOT_ORDERED, phase: 'not_ordered', state: 'pending',
-            link: `/logistics?tab=orders&pid=${projectId}` });
-          return;
-        }
+        // C34-61 (1): a supplier (or its rest, below its order row) with no order yet — grey, on the contract's delivery deadline
+        const pushRest = () => unordered.length && items.push({ id: rows.length ? `sup-${gi}-rest` : `sup-${gi}`, kind: 'point', date: deadline || today,
+          label: g.name, what: whatOf(unordered), sub: rows.length ? `${NOT_ORDERED} (остатък)` : NOT_ORDERED, phase: 'not_ordered', state: 'pending',
+          link: `/logistics?tab=consumption&pid=${projectId}` });
+        // a supplier whose КС lines other suppliers' orders hold shows nothing and is no supplier of the lane
+        if (!rows.length) { if (unordered.length) shown++; pushRest(); return; }
+        shown++;
         const least = rows.reduce((a, b) => rank(b.ph.phase) < rank(a.ph.phase) ? b : a);
         const phase = least.ph.phase;
-        if (phase === 'delivered') done++;
+        // L1-36: green only when every КС position of the supplier is ordered in full and all its orders are on site
+        if (phase === 'delivered' && !unordered.length) done++;
         const eta = rows.map(r => r.eta).filter(Boolean).sort().at(-1) || null;
         const ppp = phase === 'delivered' ? rows.map(r => r.ppp).filter(Boolean).sort().at(-1) || null : null;
-        const late = rows.some(r => r.ph.late) || (phase === 'in_transit' && eta && eta < today);
+        // L2-71/91/92: the one rule of „Забавено / Просрочено“ (calc.js orderPhase) — the calendar adds nothing of its own
+        const late = rows.some(r => r.ph.late);
         let state = late ? 'late' : SUPPLIER_STATE[phase] || 'pending';
-        // C34-63: a ready supplier says whether it waits for transport or for the contract's PAUSE (beside the status,
-        // which stays the one Logistics label — client decision 09.12.2026)
+        // C34-63: a ready supplier says what it waits for — the final payment (ready, held), transport, or the contract's
+        // PAUSE (beside the status, which stays the one Logistics label — client decision 09.12.2026)
         const sub = least.ph.label;
-        const hint = SUPPLIER_STATE[phase] === 'ready' ? (pause ? 'чака ПАУЗА' : 'чака транспорт') : null;
+        const hint = pause && SUPPLIER_STATE[phase] === 'ready' ? 'чака ПАУЗА' : phase === 'ready_hold' ? 'чака плащане' : phase === 'seeking_transport' ? 'чака транспорт' : null;
         const start = rows.map(r => r.start).filter(Boolean).sort()[0] || null;
         let end = eta || ppp || null;
         if (start && end && end < start) end = start;
@@ -147,19 +163,30 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
           orders: rows.length, link: `/logistics?tab=orders&pid=${projectId}&focus=${least.o.id}` };
         if (start && end) Object.assign(row, { start, end });
         items.push(row);
+        pushRest();
       });
-      // C34-55/56: the real delivery — the latest ППП date confirmed in Section А, else the delivered date Logistics recorded
-      const pppA = db.prepare(`SELECT MAX(f.value) d FROM document_facts f WHERE f.entity_type = 'contract' AND f.entity_id = ? AND f.fact = 'ppp_date' AND f.status = 'confirmed'`).get(c.id).d || null;
-      const logistic = db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE project_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL`).get(projectId).d || null;
+      // C34-55/56: the real delivery — the latest ППП date confirmed in Section А (read from each file's current version, so
+      // a corrected re-upload replaces the old date), else the latest ППП Logistics recorded on a trip that brings goods to
+      // the site (a supplier order's trip or one from the warehouse — not a return); the spec's example shows it while one
+      // supplier is still on its way („Реална доставка (ППП): 04.01.2027 | Доставчици: 2/3 доставени“)
+      const pppA = db.prepare(`SELECT MAX(f.value) d FROM document_facts f LEFT JOIN documents doc ON doc.id = f.document_id
+        WHERE f.entity_type = 'contract' AND f.entity_id = ? AND f.fact = 'ppp_date' AND f.status = 'confirmed'
+          AND (f.document_id IS NULL OR f.version IS NULL OR f.version = doc.current_version)`).get(c.id).d || null;
+      const logistic = pppA ? null : db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE project_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL
+        AND (supplier_order_id IS NOT NULL OR kind = 'to_site')`).get(projectId).d || null;
       const real = pppA || logistic;
-      header = { deadline, counter: `${done}/${groups.length}`, real_delivery: real, real_source: pppA ? 'section_a' : logistic ? 'logistics' : null,
+      header = { deadline, counter: `${done}/${shown}`, real_delivery: real, real_source: pppA ? 'section_a' : logistic ? 'logistics' : null,
         on_time: real && deadline ? real <= deadline : null };
     }
-    const rows = db.prepare(`SELECT id, code, planned_date, status, kind, supplier_order_id FROM deliveries WHERE project_id = ? AND planned_date IS NOT NULL ORDER BY planned_date`).all(projectId);
-    items.push(...rows.filter(d => !foldedDeliveries.has(d.id)).map(d => ({ id: `dl-${d.id}`, kind: 'point', date: d.planned_date, label: d.code,
-      sub: { planned: 'планирана', in_transit: 'на път', delivered: 'доставена', cancelled: 'отменена' }[d.status] || d.status,
-      state: d.status === 'delivered' ? 'done' : d.status === 'cancelled' ? 'cancelled' : d.planned_date < today ? 'late' : d.status === 'in_transit' ? 'transit' : 'pending',
-      link: recordLink('delivery', d.id, projectId) })));
+    // the trips typed by hand (warehouse, return, other) — their state is the one the Доставки list shows (delivery_state.js)
+    const rows = db.prepare(`SELECT * FROM deliveries WHERE project_id = ? ORDER BY COALESCE(planned_date, expected_arrival, delivered_on)`).all(projectId);
+    for (const d of rows.filter(d => !foldedDeliveries.has(d.id))) {
+      const st = deliveryState(db, d, today);
+      if (!st.date && !d.planned_date) continue;
+      items.push({ id: `dl-${d.id}`, kind: 'point', date: st.date || d.planned_date, label: d.code, sub: st.status_label,
+        state: { delivered: 'done', cancelled: 'cancelled', late: 'late', in_transit: 'transit' }[st.status_key] || 'pending',
+        link: recordLink('delivery', d.id, projectId) });
+    }
     lanes.push({ key: 'deliveries', title: 'Доставки', ...header, items });
   }
 
@@ -175,11 +202,19 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
       const crew = s.crew != null ? String(s.crew).trim() : '';
       return crew ? (/^\d+$/.test(crew) ? `${base} · ${crew} души` : `${base} · ${crew}`) : base;
     };
+    // the override rule of zone 4: an activity laid out by the montage window and then moved by a person shows the trace —
+    // the dates by the schedule, who moved it and when (the last edit of the activity in the audit)
+    const lastEdit = db.prepare(`SELECT a.ts, u.full_name AS by_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.entity_type = 'schedule_item' AND a.entity_id = ? AND a.user_id IS NOT NULL ORDER BY a.id DESC LIMIT 1`);
     lanes.push({ key: 'activities', title: 'Дейности (Приложение 1 / Оферта)', items: items.map(s => {
       const pct = s.pct != null ? Math.round(s.pct) : null;
       const overdue = (pct ?? 0) < 100 && installEnd && today > installEnd;
       const sub = s.amendment_id ? 'извън договора' : pct != null ? `${pct}%` : null;
+      const movedByHand = s.baseline_start && s.baseline_end && (s.start_date !== s.baseline_start || s.end_date !== s.baseline_end);
+      const e = movedByHand ? lastEdit.get(s.id) : null;
       return { id: `sc-${s.id}`, kind: 'range', start: s.start_date, end: s.end_date, label: name(s), sub,
+        moved: movedByHand ? { baseline_start: s.baseline_start, baseline_end: s.baseline_end, by: e?.by_name || null, at: e?.ts ? e.ts.slice(0, 10) : null } : null,
+        goods_on_site: s.goods_on_site,
         behind: !overdue && s.late_days > 0 ? s.late_days : null,
         state: (pct ?? 0) >= 100 ? 'done' : overdue ? 'late' : today >= s.start_date ? 'active' : 'pending', extra: !!s.amendment_id,
         link: recordLink('schedule_item', s.id, projectId) };

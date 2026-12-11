@@ -86,7 +86,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
       <div className="body">{children}</div>{footer && <footer>{footer}</footer>}
     </div></div>;
 }
-export function Field({ label, children, full }: { label: string; children: React.ReactNode; full?: boolean }) {
+export function Field({ label, children, full }: { label: React.ReactNode; children: React.ReactNode; full?: boolean }) {
   return <label className={'field' + (full ? ' full' : '')}><span>{label}</span>{children}</label>;
 }
 export function Card({ title, actions, children, pad = true }: { title?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode; pad?: boolean }) {

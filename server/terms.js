@@ -37,16 +37,39 @@ export function deliveryPppOf(db, c) {
  *  without an advance, from its signing) and ends after the production/delivery and montage days; empty until both are known.
  *  The one rule the contract screen („СРОК НА ДОГОВОРА“) and the contracts list read (second review 10.12.2026, C12: the list
  *  built the whole contract view per row to read it). `payments` are the contract's milestones. */
-export function calendarTerm(c, payments) {
+export function calendarTerm(c, payments, typed = {}) {
   const adv = payments.find(p => p.kind === 'advance');
   const start = adv?.paid_at || (c.status === 'signed' && adv && adv.gross === 0 ? c.signed_on : null);
   const days = (a, n) => new Date(Date.parse(a) + Math.round(Number(n)) * 86400000).toISOString().slice(0, 10);
-  return { start, end: start && c.prod_delivery_days != null && c.install_days != null ? days(days(start, c.prod_delivery_days), c.install_days) : null };
+  // decision 21: the end an approved annex wrote (the montage end; the delivery deadline of a supply-only contract) is the
+  // agreed end, over the one worked out from the advance
+  const agreed = c.subject_kind === 'supply_only' ? typed.delivery_deadline?.value : typed.install_deadline?.value;
+  return { start, end: agreed || (start && c.prod_delivery_days != null && c.install_days != null ? days(days(start, c.prod_delivery_days), c.install_days) : null) };
+}
+/** How far the montage window is inverted (its end before its start), in ms; 0 when it is not. Every change that moves the
+ *  window — a pin, the day terms, Ден 0, the signing date — is refused when it inverts it or makes an inversion worse. */
+export function montageInversion(terms) {
+  const s = terms?.install_start?.value, e = terms?.install_end?.value;
+  return s && e && e < s ? Date.parse(s) - Date.parse(e) : 0;
+}
+/** Decision 21 (C34-91/95): the typed dates of a calendar-day contract that an approved annex wrote — by column, with the
+ *  annex and the date it replaced — while the column still holds what the annex wrote (a later edit is no longer the
+ *  annex's). Empty for a working-day contract (its annex dates are pins with their own trace). */
+export function annexTypedDates(db, c) {
+  if (!c || c.days_unit === 'working') return {};
+  const out = {};
+  for (const a of db.prepare("SELECT code, changes, decided_at, created_at FROM amendments WHERE project_id = ? AND kind = 'annex_terms' AND status = 'approved' ORDER BY id").all(c.project_id)) {
+    const ch = JSON.parse(a.changes || '{}'), date = String(a.decided_at || a.created_at || '').slice(0, 10);
+    for (const [col, value] of Object.entries(ch._typed_to || {}))
+      out[col] = { value, was: ch._typed?.[col] ?? null, code: a.code, date, text: `Актуализирано по Анекс №${a.code}/${date}` };
+  }
+  for (const col of Object.keys(out)) if (c[col] !== out[col].value) delete out[col];
+  return out;
 }
 /** The contract's end as the contract screen shows it: the engine's end by kind for working days, the computed term for
  *  calendar days. `payments`/`terms` may be passed when the caller already has them. */
 export function contractTermEnd(db, c, payments = milestones(db, c.id), terms = termsFor(db, c, payments)) {
-  return terms ? terms.contract_end ?? null : calendarTerm(c, payments).end;
+  return terms ? terms.contract_end ?? null : calendarTerm(c, payments, annexTypedDates(db, c)).end;
 }
 /** The contract dates every reader outside the contract screen shows (tasks, linear schedule, supplier orders, project card):
  *  for a working-day contract the engine's (empty until Ден 0), for a calendar-day one the dates typed on the contract.

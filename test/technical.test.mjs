@@ -32,7 +32,8 @@ test('Technical: schedule built on signing, editable with concurrency guard, emi
     assert.equal(sched.items.length, 2);
     assert.equal(sched.items[0].start_date, '2026-01-05');
     assert.equal(sched.items[0].end_date, '2026-01-09');
-    assert.equal(sched.items[1].start_date, '2026-01-10');
+    // C1-01: the crew works working days — after Fri 09.01 the next activity starts Mon 12.01, not Saturday
+    assert.equal(sched.items[1].start_date, '2026-01-12');
     assert.equal(sched.items[0].baseline_start, '2026-01-05', 'baseline preserved');
     assert.equal(sched.deadline, '2026-12-20');
 
@@ -196,7 +197,12 @@ test('Technical: schedule gate — free-text work lines land on the schedule, pr
     assert.equal(sched.items.length, 2, 'smr + free-text lines scheduled; product line excluded');
     assert.ok(sched.items.some(i => i.name.includes('Сертифициране')), 'free-text work line scheduled');
     assert.equal(sched.items[0].start_date, '2026-12-01');
-    assert.equal(sched.items[1].start_date, '2026-12-06', 'free-text line chained after the 5-day line');
+    // C1-01: 5 working days from Tue 01.12 end on Mon 07.12; the next line starts Tue 08.12 (not on Sunday 06.12)
+    assert.equal(sched.items[1].start_date, '2026-12-08', 'free-text line chained after the 5-day line');
+    // review wf_406a3f68 (SD0): laid out in working days, measured in them — 01.12..07.12 is 5 days, not 7; the weekend
+    // inside carries no people
+    assert.equal(sched.items[0].duration_days, 5, '„Дни“ counts the working days');
+    assert.deepEqual(sched.items[0].rest_days, ['2026-12-05', '2026-12-06']);
     // the product line still got its 1:1 recipe row (procurement side intact)
     const prodLine = t.db.prepare("SELECT id FROM project_lines WHERE project_id = ? AND description LIKE 'Доставка%'").get(p.id);
     assert.ok(t.db.prepare('SELECT 1 FROM project_line_recipe WHERE project_line_id = ? AND product_id = ?').get(prodLine.id, s.tile.id), 'product line recipe kept');

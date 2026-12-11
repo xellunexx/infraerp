@@ -3,7 +3,7 @@ import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
 import { Card, Field, Modal, useAction, useCan } from '../../ui';
 import { stageRows, withPct, withAmount, planError, settleFinal, previewPlan, overText, overPctText, type RowEdit } from './schedulePlan';
 
-type Edit = RowEdit & { note: string; label: string; due_on: string; due_note: string };
+type Edit = RowEdit & { note: string; label: string; due_on: string; due_note: string; gross?: string };
 const KIND_LABEL: Record<string, string> = { advance: 'Аванс', interim: 'Междинно плащане', final: 'Окончателно плащане' };
 
 // T8b — zone 3: the 11-column payment schedule of the contract spec. Every value renders the
@@ -34,9 +34,15 @@ const documentText = (doc: any) => {
   return `Проф. № ${doc.code}${date}`;
 };
 
+/** C1-77 / decision 24: a hand-corrected net or gross — the formula value, who and when. */
+function MoneyTrace({ o, cur }: { o: any; cur: string }) {
+  if (!o) return null;
+  return <div className="small muted">по формула {o.formula_value != null ? fmtMoney(o.formula_value, cur) : '—'} · ръчно от {o.by_name || '—'} на {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
+}
+
 function StageTrace({ o }: { o: any }) {
   if (!o) return null;
-  if (o.kind === 'annex') return <div className="small muted">Актуализирано по Анекс №{o.amendment ?? '—'} · {fmtDateTime(o.at)}</div>;
+  if (o.kind === 'annex') return <div className="small muted">Актуализирано по Анекс №{o.amendment ?? '—'}{o.formula_value ? ` · било ${fmtDate(o.formula_value)}` : ''} · {fmtDateTime(o.at)}</div>;
   return <div className="small muted">по формула {fmtDate(o.formula_value)} · ръчно от {o.by_name || '—'} на {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
 }
 
@@ -67,7 +73,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
   const keyOf = (m: any) => m.id != null ? String(m.id) : `v-${m.kind}`;
   const init = (m: any): Edit => ({ pct: m.pct == null ? '' : String(m.pct), amount: m.net == null ? '' : String(m.net), touched: false,
     by: m.typed_by === 'pct' || m.typed_by === 'amount' ? m.typed_by : null, note: m.note || '',
-    label: m.custom_label || '', due_on: m.due_on || '', due_note: m.due_note || '' });
+    label: m.custom_label || '', due_on: m.due_on || '', due_note: m.due_note || '', gross: m.gross == null ? '' : String(m.gross) });
   const rowEdit = (m: any) => edit[keyOf(m)] || init(m);
   const setRow = (m: any, e: Edit) => { setEdit({ ...edit, [keyOf(m)]: e }); setErr(null); };
   // before signing: the plan as it is being typed, worked out by the server's rule; each stage carries its row's index
@@ -97,6 +103,9 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
         if (signed) {
           if (e.pct !== i.pct) body.pct = num(e.pct);
           if (e.amount !== i.amount) body.amount = num(e.amount);
+          // C1-72: Accounting's hand-corrected gross (else the gross follows the net by the VAT rule) — a typed gross is
+          // kept with a net changed in the same save too (review wf_406a3f68, M2); an untouched gross is not sent
+          if ((e.gross ?? '') !== (i.gross ?? '')) body.gross = num(e.gross ?? '');
         } else if (m.kind === 'advance') { if (e.pct !== i.pct) body.pct = num(e.pct); }   // the contract's advance %
         // an interim sends the one decision typed last — its % or its amount; the final is the rest and sends no money
         else if (m.kind === 'interim' && e.by && (e.by !== i.by || (e.by === 'pct' ? e.pct !== i.pct : e.amount !== i.amount)))
@@ -133,6 +142,10 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
     {err && <div className="alert bad">{err}</div>}
     {!err && preview && preview.over > 0 && <div className="alert bad">{overText(preview.over, cur)}</div>}
     {!err && preview && preview.overPct > 0 && <div className="alert bad">{overPctText(preview.overPct)}</div>}
+    {/* C34-03: the plan splits the contract value less the work billed on its own proforma — said when they differ */}
+    {d.plan_total != null && d.contract_value != null && Math.abs(d.plan_total - d.contract_value) > 0.005 && <div className="small muted" style={{ marginBottom: 6 }}>
+      Графикът се разпределя върху {fmtMoney(d.plan_total, cur)} без ДДС: стойността на договора {fmtMoney(d.contract_value, cur)}
+      {d.plan_billed_apart > 0 ? ` без ${fmtMoney(d.plan_billed_apart, cur)} допълнителни работи с отделна проформа` : ''}.</div>}
     {d.schedule_gap != null && Math.abs(d.schedule_gap) > 0.005 && <div className="alert warn">Графикът се разминава с договорената стойност с {fmtMoney(d.schedule_gap, cur)} — проверете етапите.</div>}
     <div className="table-wrap">
       <table className="t pay-sched">
@@ -165,8 +178,16 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
               <td className="num">{editable && typesMoney
                 ? <input className="cell-input" type="number" min="0" step="0.01" value={amountValue} disabled={locked}
                     onChange={ev => setRow(m, p ? { ...e, amount: ev.target.value, by: 'amount' } : withAmount(e, ev.target.value))} />
-                : <span className={p && (p.net ?? 0) < 0 ? 'bad' : undefined}>{fmtMoney(p ? p.net : m.net, cur)}</span>}</td>
-              <td className="num">{(p ? p.gross : m.gross) != null ? fmtMoney(p ? p.gross : m.gross, cur) : <span className="muted">—</span>}</td>
+                : <span className={p && (p.net ?? 0) < 0 ? 'bad' : undefined}>{fmtMoney(p ? p.net : m.net, cur)}</span>}
+                {!p && <MoneyTrace o={m.amount_trace} cur={cur} />}
+                {/* C34-98/99: a value annex re-split the stage — its amount and % before */}
+                {!p && m.annex && <div className="small muted">{m.annex.text}{m.annex.was_amount != null ? ` · било ${fmtMoney(m.annex.was_amount, cur)}` : ''}{m.annex.was_pct != null ? ` (${m.annex.was_pct} %)` : ''}</div>}</td>
+              <td className="num">{signed && finance && !m.virtual
+                ? <input className="cell-input" type="number" min="0" step="0.01" value={e.gross ?? ''} disabled={busy}
+                    title="С ДДС по правилото; поправя се ръчно (напр. стотинка закръгляне), със следа"
+                    onChange={ev => setRow(m, { ...e, gross: ev.target.value })} />
+                : (p ? p.gross : m.gross) != null ? fmtMoney(p ? p.gross : m.gross, cur) : <span className="muted">—</span>}
+                {!p && <MoneyTrace o={m.gross_trace} cur={cur} />}</td>
               <td>{m.virtual ? <span className="muted">—</span> : <span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span>}
                 {/* C34-15: the document's own value with VAT, as Accounting issued it */}
                 {!m.virtual && m.document?.gross != null && <div className="small muted">{fmtMoney(m.document.gross, cur)} с ДДС</div>}</td>
@@ -196,6 +217,9 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
                     {/* C1-60: the final due moved by an annex — the formula's date with the annex and the date before */}
                     {m.kind === 'final' && !m.due?.override && d.terms?.final_due?.annex && <div className="small muted">{d.terms.final_due.annex.text}
                       {d.terms.final_due.annex.was ? ` · било ${fmtDate(d.terms.final_due.annex.was)}` : ''}</div>}
+                    {/* C34-98: the interim due date moved by an annex of days */}
+                    {m.kind === 'interim' && !m.due?.override && d.terms?.interim_due?.annex && <div className="small muted">{d.terms.interim_due.annex.text}
+                      {d.terms.interim_due.annex.was ? ` · било ${fmtDate(d.terms.interim_due.annex.was)}` : ''}</div>}
                   </>}
               </td>
               <td className="num">{fmtMoney(m.paid || 0, cur)}</td>
