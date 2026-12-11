@@ -6,7 +6,7 @@ import multer from 'multer';
 import { readDocumentText, SOFT_BREAK, ANCHOR } from './docread.js';
 import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, onNotify } from './core.js';
-import { progressSummary } from './calc.js';
+import { progressSummary, calendarDay } from './calc.js';
 import { h, pick, num, reqStr, reqDate, refId } from './app.js';
 import { registerEditor } from './editors.js';
 import { confirmedFact } from './terms.js';
@@ -564,6 +564,22 @@ export function annexTerms(text) {
 // signing evidence already go by it): a contract its signing date, a ППП its date, a readiness letter its date, an annex its
 // terms; an appendix carries none. A file of no Section А kind (older uploads, „Документ“) is read by its own words.
 const KIND_FACT = { contract: 'signed_date', act: 'ppp_date', readiness_letter: 'readiness_date', annex: 'annex_terms', appendix: null };
+// C34-80: Sections А and Б hold Word and PDF only
+const SECTION_FILE = /\.(docx?|pdf)$/i;
+const SECTION_FILE_MSG = 'В Секция А и Секция Б се качват само Word (.doc, .docx) и PDF (.pdf)';
+/** C1-17, C34-82: the contract's subject as its text states it — the clause after „Предмет на договора“ (its heading) or
+ *  „Чл. 1“, to the end of its first sentence, at most 300 characters. A person confirms or corrects it; nothing found,
+ *  nothing offered. */
+export function subjectOf(text) {
+  const flat = String(text || '').replace(/\s+/g, ' ');
+  const m = /предмет на договора\s*[:.\-–—]?\s*/i.exec(flat) || /чл\.\s*1\.?\s*/i.exec(flat);
+  if (!m) return null;
+  const rest = flat.slice(m.index + m[0].length).replace(/^чл\.\s*1\.?\s*/i, '').replace(/^\(1\)\s*/, '');
+  const end = rest.search(/[.;](\s|$)/);
+  const value = (end > 0 ? rest.slice(0, end) : rest).trim().slice(0, 300);
+  if (value.length < 10) return null;
+  return { value, snippet: flat.slice(Math.max(0, m.index), m.index + m[0].length + value.length + 1).slice(0, 400) };
+}
 // A reading runs on the server's own thread, inside the upload. An annex longer than any annex (READ_MAX characters), or a
 // reading with more open numbers than a person goes through (OPEN_MAX), is read by a person — never held, never cut short
 // (seventh review wf_5f362733: tens of thousands of open rows held the server and, stored, filled its heap). Any other kind
@@ -590,6 +606,9 @@ function readProposal(db, user, doc, versionNo, text, method) {
     return 'proposed';
   }
   const head = text.slice(0, READ_MAX), kind = stated ?? factKindOf(head), date = firstDate(head);
+  // C1-17: a contract also offers its subject (Глава I / Чл. 1 „Предмет на договора“) — confirmed or corrected by a person
+  const subject = kind === 'signed_date' ? subjectOf(head) : null;
+  if (subject) ins('subject_text', subject.value, subject.snippet);
   if (!kind || !date) return 'manual';
   ins(kind, date.iso, date.snippet);
   return 'proposed';
@@ -828,6 +847,7 @@ export default function mountBrigade(app, db) {
     const pid = Number(req.params.pid);
     if (!req.file) throw bad('Файлът липсва');
     if (!OK_MIME.test(req.file.mimetype || '')) throw bad('Типът файл не е позволен');
+    if ((req.body?.section === 'A' || req.body?.section === 'B') && !SECTION_FILE.test(String(req.file.originalname || ''))) throw bad(SECTION_FILE_MSG);
     const title = reqStr(req.body?.title || req.file.originalname, 'Заглавие');
     const category = DOC_CATEGORIES.includes(req.body?.category) ? req.body.category : 'document';
     const section = req.body?.section === 'A' ? 'A' : (req.body?.section === 'B' ? 'B' : null);
@@ -869,6 +889,7 @@ export default function mountBrigade(app, db) {
   }));
   /** Next version of an existing document (the caller has checked rights and the file). */
   async function addVersion(req, doc) {
+    if ((doc.section === 'A' || doc.section === 'B') && !SECTION_FILE.test(String(req.file.originalname || ''))) throw bad(SECTION_FILE_MSG);
     const same = db.prepare('SELECT version FROM document_versions WHERE document_id = ? AND sha256 = ?').get(doc.id, crypto.createHash('sha256').update(req.file.buffer).digest('hex'));
     if (same) throw bad(`Този файл вече е качен: „${doc.title}“ (v${same.version}).`);
     const ext = (String(req.file.originalname || '').match(/\.([a-z0-9]{1,8})$/i)?.[1] || 'bin').toLowerCase();
@@ -898,9 +919,11 @@ export default function mountBrigade(app, db) {
   // The contract's signing evidence (its date, the bilateral mark) comes from a Section А contract file, and only until the
   // contract is signed; after that the date moves only through the contract's own terms. One check for every writer: the
   // confirm of a reading, the manual date, the correction and the mark (review 10.12.2026: each path had its own half).
-  const signingEvidence = d => {
+  const signingEvidence = (d, { evidenceOnly = false } = {}) => {
     if (!d || d.section !== 'A' || d.entity_type !== 'contract' || d.entity_id == null || d.category !== 'contract') throw bad('Датата на сключване и подписите на двете страни се вземат само от файл „Договор“ в Секция А');
-    if (db.prepare('SELECT status FROM contracts WHERE id = ?').get(d.entity_id)?.status === 'signed') throw bad('Договорът е подписан — датата на подписване вече не се променя от файл');
+    // C1-34, C34-46: after signing the file's date is evidence — the fact is confirmed (the calendar's „Подписан“ reads it),
+    // the contract's signing date does not move
+    if (!evidenceOnly && db.prepare('SELECT status FROM contracts WHERE id = ?').get(d.entity_id)?.status === 'signed') throw bad('Договорът е подписан — датата на подписване вече не се променя от файл');
   };
   const decideFact = (req, status) => {
     need(req.user, 'contracts', 'write');
@@ -909,9 +932,11 @@ export default function mountBrigade(app, db) {
     const pid = factProject(f.id);
     if (pid != null && !canSeeProject(db, req.user, pid)) throw new HttpError(403, 'Нямате достъп до този обект');
     if (f.status !== 'proposed') throw bad('Фактът вече е решен — нова версия или ръчна дата предлага наново');
-    const value = status === 'confirmed' && req.body?.value != null ? String(req.body.value).trim() : f.value;
-    if (status === 'confirmed' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
-    if (status === 'confirmed' && f.fact === 'signed_date') signingEvidence(db.prepare('SELECT * FROM documents WHERE id = ?').get(f.document_id));
+    const value = status === 'confirmed' && req.body?.value != null ? String(req.body.value).trim().slice(0, 500) : f.value;
+    const isText = f.fact === 'subject_text';
+    if (status === 'confirmed' && isText && !value) throw bad('Въведете предмета на договора');
+    if (status === 'confirmed' && !isText && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad('Невалидна дата');
+    if (status === 'confirmed' && f.fact === 'signed_date') signingEvidence(db.prepare('SELECT * FROM documents WHERE id = ?').get(f.document_id), { evidenceOnly: true });
     // the engine reads the latest confirmed letter date: what it was before this confirm, for the notice
     const readinessBefore = status === 'confirmed' && f.fact === 'readiness_date' && f.entity_type === 'contract' ? confirmedFact(db, f.entity_id, 'readiness_date') : undefined;
     db.prepare('UPDATE document_facts SET value = ?, status = ?, decided_by = ?, decided_at = datetime(\'now\') WHERE id = ?').run(value, status, req.user.id, f.id);
@@ -925,7 +950,14 @@ export default function mountBrigade(app, db) {
       db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`)
         .run(f.document_id, f.version, f.entity_type, f.entity_id, 'bilateral_signed', '1', 'потвърдено от човек', req.user.id);
     }
-    if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract') {
+    // C1-17: the confirmed subject is the contract's short description (card 3 and zone 2)
+    if (status === 'confirmed' && isText && f.entity_type === 'contract') {
+      const c = db.prepare('SELECT subject_text FROM contracts WHERE id = ?').get(f.entity_id);
+      updateRow(db, 'contracts', f.entity_id, { subject_text: value });
+      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { subject_text: c?.subject_text ?? null },
+        after: { subject_text: value, source: 'документ в Секция А' }, module: 'contracts' });
+    }
+    if (status === 'confirmed' && f.fact === 'signed_date' && f.entity_type === 'contract' && db.prepare('SELECT status FROM contracts WHERE id = ?').get(f.entity_id)?.status !== 'signed') {
       const c = db.prepare('SELECT signed_on FROM contracts WHERE id = ?').get(f.entity_id);
       updateRow(db, 'contracts', f.entity_id, { signed_on: value });
       record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
@@ -933,15 +965,31 @@ export default function mountBrigade(app, db) {
     record(db, req.user, { type: status === 'confirmed' ? 'document.fact_confirmed' : 'document.fact_rejected', project_id: pid, entity_type: 'document', entity_id: f.document_id, action: `fact_${status}`, after: { fact: f.fact, value }, module: 'contracts' });
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(f.id);
   };
+  // C34-83: the real delivery date stands on the ППП file in Section А — read and confirmed, or typed by a person when the
+  // reading found none; one date per file version, corrected in place. The contract calendar's header reads the latest one.
+  const pppFact = (req, d) => {
+    if (d.section !== 'A' || d.category !== 'act' || d.entity_type !== 'contract' || d.entity_id == null) throw bad('Датата на реалната доставка се взема само от ППП (приемо-предавателен протокол) в Секция А');
+    const value = String(req.body?.value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !calendarDay(value)) throw bad('Невалидна дата');
+    const prev = db.prepare("SELECT * FROM document_facts WHERE document_id = ? AND version = ? AND fact = 'ppp_date' AND status = 'confirmed' ORDER BY id DESC").get(d.id, d.current_version);
+    let fid;
+    if (prev) { db.prepare("UPDATE document_facts SET value = ?, decided_by = ?, decided_at = datetime('now') WHERE id = ?").run(value, req.user.id, prev.id); fid = prev.id; }
+    else fid = Number(db.prepare(`INSERT INTO document_facts (document_id, version, entity_type, entity_id, fact, value, snippet, status, decided_by, decided_at) VALUES (?,?,?,?,?,?,?, 'confirmed', ?, datetime('now'))`)
+      .run(d.id, d.current_version, 'contract', d.entity_id, 'ppp_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
+    record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed',
+      before: prev ? { ppp_date: prev.value } : null, after: { fact: 'ppp_date', value }, module: 'contracts' });
+    return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(fid);
+  };
   app.post('/api/document-facts/:id/confirm', h(req => tx(db, () => decideFact(req, 'confirmed'))));
   app.post('/api/document-facts/:id/reject', h(req => tx(db, () => decideFact(req, 'rejected'))));
   app.post('/api/documents/:id/facts', h(req => tx(db, () => {
     need(req.user, 'contracts', 'write');
     const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(req.params.id));
     if (!d) throw new HttpError(404, 'Няма такъв документ');
-    // the contract's signing date comes from the contract file only: on an annex or an appendix it rewrote contracts.signed_on
-    signingEvidence(d);
     if (d.project_id != null && !canSeeProject(db, req.user, d.project_id)) throw new HttpError(403, 'Нямате достъп до този обект');
+    if (req.body?.fact === 'ppp_date') return pppFact(req, d);
+    // the contract's signing date comes from the contract file only: on an annex or an appendix it rewrote contracts.signed_on
+    signingEvidence(d, { evidenceOnly: true });
     // т.8 (Добавка 10.12.2026): the file's evidence stays correctable until the contract is signed — the date (one per file,
     // corrected in place) and the bilateral mark on its own. A date confirmed without the tick left no control at all.
     if (!['signed_date', 'bilateral_signed'].includes(req.body?.fact)) throw bad('Невалиден факт');
@@ -970,8 +1018,8 @@ export default function mountBrigade(app, db) {
       record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed', before: { signed_date: prev.value }, after: { signed_date: value }, module: 'contracts' });
     } else fid = Number(ins.run(d.id, d.current_version, 'contract', d.entity_id, 'signed_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
     if (req.body?.bilateral === true && !confirmed('bilateral_signed')) markBilateral();
-    updateRow(db, 'contracts', d.entity_id, { signed_on: value });
-    record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
+    if (c?.status !== 'signed') updateRow(db, 'contracts', d.entity_id, { signed_on: value });
+    if (c?.status !== 'signed') record(db, req.user, { type: 'contract.updated', project_id: d.project_id, entity_type: 'contract', entity_id: d.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(fid);
   })));
 

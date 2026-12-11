@@ -9,7 +9,10 @@ import { readingRows } from './docReading';
 // намерената дата идва като ПРЕДЛОЖЕНИЕ с откъса, от който е взета; човек я потвърждава (или поправя) и едва тогава
 // тя става факт. Секция Б никога не се чете и не мени дати. Нищо тук не пресмята — показва и пише през съществуващите API.
 
-const FACT_LABEL: Record<string, string> = { signed_date: 'Дата на сключване', readiness_date: 'Писмо за готовност — дата', ppp_date: 'ППП — дата на доставка', annex_terms: 'Анекс — нови условия', bilateral_signed: 'Подписан от двете страни' };
+const FACT_LABEL: Record<string, string> = { signed_date: 'Дата на сключване', readiness_date: 'Писмо за готовност — дата', ppp_date: 'ППП — дата на доставка', annex_terms: 'Анекс — нови условия', bilateral_signed: 'Подписан от двете страни',
+  subject_text: 'Предмет на договора' };
+// C1-17: the subject is a text fact (from Чл. 1), every other fact here is a date
+const isText = (fact: string) => fact === 'subject_text';
 const ACCEPT = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 function upload(pid: number, fd: FormData) {
@@ -23,14 +26,19 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
   const { run, busy } = useAction();
   const [edit, setEdit] = useState<Record<number, { value: string; bilateral: boolean }>>({});
   const [manual, setManual] = useState<{ value: string; bilateral: boolean } | null>(null);
+  const [ppp, setPpp] = useState<string | null>(null);
   const rows = readingRows(facts.data, doc);   // the version each fact is read from: one rule with the server (docReading.ts)
   const hasSigned = rows.some((f: any) => f.fact === 'signed_date' && f.status !== 'rejected');
   // т.8: until the contract is signed, the confirmed evidence of a contract file stays correctable — the date, and the mark
   const confirmedDate = rows.find((f: any) => f.fact === 'signed_date' && f.status === 'confirmed');
   const marked = rows.some((f: any) => f.fact === 'bilateral_signed' && f.status === 'confirmed');
-  // the signing evidence comes from a contract file and only until signing (the server holds the same rule)
-  const evidence = doc.category === 'contract' && !signed;
+  // C34-46: a contract file is the signing evidence — before signing it dates the contract; after (the advance started it)
+  // it is the paper coming back, which puts „Подписан“ on the calendar without moving the signing date
+  const contractFile = doc.category === 'contract';
+  const evidence = contractFile && !signed;
   const correctable = write && evidence && !!confirmedDate;
+  // C34-83/55: the date of a ППП in Section А is the real delivery (typed by hand when the file has no readable date)
+  const hasPpp = rows.some((f: any) => f.fact === 'ppp_date' && f.status !== 'rejected');
   const [fix, setFix] = useState<string | null>(null);
   const decide = (f: any, action: 'confirm' | 'reject') => run(async () => {
     const e = edit[f.id];
@@ -42,22 +50,24 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
       <span className="small muted" style={{ minWidth: 170 }}>{FACT_LABEL[f.fact] || f.fact}</span>
       {f.fact === 'annex_terms'
         ? <span className="small">{f.status === 'proposed' ? <>Анексът е прочетен — <Link to={`/projects/${pid}?tab=contract`}>прегледай и приложи</Link></> : f.status === 'confirmed' ? <>потвърден — <Link to={`/projects/${pid}?tab=contract`}>виж анекса</Link></> : 'отхвърлен'}</span>
-        : f.status === 'proposed' && write && f.fact === 'signed_date' && !evidence
-          ? <><b>{fmtDate(f.value)}</b> <span className="small muted">{signed ? 'договорът е подписан — датата не се променя от файл' : 'датата на сключване се взема само от файл „Договор“'}</span>
+        : f.status === 'proposed' && write && f.fact === 'signed_date' && !contractFile
+          ? <><b>{fmtDate(f.value)}</b> <span className="small muted">датата на сключване се взема само от файл „Договор“</span>
             <button className="ghost sm" disabled={busy} onClick={() => decide(f, 'reject')}>Отхвърли</button></>
         : f.status === 'proposed' && write
           ? <>
-            <input type="date" value={edit[f.id]?.value ?? f.value ?? ''} disabled={busy} onChange={e => setEdit({ ...edit, [f.id]: { value: e.target.value, bilateral: edit[f.id]?.bilateral ?? false } })} />
+            <input type={isText(f.fact) ? 'text' : 'date'} style={isText(f.fact) ? { minWidth: 360 } : undefined} maxLength={isText(f.fact) ? 500 : undefined}
+              value={edit[f.id]?.value ?? f.value ?? ''} disabled={busy} onChange={e => setEdit({ ...edit, [f.id]: { value: e.target.value, bilateral: edit[f.id]?.bilateral ?? false } })} />
+            {f.fact === 'signed_date' && signed && <span className="small muted">договорът е подписан — потвърденият файл слага „Подписан“ в календара, датата на сключване остава</span>}
             {f.fact === 'signed_date' && <label className="small"><input type="checkbox" checked={!!edit[f.id]?.bilateral} disabled={busy}
               onChange={e => setEdit({ ...edit, [f.id]: { value: edit[f.id]?.value ?? f.value, bilateral: e.target.checked } })} /> подписан от двете страни</label>}
             <button className="primary sm" disabled={busy} onClick={() => decide(f, 'confirm')}>Потвърди</button>
             <button className="ghost sm" disabled={busy} onClick={() => decide(f, 'reject')}>Отхвърли</button>
           </>
-          : <span><b>{f.fact === 'bilateral_signed' ? 'да' : fmtDate(f.value)}</b> <span className={'badge ' + (f.status === 'confirmed' ? 'ok' : f.status === 'rejected' ? 'bad' : 'warn')}>{f.status === 'confirmed' ? 'потвърдено' : f.status === 'rejected' ? 'отхвърлено' : 'предложено'}</span></span>}
+          : <span><b>{f.fact === 'bilateral_signed' ? 'да' : isText(f.fact) ? f.value : fmtDate(f.value)}</b> <span className={'badge ' + (f.status === 'confirmed' ? 'ok' : f.status === 'rejected' ? 'bad' : 'warn')}>{f.status === 'confirmed' ? 'потвърдено' : f.status === 'rejected' ? 'отхвърлено' : 'предложено'}</span></span>}
       {f.snippet && <div className="small muted" style={{ flexBasis: '100%' }} title="Откъсът, от който е прочетена датата">„{f.snippet}“</div>}
     </div>)}
     {!rows.length && <div className="small muted">{facts.loading ? '…' : 'Не е прочетена дата от файла.'}</div>}
-    {write && evidence && !hasSigned && (manual
+    {write && contractFile && !hasSigned && (manual
       ? <div className="row" style={{ gap: 8, alignItems: 'baseline' }}>
         <span className="small muted" style={{ minWidth: 170 }}>Дата на сключване (ръчно)</span>
         <input type="date" value={manual.value} onChange={e => setManual({ ...manual, value: e.target.value })} />
@@ -68,6 +78,16 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
         <button className="ghost sm" onClick={() => setManual(null)}>Откажи</button>
       </div>
       : <button className="ghost sm" onClick={() => setManual({ value: '', bilateral: false })}>Въведи датата на сключване ръчно</button>)}
+    {write && doc.category === 'act' && !hasPpp && (ppp != null
+      ? <div className="row" style={{ gap: 8, alignItems: 'baseline' }}>
+        <span className="small muted" style={{ minWidth: 170 }}>ППП — дата на доставка (ръчно)</span>
+        <input type="date" value={ppp} onChange={e => setPpp(e.target.value)} />
+        <button className="primary sm" disabled={busy || !ppp} onClick={() => run(async () => {
+          await api.post(`/documents/${doc.id}/facts`, { fact: 'ppp_date', value: ppp }); setPpp(null); await facts.reload(); onChange();
+        }, 'Датата на ППП е записана — тя е реалната доставка в календара')}>Запиши</button>
+        <button className="ghost sm" onClick={() => setPpp(null)}>Откажи</button>
+      </div>
+      : <button className="ghost sm" onClick={() => setPpp('')}>Въведи датата на ППП ръчно</button>)}
     {correctable && <div className="row" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
       {!marked && <button className="primary sm" disabled={busy} onClick={() => run(async () => {
         await api.post(`/documents/${doc.id}/facts`, { fact: 'bilateral_signed' }); await facts.reload(); onChange();

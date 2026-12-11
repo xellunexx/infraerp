@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { start, seedOffer, calendarDays } from './helpers.mjs';
+import { start, seedOffer, calendarDays, calendarOrders } from './helpers.mjs';
 import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 import { splitSchedule, paidState } from '../server/payments.js';
 import { sweepReminders } from '../server/reminders.js';
@@ -217,6 +217,7 @@ test('paid proformas stop reminding; old stored dates are listed, never turned i
 test('supplier order: countdown runs from confirmed transfers (the Тъмния_2 example)', () => world(async (t, a) => {
   const { pid, fin } = await signed(t), lg = await t.mkUser('lg', 'logistics'), acc = await t.mkUser('acc', 'accounting');
   const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier: 'VINCI PLAY', total_eur: 10000, advance_eur: 5000, prod_days: 30, transport_days: 7 })).data;
+  calendarOrders(t);   // the Тъмния_2 example is an older order counted in calendar days
   const get = async () => (await acc.get('/api/supplier-orders')).data[0], url = `/api/supplier-orders/${o.id}`;
   assert.equal((await lg.patch(url, { advance_paid_at: '2026-11-15' })).status, 400);
   assert.equal((await lg.patch(url, { advance_eur: 10001 })).status, 400);
@@ -379,6 +380,7 @@ test('review 10: a real extra payment on a paid proforma is kept; a repeated sub
 test('review 11: an order paid in full in advance moves on when production is over', () => world(async (t, a) => {
   const { pid } = await signed(t);
   const o = (await a.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 100, advance_eur: 100, prod_days: 10, transport_days: 5 })).data;
+  calendarOrders(t);   // an older order counted in calendar days
   await a.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 100, tx_date: '2026-10-01' });
   const v = (await a.get('/api/supplier-orders')).data[0];
   assert.deepEqual([v.computed_status, v.expected_delivery, v.delivery_forecast, v.advance_paid_amount], ['in_transit', '2026-10-16', false, 100]);

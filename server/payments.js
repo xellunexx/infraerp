@@ -34,7 +34,7 @@ const noFloat = (n) => Math.round(n * 1e9) / 1e9;
  *  to the largest remainders, none taken below 0 (third check wf_1fdb3f77, 10.12.2026: each rounded on its own, 3 × 26.67
  *  left the final −0.01 %, which an annex turned into a negative amount). With no target, or over the value, each is its
  *  own share, rounded. */
-function sharePcts(list, t, target) {
+export function sharePcts(list, t, target) {
   const exact = list.map(r => (r.net ?? 0) / t * 100);
   list.forEach((r, i) => { r.pct = r2(exact[i]); });
   // only a plan inside 100 % is apportioned: a decided percent out of range (a negative typed on the screen, past 100)
@@ -189,8 +189,9 @@ export function milestones(db, contractId, today = localToday()) {
     const payment_notes = [...rows, ...repRows].filter(t => t.note && String(t.note).trim()).sort((x, y) => String(x.tx_date).localeCompare(String(y.tx_date)))
       .map(t => ({ date: t.tx_date, amount: t.amount, note: t.note }));
     const pf = stageProforma(pfs, m, all), inv = pf ? invoiceOf(pf) : null;
-    const document = inv ? { type: 'invoice', code: inv.document_ref || inv.code, date: inv.tx_date, proforma: pf.code }
-      : pf ? { type: 'proforma', code: pf.code, date: pf.issued_on, proforma: pf.code } : null;
+    // C34-15: column 5 shows the document's own value with VAT — the invoice as booked, or the proforma's gross
+    const document = inv ? { type: 'invoice', code: inv.document_ref || inv.code, date: inv.tx_date, proforma: pf.code, gross: inv.amount }
+      : pf ? { type: 'proforma', code: pf.code, date: pf.issued_on, proforma: pf.code, gross: grossOf(pf.amount, pf.vat_pct ?? vat) } : null;
     const last_paid_at = rows.reduce((d, t) => !d || t.tx_date > d ? t.tx_date : d, null);
     return { id: m.id, kind: m.kind, seq: m.seq, label: stageLabel(m, interims), custom_label: m.label, due_on: m.due_on, due_note: m.due_note, pct: m.pct, amount: m.amount, net: m.amount, gross, vat_pct: vat, typed_by: m.by ?? null, note: m.note, payment_notes, paid: st.paid, paid_at: st.paid_at,
       over: gross > 0 ? r2(Math.max(0, st.paid - gross)) : 0, reported, unmatched_date: m.paid_at && !rows.length ? m.paid_at : null,

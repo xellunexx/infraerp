@@ -85,12 +85,13 @@ test('annex review applies with trace — nothing moves before the explicit conf
     const nets = t.db.prepare('SELECT kind, seq, amount FROM contract_payments WHERE contract_id = ? ORDER BY seq').all(cid);
     assert.equal(Math.round(nets.reduce((s, x) => s + x.amount, 0) * 100) / 100, 27910.02, 'the payment plan is re-split to the new total');
 
-    // 4. install_end is recomputed and pinned by the annex, with the trace in the view
-    const ov = t.db.prepare("SELECT * FROM term_overrides WHERE kind = 'annex' AND amendment_id = ? AND field = 'install_end'").get(amendment.id);
-    assert.ok(ov, 'the install_end override is kind annex with the amendment id');
-    assert.ok(ov.value > installEnd0, `the longer montage pushes the end past the pre-annex ${installEnd0}, got ${ov.value}`);
+    // 4. install_end is recomputed from the annexed days — not pinned (C1-60: a later PAUSE still moves it) — and carries
+    // the annex marker with the date before it
+    assert.equal(t.db.prepare("SELECT COUNT(*) n FROM term_overrides WHERE kind = 'annex'").get().n, 0, 'the annex pins no date it did not name');
     const c1 = (await a.get(`/api/projects/${pid}/contract`)).data;
-    assert.equal(c1.terms.install_end.value, ov.value, 'the view agrees with the override');
-    assert.ok(c1.terms.install_end.override?.annex_text?.includes('по Анекс'), `the trace text names the annex, got ${c1.terms.install_end.override?.annex_text}`);
+    assert.ok(c1.terms.install_end.value > installEnd0, `the longer montage pushes the end past the pre-annex ${installEnd0}, got ${c1.terms.install_end.value}`);
+    assert.equal(c1.terms.install_end.override, null, 'the formula still decides the date');
+    assert.ok(c1.terms.install_end.annex?.text?.includes('по Анекс'), `the marker names the annex, got ${c1.terms.install_end.annex?.text}`);
+    assert.equal(c1.terms.install_end.annex.was, installEnd0, 'the marker keeps the date before the annex');
   } finally { await t.stop(); }
 });

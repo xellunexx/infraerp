@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
 import { Card, Empty, Field, Kpi, Link, Loader, Modal, Progress, Status, useAction, useAuth, useCan, useCurrency, useLoad } from '../../ui';
 import { PaymentSchedule } from './PaymentSchedule';
 import { ContractDocuments } from './ContractDocuments';
 import { ContractVersions } from './ContractVersions';
 import { ContractCalendar } from '../../Calendar';
+import { ContractAnnexes } from './AnnexTermsCard';
 
 // R-M1/R-M2: one screen per contract in the „Договори“ module. Every value comes from
 // GET /api/contracts/:id (the same view the project card reads) and every edit writes to the
@@ -38,6 +39,7 @@ function TermDate({ label, term, field, editable, onPin, onClear, busy, note }: 
       </>}
     </div>
     <Trace o={term?.override} />
+    {term?.annex && !term?.override && <div className="trace small muted">{term.annex.text}{term.annex.was ? ` · било ${fmtDate(term.annex.was)}` : ''}</div>}
   </div>;
 }
 
@@ -50,7 +52,22 @@ export function ContractScreen({ id }: { id: number }) {
   const [pin, setPin] = useState<{ field: string; value: string; reason: string } | null>(null);
   const [signF, setSignF] = useState<any | null>(null);
   const [planDirty, setPlanDirty] = useState(false);   // the payment plan has typed stages not saved yet
+  // C1-05: zone 1 stays in sight while the screen scrolls. The document scrolls while <main> (overflow: auto) is the sticky
+  // container, so position: sticky never engages here — once the cards leave the top, the same cards show in a bar fixed
+  // over the content column
+  const zoneRef = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState<{ left: number; width: number } | null>(null);
   const d = c.data;
+  useEffect(() => {
+    const el = zoneRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => {
+      const r = e.boundingClientRect;
+      setPinned(!e.isIntersecting && r.top < 0 ? { left: r.left, width: r.width } : null);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [!!d]);
   if (!d) return <>
     <div className="page-head"><h1>Договор</h1><span className="spacer" /><Link to="/contracts" className="muted">← Всички договори</Link></div>
     <Loader state={c}><Empty title="Няма такъв договор" /></Loader>
@@ -71,7 +88,8 @@ export function ContractScreen({ id }: { id: number }) {
     : <span className="badge warn">{t.status === 'awaiting_advance' ? 'Очаква аванс' : 'Очаква подпис'}</span>) : null;
   const unitLocked = !draft || busy;
   const vatPct = Number(state.settings.vat_pct ?? 20);
-  const gross = d.total == null ? null : Math.round(d.total * (1 + vatPct / 100) * 100) / 100;
+  const value = d.contract_value ?? d.total ?? null;   // decision 5: the agreed value with the approved annexes
+  const gross = value == null ? null : Math.round(value * (1 + vatPct / 100) * 100) / 100;
 
   const patchContract = (body: any, ok = 'Записано') => run(async () => {
     await api.patch(`/projects/${pid}/contract`, { ...body, row_version: d.row_version }); await c.reload();
@@ -80,9 +98,9 @@ export function ContractScreen({ id }: { id: number }) {
     await api.patch(`/projects/${pid}`, { ...body, row_version: undefined }); await c.reload();
   }, ok);
   const num = (v: string) => v === '' ? null : Number(v);
-  const dayInput = (field: string, label: string, editable: boolean) => (
+  const dayInput = (field: string, label: string, editable: boolean, placeholder?: string) => (
     <Field label={label}>
-      <input type="number" min="0" step="1" disabled={!editable || busy} defaultValue={d[field] ?? ''} key={field + String(d[field]) + String(d.row_version)}
+      <input type="number" min="0" step="1" disabled={!editable || busy} defaultValue={d[field] ?? ''} key={field + String(d[field]) + String(d.row_version)} placeholder={placeholder}
         onBlur={e => { const v = e.target.value; if (String(v) !== String(d[field] ?? '')) patchContract({ [field]: v === '' ? null : num(v) }); }} />
     </Field>
   );
@@ -99,6 +117,39 @@ export function ContractScreen({ id }: { id: number }) {
   const serviceOnly = d.subject_kind === 'service_only';
   const progressPct = d.progress_pct ?? 0;
   const progressState = progressPct >= 100 ? '(изпълнен)' : progressPct > 0 ? '(в процес)' : '(предстои)';
+
+  // the five cards of zone 1 — in place, and again in the fixed bar
+  const zone1 = (inPlace: boolean) => <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: inPlace ? 14 : 0 }}>
+    <div className="kpi"><div className="label">ИЗПЪЛНЕНИЕ</div>
+      <div className="value">{progressPct}%</div>
+      <div className="sub">{progressState}</div>
+      <Progress pct={progressPct} />
+    </div>
+    <div className="kpi"><div className="label">СТОЙНОСТ НА ДОГОВОРА</div>
+      <div className="value">{fmtMoney(value, cur)}</div>
+      <div className="sub">без ДДС · {fmtMoney(gross, cur)} с ДДС</div>
+      {d.value_annex
+        ? <div className="sub" title={d.value_annex.text}>{d.value_annex.text}{d.value_annex.was != null ? ` · било ${fmtMoney(d.value_annex.was, cur)}` : ''}</div>
+        : <div className="sub">(от потвърдена оферта)</div>}
+    </div>
+    <div className="kpi"><div className="label">ДОГОВОР</div>
+      <div className="value">{d.code}</div>
+      <div className="sub">{d.subject_text || SUBJECT_LABEL[d.subject_kind] || '—'}</div>
+    </div>
+    <div className="kpi"><div className="label">СРОК НА ДОГОВОРА</div>
+      {working && t.card4?.from
+        ? <>
+          <div className="value" style={{ fontSize: 15 }}>{fmtDate(t.card4.from)} — {fmtDate(t.card4.to)}</div>
+          {t.card4.shift_wd > 0 ? <div className="sub">(динамичен; изместен с +{t.card4.shift_wd} р.д. след пауза)</div> : <div className="sub">(динамичен)</div>}
+        </>
+        : <div className="value" style={{ fontSize: 15 }}>{d.final_deadline ? `до ${fmtDate(d.final_deadline)}` : '—'}</div>}
+    </div>
+    <div className="kpi"><div className="label">ОТГОВОРНИЦИ</div>
+      <div className="sub" style={{ marginTop: 4 }}><b>Р-л обект:</b> {d.technical_name || '—'}</div>
+      <div className="sub"><b>Бригадир:</b> {d.brigadier_name || '—'}</div>
+      <div className="sub"><b>Счетоводство:</b> {d.accountant_name || '—'}</div>
+    </div>
+  </div>;
 
   return <>
     <div className="page-head">
@@ -119,34 +170,9 @@ export function ContractScreen({ id }: { id: number }) {
     </div>
 
     {/* Зона 1 — петте карти и двете бележки, в размера и с имената от заданието */}
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 14 }}>
-      <div className="kpi"><div className="label">ИЗПЪЛНЕНИЕ</div>
-        <div className="value">{progressPct}%</div>
-        <div className="sub">{progressState}</div>
-        <Progress pct={progressPct} />
-      </div>
-      <div className="kpi"><div className="label">СТОЙНОСТ НА ДОГОВОРА</div>
-        <div className="value">{fmtMoney(d.total, cur)}</div>
-        <div className="sub">без ДДС · {fmtMoney(gross, cur)} с ДДС</div>
-        <div className="sub">(от потвърдена оферта)</div>
-      </div>
-      <div className="kpi"><div className="label">ДОГОВОР</div>
-        <div className="value">{d.code}</div>
-        <div className="sub">{d.subject_text || SUBJECT_LABEL[d.subject_kind] || '—'}</div>
-      </div>
-      <div className="kpi"><div className="label">СРОК НА ДОГОВОРА</div>
-        {working && t.card4?.from
-          ? <>
-            <div className="value" style={{ fontSize: 15 }}>{fmtDate(t.card4.from)} — {fmtDate(t.card4.to)}</div>
-            {t.card4.shift_wd > 0 ? <div className="sub">(динамичен; изместен с +{t.card4.shift_wd} р.д. след пауза)</div> : <div className="sub">(динамичен)</div>}
-          </>
-          : <div className="value" style={{ fontSize: 15 }}>{d.final_deadline ? `до ${fmtDate(d.final_deadline)}` : '—'}</div>}
-      </div>
-      <div className="kpi"><div className="label">ОТГОВОРНИЦИ</div>
-        <div className="sub" style={{ marginTop: 4 }}><b>Техник:</b> {d.technical_name || '—'}</div>
-        <div className="sub"><b>Бригадир:</b> {d.brigadier_name || '—'}</div>
-      </div>
-    </div>
+    {pinned && <div className="zone1-pinned" style={{ position: 'fixed', top: 0, left: pinned.left, width: pinned.width, zIndex: 40, background: 'var(--bg)',
+      padding: '6px 0', boxShadow: '0 2px 6px rgba(0,0,0,.12)' }}>{zone1(false)}</div>}
+    <div ref={zoneRef}>{zone1(true)}</div>
 
     <div className="grid g2" style={{ marginBottom: 14 }}>
       <Card title="СПЕЦИФИКА ПО ИЗПЪЛНЕНИЕТО НА ОБЕКТА">
@@ -163,7 +189,7 @@ export function ContractScreen({ id }: { id: number }) {
     </div>
 
     {/* Зона 2 — уточнението на договора: ред 1 образец/предмет/дата, ред 2 базова дата/окончателно плащане/писмо, ред 3 срокове */}
-    <Card title="Уточнение на договора">
+    <Card title="ПАРАМЕТРИ И СРОКОВЕ НА ДОГОВОРА">
       {d.status !== 'draft' && <div className="alert">Договорените клаузи са заключени — промени се правят с анекс. Дневните срокове се уточняват и след подпис, а всяка ръчна дата носи следа кой, кога и защо я е задал.</div>}
       <div className="form c3">
         <Field label="Източник на образец">
@@ -178,17 +204,20 @@ export function ContractScreen({ id }: { id: number }) {
         </Field>
         <Field label="Дата на сключване">
           <input type="date" value={d.signed_on || ''} disabled title="Записва се при подписване или при потвърден документ в Секция А" readOnly />
+          {d.signed_on && <div className="small muted">{d.signed_source === 'section_a' ? 'от подписания договор в Секция А' : 'въведена при подписване — потвърждава се с договора в Секция А'}</div>}
         </Field>
         <Field label="Сроковете се броят в">
           <select disabled={unitLocked} value={d.days_unit || 'calendar'} title={unitLocked && d.status !== 'signed' ? 'Променя се в проект на договора (след връщане за корекция)' : undefined}
             onChange={e => patchContract({ days_unit: e.target.value }, e.target.value === 'working' ? 'Сроковете се броят в работни дни' : 'Сроковете се броят в календарни дни')}>
-            <option value="working">Работни дни</option><option value="calendar">Календарни дни</option>
+            <option value="working">Работни дни</option>
+            {d.days_unit === 'calendar' && <option value="calendar">Календарни дни (сключен по стария начин)</option>}
           </select>
         </Field>
-        {(d.subject_kind === 'other' || d.subject_text) && <Field label="Предмет (свободен текст)" full>
-          <input disabled={!write || busy} defaultValue={d.subject_text || ''} key={'subj' + String(d.row_version)}
+        <Field label="Предмет – кратко описание" full>
+          <input disabled={!write || busy} defaultValue={d.subject_text || ''} key={'subj' + String(d.row_version)} maxLength={500}
+            placeholder="напр. Доставка и монтаж на детски съоръжения — парк „Изток“ (предлага се от чл. 1 на договора в Секция А)"
             onBlur={e => { if ((e.target.value || '') !== (d.subject_text || '')) patchContract({ subject_text: e.target.value || null }); }} />
-        </Field>}
+        </Field>
       </div>
 
       <div className="form c3" style={{ marginTop: 8 }}>
@@ -214,11 +243,15 @@ export function ContractScreen({ id }: { id: number }) {
         </div>
       </div>
 
-      {!supplyOnly && !serviceOnly && <h4 style={{ margin: '14px 0 4px' }}>Производство и доставка</h4>}
-      {!supplyOnly && !serviceOnly && <div className="form c3">
+      <div className="grid g2" style={{ marginTop: 6, alignItems: 'start' }}>
+      {!serviceOnly && <div>
+      <h4 style={{ margin: '14px 0 4px' }}>А. Производство и доставка</h4>
+      <div className="form c2">
         {dayInput('prod_delivery_days', `Договорен срок към клиент: производство и доставка, ${unit}`, write)}
         {dayInput('internal_prod_days', `Вътрешен срок за производство, ${unit}`, write)}
-        {dayInput('internal_delivery_days', `Вътрешен срок за доставка, ${unit}`, write)}
+        {dayInput('internal_delivery_days', `Вътрешен срок за доставка, ${unit}`, write,
+          t.internal_delivery_days != null && d.internal_delivery_days == null ? `авт. ${t.internal_delivery_days} (договорен − вътрешно производство)` : undefined)}
+        <div className="term-block"><TermDate label="Начало на производството" term={t.prod_start} field="prod_start" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
         <div className="term-block"><TermDate label="Крайна дата за производство" term={t.prod_end} field="prod_end" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
         <div className="term-block">
           <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
@@ -231,17 +264,24 @@ export function ContractScreen({ id }: { id: number }) {
           </div>
           {t.pause?.active && <div className="small muted">ПАУЗА: {(t.pause.reasons || []).map((r: string) => ({ payment: 'Очаква междинно плащане', readiness: 'Очаква писмо за готовност' } as Record<string, string>)[r] || r).join(' / ')}</div>}
         </div>
+        <div className="term-block"><TermDate label="Начало на доставката" term={t.delivery_start} field="delivery_start" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
         <div className="term-block"><TermDate label="Краен срок за доставка" term={t.delivery_deadline} field="delivery_deadline" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
+      </div>
       </div>}
 
-      {!supplyOnly && <h4 style={{ margin: '14px 0 4px' }}>Монтаж</h4>}
-      {!supplyOnly && <div className="form c3">
+      {!supplyOnly && <div>
+      <h4 style={{ margin: '14px 0 4px' }}>Б. Монтаж</h4>
+      <div className="form c2">
         {dayInput('install_days', `Срок за монтаж, ${unit}`, write)}
         <div className="term-block"><TermDate label="Начало на монтажа" term={t.install_start} field="install_start" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
         <div className="term-block"><TermDate label="Краен срок за монтаж" term={t.install_end} field="install_end" editable={pinable} busy={busy} onPin={openPin} onClear={clearPin} /></div>
+      </div>
       </div>}
+      </div>
       {!working && <div className="small muted" style={{ marginTop: 8 }}>Договорът се брои в календарни дни: датите са въведените в договора. Изчисленията в работни дни (Ден 0, ПАУЗА, ръчни корекции със следа) важат за договорите в работни дни.</div>}
     </Card>
+
+    <ContractAnnexes pid={pid} d={d} write={write} onChange={c.reload} />
 
     {/* a status change from anywhere starts the table over from the server's plan: typed edits belonged to the plan before it */}
     <PaymentSchedule key={d.status} d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} onDirty={setPlanDirty} />

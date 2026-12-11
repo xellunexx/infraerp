@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 async function workingContract(t, extra = {}) {
   const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
@@ -47,7 +47,8 @@ test('a calendar-day contract still needs the montage window at signing', async 
     const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
     const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
     const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
-    await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'calendar', advance_pct: 50, row_version: c0.row_version });
+    calendarDays(t);   // an older calendar-day contract (decision 1, 11.12.2026: new ones count working days)
+    await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, row_version: c0.row_version });
     for (const x of ['submit', 'approve']) await a.post(`/api/projects/${pid}/contract/${x}`, {});
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20' })).status, 400);
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20', install_start: '2026-12-01', install_deadline: '2026-12-20' })).status, 200);
@@ -86,7 +87,9 @@ test('the contract screen shows the version history and opens a version (1.5)', 
 
 test('zone 2 chooses the unit of the terms and says „р.д.“ only for working days (2.1/2.2)', () => {
   const src = fs.readFileSync(new URL('../web/src/pages/contract/ContractScreen.tsx', import.meta.url), 'utf8');
-  assert.ok(src.includes('Сроковете се броят в') && src.includes('<option value="working">Работни дни</option>') && src.includes('<option value="calendar">Календарни дни</option>'));
+  // decision 1 (11.12.2026): the calendar option shows only on a contract already counted in calendar days
+  assert.ok(src.includes('Сроковете се броят в') && src.includes('<option value="working">Работни дни</option>')
+    && src.includes(`{d.days_unit === 'calendar' && <option value="calendar">Календарни дни (сключен по стария начин)</option>}`));
   assert.ok(!/label=\{?['"`][^'"`]*р\.д\./.test(src), 'no field label hard-codes р.д.');
   for (const s of ['(от осчетоводен аванс)', '(от подписване)', 'Очаква аванс']) assert.ok(src.includes(s), s);
   const sched = fs.readFileSync(new URL('../web/src/pages/contract/PaymentSchedule.tsx', import.meta.url), 'utf8');

@@ -48,7 +48,8 @@ export function confirmOffer(db, user, offerId, chosenSections = []) {
 }
 
 function snapshotContract(db, projectId) {
-  const c = db.prepare(`SELECT delivery_deadline, install_start, install_deadline, advance_pct, payment_terms_days, template, special_terms, days_unit, prod_delivery_days,
+  // the special terms are an operational note outside the contract text (decision 4): no version holds them
+  const c = db.prepare(`SELECT delivery_deadline, install_start, install_deadline, advance_pct, payment_terms_days, template, days_unit, prod_delivery_days,
     internal_prod_days, install_days, final_payment_days, subject_kind FROM contracts WHERE project_id = ?`).get(projectId);
   const lines = db.prepare('SELECT id, sort, code, description, unit, qty, unit_price, unit_cost FROM project_lines WHERE project_id = ? AND removed = 0 ORDER BY sort, id').all(projectId);
   return { terms: c, lines, total: round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0)) };
@@ -265,7 +266,8 @@ on('offer.confirmed', 'init_project_card', (db, ev) => {
     // a line without man-days keeps its typed planned days. The crew column holds the days until dates exist.
     const manDays = Number(l.qty || 0) * Number(l.labour_days || 0);
     const days = v.crew_size > 0 && manDays > 0 ? Math.max(1, Math.ceil(manDays / v.crew_size - 1e-9)) : (l.planned_days || 1);
-    if (!l.product_id) { sched.run(pid, lid, l.description, l.sort, String(days)); cursor += days; }
+    // decision 16 (C34-65): an equipment line with montage labour is site work too — it becomes an activity
+    if (!l.product_id || manDays > 0 || Number(l.install_cost) > 0) { sched.run(pid, lid, l.description, l.sort, String(days)); cursor += days; }
     n++;
   }
   const st = db.prepare('INSERT INTO project_stages(project_id, code, name, department, sort, status) VALUES (?,?,?,?,?,?)');
@@ -334,6 +336,28 @@ export function dateSchedule(db, projectId, { deferredOnly = false } = {}) {
   return { items: items.length, schedule_end: last, exceeds_deadline: !!(last && w.end && last > w.end) };
 }
 on('contract.signed', 'build_schedule', (db, ev) => dateSchedule(db, db.prepare('SELECT project_id FROM contracts WHERE id = ?').get(ev.entity_id).project_id));
+/** C34-66/97: the activities follow the montage window. When the window's start moves (an annex, a lifted PAUSE, a
+ *  hand-set Ден 0), the activities nobody moved by hand (their dates = their baseline) are laid out again from the new
+ *  start, each keeping its length, in their order; the ones a person moved stay where they were put. An unmoved window
+ *  changes nothing. */
+export function redateSchedule(db, projectId) {
+  const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
+  if (!c || c.status !== 'signed') return { skipped: 'not signed' };
+  const w = montageWindow(db, c);
+  if (!w.engine || !w.start) return { skipped: 'no engine window' };
+  const items = db.prepare(`SELECT * FROM schedule_items WHERE project_id = ? AND start_date IS NOT NULL AND start_date = baseline_start AND end_date = baseline_end
+    ORDER BY sort, id`).all(projectId);
+  if (!items.length || items[0].start_date === w.start) return { skipped: 'window unmoved' };
+  const add = (d, n) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
+  const len = s => Math.max(1, Math.round((Date.parse(s.end_date) - Date.parse(s.start_date)) / 86400000) + 1);
+  const upd = db.prepare('UPDATE schedule_items SET start_date = ?, end_date = ?, baseline_start = ?, baseline_end = ? WHERE id = ?');
+  let cur = w.start;
+  for (const s of items) { const end = add(cur, len(s) - 1); upd.run(cur, end, cur, end, s.id); cur = add(end, 1); }
+  audit(db, null, { project_id: projectId, entity_type: 'project', entity_id: projectId, action: 'schedule_redated', before: { start: items[0].start_date }, after: { start: w.start, items: items.length }, module: 'sync' });
+  return { items: items.length, from: items[0].start_date, to: w.start };
+}
+for (const type of ['contract.updated', 'contract.payment_recorded', 'proforma.paid', 'document.fact_confirmed'])
+  on(type, 'redate_schedule', (db, ev) => ev.project_id ? redateSchedule(db, ev.project_id) : { skipped: 'no project' });
 // a booked advance is Ден 0 of a working-day contract: the montage window exists from now on, so the schedule gets its dates
 for (const type of ['contract.payment_recorded', 'proforma.paid'])
   on(type, 'date_schedule_from_terms', (db, ev) => ev.project_id ? dateSchedule(db, ev.project_id, { deferredOnly: true }) : { skipped: 'no project' });

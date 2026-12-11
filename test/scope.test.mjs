@@ -1,7 +1,7 @@
 // Видимост: бригадирът вижда само своите обекти и никога пари — по всички маршрути, не само по картона.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarOrders } from './helpers.mjs';
 
 const SECRET = 'ЧУЖД-ОБЕКТ';
 async function world(t) {
@@ -19,6 +19,7 @@ async function world(t) {
     await a.post(`/api/projects/${p}/contract/submit`, { advance_pct: 50 }); await a.post(`/api/projects/${p}/contract/approve`);
     await a.post(`/api/projects/${p}/contract/sign`, { signed_on: '2026-11-20', install_start: '2026-12-01', install_deadline: '2026-12-20' });
     const so = (await R.logistics.post('/api/supplier-orders', { project_id: p, supplier: 'VINCI', total_eur: 10000, advance_eur: 4000, prod_days: 30, transport_days: 7 })).data;
+    calendarOrders(t);   // an older order counted in calendar days
     await a.post(`/api/supplier-orders/${so.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 4000, tx_date: '2026-11-15' });
     await a.post(`/api/projects/${p}/material-requests`, { items: [{ product_id: s.tile.id, qty: 1, reason: 'извън КС на втория обект (правило от 26.11)' }] });
     await a.post('/api/warehouse/movements', { product_id: s.tile.id, kind: 'issue', qty: 1, project_id: p });

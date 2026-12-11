@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contractTerms } from '../server/calc.js';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarDays } from './helpers.mjs';
 
 // CTR-2026-005 as in contract_terms.test.mjs, proformas shaped like real rows (no stage link: one interim stage)
 const CTR = { signed_on: '2026-11-28', advance_pct: 50, subject_kind: 'supply_install', prod_delivery_days: 20, internal_prod_days: 17,
@@ -62,7 +62,8 @@ test('a stage pin applies only while the contract counts working days, and can a
     let c = (await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 20, due_on: '2027-01-20' })).data;
     const adv = c.payments.find(m => m.kind === 'advance');
     assert.equal((await a.put(`/api/contract-payments/${adv.id}/terms/due_on`, { value: '2027-02-01' })).status, 200);
-    c = (await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'calendar' })).data;
+    calendarDays(t);   // an older calendar-day contract (decision 1: no new one is switched to calendar days)
+    c = (await a.get(`/api/projects/${pid}/contract`)).data;
     const m = c.payments.find(x => x.id === adv.id);
     assert.deepEqual([m.due.value, m.due.formula, m.due.override], ['2027-01-20', '2027-01-20', null], 'calendar contract: the typed due date');
     assert.equal((await a.del(`/api/contract-payments/${adv.id}/terms/due_on`)).status, 200, 'a leftover pin can be cleared');

@@ -548,7 +548,9 @@ export default function mountAccounting(app, db) {
     for (const k of ['total_eur', 'advance_eur', 'prod_days', 'transport_days']) if (b[k] !== undefined)
       f[k] = b[k] == null || b[k] === '' ? (forCreate ? 0 : k.endsWith('_eur') ? (() => { throw bad('Стойността е задължителна'); })() : null) : num(b[k], k === 'total_eur' ? 'Обща стойност' : k === 'advance_eur' ? 'Аванс' : 'Дни', { min: 0 });
     if (b.owner_dept !== undefined) { if (!['logistics', 'technical'].includes(b.owner_dept)) throw bad('Отговорникът е Логистика или Технически р-л'); f.owner_dept = b.owner_dept; }
+    // decision 1 (C1-02): every day term is in working days; an order counted in calendar days keeps them, a new one cannot
     if (b.days_unit !== undefined) { if (!['calendar', 'working'].includes(b.days_unit)) throw bad('Невалидна мярка на срока'); f.days_unit = b.days_unit; }
+    if (f.days_unit === 'calendar' && row?.days_unit !== 'calendar') throw bad('Сроковете по поръчките се броят в работни дни');
     if (b.release_condition !== undefined) { if (!['final_payment', 'deferred'].includes(b.release_condition)) throw bad('Невалидно условие за експедиция'); f.release_condition = b.release_condition; }
     if (b.advance_paid_at || b.final_paid_at) throw bad('Датата идва от самото плащане — използвайте „Запиши плащане“ по поръчката');
     if (b.status !== undefined) { if (!SO_MANUAL_STATUSES.includes(b.status)) throw bad('Статусът се извежда сам; ръчно може само „delivered“, „cancelled“ или „ordered“ за връщане към автоматичен'); f.status = b.status; }
@@ -641,7 +643,7 @@ export default function mountAccounting(app, db) {
       prod_days, transport_days, status, note, created_by, supplier_id, owner_dept, days_unit, release_condition, release_note, specifics, ordered_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(nextCode(db, 'SO'), pid, f.project_line_id ?? null, f.supplier, f.order_doc_no ?? null, f.total_eur ?? 0, f.advance_eur ?? 0,
         f.prod_days ?? null, f.transport_days ?? null, 'ordered', f.note ?? null, req.user.id, f.supplier_id ?? null, f.owner_dept ?? 'logistics',
-        f.days_unit ?? 'calendar', f.release_condition ?? 'final_payment', f.release_note ?? null, f.specifics ?? null, orderedOn).lastInsertRowid);
+        f.days_unit ?? 'working', f.release_condition ?? 'final_payment', f.release_note ?? null, f.specifics ?? null, orderedOn).lastInsertRowid);
     if (items) {
       const ins = db.prepare('INSERT INTO supplier_order_items(order_id, project_line_id, qty) VALUES (?,?,?)');
       for (const it of items) ins.run(id, it.project_line_id, it.qty);

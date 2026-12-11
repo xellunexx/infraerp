@@ -29,7 +29,18 @@ test('text PDF is read and proposes its signing date', () => one('contract-text.
 test('scanned PDF is OCR-read and proposes its signing date', () => one('contract-scan.pdf', 'application/pdf', 'ocr'));
 // contract-old.doc is a minimal Word 97 binary built by tools/make-signdoc-old-doc.mjs (no Microsoft Word involved).
 test('legacy .doc is read and proposes its signing date', () => one('contract-old.doc', 'application/msword', 'doc'));
-test('page image is OCR-read and proposes its signing date', () => one('contract-page.jpg', 'image/jpeg', 'ocr'));
+// Заданието „Договор и Финанси“ ч.6 (C34-80, 11.12.2026): Section А takes Word (.doc/.docx) and PDF only — a scan goes in
+// as a PDF (read by OCR above); a page image is refused
+test('a page image is refused in Section А — Word and PDF only', async () => {
+  const t = await start();
+  try {
+    const { pid, cid } = await contractCase(t);
+    const up = await uploadContract(t, pid, cid, 'contract-page.jpg', 'image/jpeg');
+    assert.equal(up.status, 400, JSON.stringify(up.data));
+    assert.match(up.data.error, /Word .*PDF/);
+    assert.equal(t.db.prepare("SELECT COUNT(*) n FROM document_facts").get().n, 0);
+  } finally { await t.stop(); }
+});
 
 test('blank scan stays manual and writes no fact', async () => {
   const t = await start();

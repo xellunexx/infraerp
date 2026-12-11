@@ -3,7 +3,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney, fmtNum } from '../api';
 import { docKindLabel } from '../docKinds';
 import { contractEnd } from './contract/contractEnd';
-import { ANNEX_FIELD_LABEL, reviewRows, reviewChanges, nowOf, menuOf, unitButton, toggleUnit, type ReviewRow } from './contract/annexReview';
 import { WeatherCard } from './Weather';
 import { MILESTONE, PaymentForm, milestoneChoices } from './PaymentForm';
 import { deliveryCols } from './Logistics';
@@ -44,7 +43,7 @@ function ContractTab({ pid, onChange }: { pid: number; onChange: () => void }) {
           <Progress pct={planned ? Math.min(100, Math.round(paid / planned * 100)) : 0} /></div>
       </div>
     </Card>
-    <AnnexTermsCard pid={pid} d={d} docs={docs} write={write} onChange={() => { c.reload(); onChange(); }} />
+    {/* the annex review moved to the contract screen (заданието „Договор и Финанси“, 11.12.2026) */}
     <AmendmentsCard pid={pid} onChange={() => { c.reload(); onChange(); }} />
   </>;
 }
@@ -207,8 +206,11 @@ export function ProjectCard({ id }: { id: number }) {
     <div className="grid g4 kpis-m" style={{ marginBottom: 14 }}>
       <Kpi label="Изпълнение" value={d.progress_pct + '%'} sub={<Progress pct={d.progress_pct} />} />
       {d.contract_value_card ? <Kpi label={`Договорна стойност без ДДС, ${cur}`} value={fmtMoney(d.contract_value_card.value)} sub={d.contract_value_card.cost_price != null ? `себестойност ${fmtMoney(d.contract_value_card.cost_price)}` : undefined} /> : <Kpi label="Договор" value={d.contract ? d.contract.code : '—'} sub={d.contract && <Status value={d.contract.status} />} />}
-      <Kpi label="Срок на договора" value={d.planned_start ? `${fmtDate(d.planned_start)} – ${fmtDate(d.planned_end)}` : 'няма срокове'} sub={d.contract?.delivery_deadline ? `доставка до ${fmtDate(d.contract.delivery_deadline)}` : 'сроковете се активират при подписан договор'} />
-      <Kpi label="Отговорници" value={<span style={{ fontSize: 14 }}>{d.technical_name || 'няма Техник'} / {d.brigadier_name || 'няма Бригадир'}</span>} tone={!d.technical_id || !d.brigadier_id ? 'warn' : undefined} sub="Техник / Бригадир" />
+      <Kpi label="Срок на договора" value={d.contract?.term?.from ? `${fmtDate(d.contract.term.from)} – ${fmtDate(d.contract.term.to)}` : 'няма срокове'}
+        sub={d.contract?.term?.from ? (d.contract.term.shift_wd > 0 ? `динамичен; изместен с +${d.contract.term.shift_wd} р.д. след пауза` : 'от екрана на договора')
+          : d.contract?.delivery_deadline ? `доставка до ${fmtDate(d.contract.delivery_deadline)}` : 'сроковете се активират при подписан договор'} />
+      <Kpi label="Отговорници" value={<span style={{ fontSize: 14 }}>{d.technical_name || 'няма Техник'} / {d.brigadier_name || 'няма Бригадир'}</span>} tone={!d.technical_id || !d.brigadier_id ? 'warn' : undefined}
+        sub={`Техник / Бригадир${d.accountant_name ? ` · Счетоводство: ${d.accountant_name}` : ''}`} />
     </div>
     {d.urgency && <UrgencyCard pid={id} u={d.urgency} onSaved={() => p.reload()} />}
     {failed > 0 && <div className="alert bad">Има {failed} неуспешно обработени събития по този обект. Виж „Настройки → Синхронизация“.</div>}
@@ -229,7 +231,12 @@ export function ProjectCard({ id }: { id: number }) {
           <Field label="Техник"><select disabled={!write || busy} value={d.technical_id || ''} onChange={e => patch({ technical_id: e.target.value ? Number(e.target.value) : null }, 'Записано')}><option value="">— не е определен —</option>
             {(users.data || []).filter(u => u.active && ['technical', 'admin', 'manager'].includes(u.role)).map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}</select></Field>
           <Field label="Бригадир"><select disabled={!write || busy} value={d.brigadier_id || ''} onChange={e => patch({ brigadier_id: e.target.value ? Number(e.target.value) : null }, 'Записано')}><option value="">— не е определен —</option>
-            {(users.data || []).filter(u => u.active && u.role === 'brigadier').map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}</select></Field></div></Card>
+            {(users.data || []).filter(u => u.active && u.role === 'brigadier').map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}</select></Field>
+          <Field label="Отговорник от счетоводството"><select disabled={!write || busy} value={d.accountant_id || ''} onChange={e => patch({ accountant_id: e.target.value ? Number(e.target.value) : null }, 'Записано')}><option value="">— не е определен —</option>
+            {(users.data || []).filter(u => u.active && ['accounting', 'admin', 'manager'].includes(u.role)).map(u => <option key={u.id} value={u.id}>{u.full_name}</option>)}</select></Field></div></Card>
+        {/* C1-08: the specifics of the execution are written on the contract screen and read here */}
+        {d.execution_notes && <Card title="Специфика по изпълнението на обекта"><div style={{ whiteSpace: 'pre-wrap' }}>{d.execution_notes}</div>
+          {d.contract && <div className="small muted" style={{ marginTop: 6 }}>Пише се в екрана на договора.</div>}</Card>}
         <Card title="Последни събития" pad={false} actions={<a onClick={() => setTab('timeline')}>Цялата хронология</a>}><Table rows={(timeline.data || []).slice(0, 6)} empty={<Empty title="Няма събития" />} cols={[
           { key: 'ts', title: 'Кога', render: r => fmtDateTime(r.ts), width: 120 }, { key: 'type', title: 'Събитие', render: r => r.label || r.type }, { key: 'status', title: '', render: r => <Status value={r.status} /> }]} /></Card>
       </div></div>}
@@ -649,90 +656,6 @@ function LineMaterialsModal({ line, onClose, onSaved }: { line: any; onClose: ()
     <MaterialsEditor items={items} onChange={setItems} products={products.data || []} qty={Number(line.qty) || 0} unit={line.unit} editable smrTypeId={line.smr_type_id} />
     <div className="form" style={{ marginTop: 10 }}><Field label="Причина за промяната (задължително)" full><input value={reason} onChange={e => setReason(e.target.value)} placeholder="напр. замерване на място, друга дебелина" /></Field></div>
   </Modal>;
-}
-
-/** §8.3 / T19: the annex review. The uploaded file only proposes; this window shows field | now | by the annex | the words it
- * was read from, „Потвърди и приложи" writes the pending amendment, and the manager's approval applies it with the trace
- * „Актуализирано по Анекс №…". Nothing applies by itself. Дизайн 10.12.2026 (част 2) and решение 11.12.2026 „Само отворени
- * числа“: every row comes with „кой срок“ empty — a person picks the field of every row, adds a row („+ ред“) or removes
- * one (✕); the rules live in contract/annexReview.ts. */
-function AnnexTermsCard({ pid, d, docs, write, onChange }: { pid: number; d: any; docs: any; write: boolean; onChange: () => void }) {
-  const can = useCan(), cur = useCurrency();
-  const { run, busy } = useAction();
-  const list = useLoad<any[]>(`/projects/${pid}/amendments`);
-  const [rev, setRev] = useState<{ doc: any; fact: any; rows: ReviewRow[]; err: string | null; now: any } | null>(null);
-  const proposed = (docs.data || []).filter((r: any) => r.annex_terms_pending > 0);
-  const rows = (list.data || []).filter((a: any) => a.kind === 'annex_terms');
-  const mayApprove = can('approvals', 'approve');
-  const reloadAll = async () => { await Promise.all([list.reload(), docs.reload()]); onChange(); };
-  const totalOf = (x: any) => x.versions?.find((v: any) => v.version === x.active_version)?.total_value ?? null;
-  // the reading of the version the annex is applied from — the newest version of the file that was read (the server's
-  // annexVersion), asked now, never a list loaded earlier; the apply names it and the server refuses another (review
-  // wf_2e7be613, 10.12.2026: a page not reloaded confirmed version 1's rows under version 2)
-  const openReview = (doc: any) => run(async () => {
-    const annex = ((await api.get(`/documents/${doc.id}/facts`)) || []).filter((x: any) => x.fact === 'annex_terms');
-    const version = Math.max(...annex.map((x: any) => x.version));
-    const f = annex.find((x: any) => x.version === version && x.status === 'proposed');
-    if (!f) throw new Error('последната версия на файла няма прочетено предложение — презаредете страницата');
-    // „Сега“ is the contract as it is now, not as the page loaded it (review wf_13b28655) — only shown: the server judges
-    const now = await api.get(`/projects/${pid}/contract`);
-    setRev({ doc, fact: f, rows: reviewRows(f.value), err: null, now });
-  });
-  const setRows = (rows: ReviewRow[]) => rev && setRev({ ...rev, rows, err: null });
-  const setRow = (r: ReviewRow, patch: Partial<ReviewRow>) => rev && setRows(rev.rows.map(x => x.id === r.id ? { ...x, ...patch } : x));
-  const apply = () => {
-    if (!rev) return;
-    const res = reviewChanges(rev.rows);
-    if ('error' in res) { setRev({ ...rev, err: res.error }); return; }
-    run(async () => {
-      await api.post(`/projects/${pid}/annexes/${rev.doc.id}/apply`, { rows: res.out, version: rev.fact.version });
-      setRev(null); await reloadAll();
-    }, 'Анексът чака одобрение от Управител');
-  };
-  if (!proposed.length && !rows.length) return null;
-  return <Card title="Анекси — уточнени срокове и стойност" pad={false}>
-    {proposed.length ? <div style={{ padding: '8px 12px' }}>
-      {proposed.map((doc: any) => <div key={doc.id} className="row" style={{ justifyContent: 'space-between' }}>
-        <span>📄 {doc.title} <span className="badge warn">предлага промени</span></span>
-        {write && <button className="sm primary" disabled={busy} onClick={() => openReview(doc)}>Преглед</button>}
-      </div>)}
-    </div> : null}
-    {rows.length ? <Table rows={rows} cols={[
-      { key: 'code', title: '№', width: 90 },
-      { key: 'title', title: 'Анекс', render: (a: any) => <><b>{a.title}</b><div className="small muted">{Object.entries(a.changes || {}).filter(([k]) => !k.startsWith('_')).map(([k, v]: any) => `${ANNEX_FIELD_LABEL[k] || k}: ${v.old ?? '—'} → ${v.new}`).join(' · ')}</div></> },
-      { key: 'status', title: 'Статус', render: (a: any) => a.status === 'pending' ? <span className="badge warn">чака одобрение</span> : a.status === 'approved' ? <span className="badge ok">приложен</span> : <span className="badge bad">отказан</span> },
-      { key: 'x', title: '', width: 150, render: (a: any) => a.status === 'pending' && mayApprove ?
-        <button className="sm primary" disabled={busy} onClick={() => run(async () => { await api.post(`/annex-terms/${a.id}/approve`, {}); await reloadAll(); }, 'Анексът е приложен — сроковете и стойността са актуализирани')}>Одобри и приложи</button> : null },
-    ]} /> : null}
-    {rev && <Modal wide title={`Преглед на анекс — ${rev.doc.title}`} onClose={() => setRev(null)}
-      footer={<><button onClick={() => setRev(null)}>Отказ</button>
-        <button className="primary" disabled={busy} onClick={apply}>Потвърди и приложи</button></>}>
-      <p className="muted small">Файлът само предлага — промените влизат едва след потвърждение тук и одобрение от Управител. Всеки ред е число от анекса
-        с думите около него: изберете кое „Поле“ променя или махнете реда с ✕ (старо число, удължение, неустойка). Пропуснато число добавете с „+ ред“.
-        Менюто предлага полетата с мярката, с която числото е прочетено (дни или сума); ако мярката е сгрешена, натиснете „друга мярка“ до менюто.</p>
-      {rev.err && <div className="alert bad">{rev.err}</div>}
-      <Table rows={rev.rows} empty={<Empty title="Няма прочетени редове">Добавете ред с „+ ред“.</Empty>} cols={[
-        { key: 'field', title: 'Поле', render: (r: ReviewRow) => { const b = unitButton(r);
-          return <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-            <select value={r.field} aria-label="Поле" onChange={e => setRow(r, { field: e.target.value })}>
-              {menuOf(r).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            {b && <button type="button" className="ghost sm" aria-pressed={b.pressed} title={b.title} onClick={() => setRow(r, toggleUnit(r))}>{b.label}</button>}
-          </div>; } },
-        { key: 'now', title: 'Сега', num: true, render: (r: ReviewRow) => { const v = nowOf(r.field, rev.now, totalOf(rev.now));
-          return r.field === 'total_net' ? `${fmtMoney(v)} ${cur}` : (v ?? '—'); } },
-        { key: 'value', title: 'По анекс', num: true, render: (r: ReviewRow) => <input type="number" step="any" style={{ width: 110 }} value={r.value}
-          aria-label="По анекс" onChange={e => setRow(r, { value: e.target.value })} /> },
-        { key: 'text', title: 'От текста', render: (r: ReviewRow) => r.text ? <span className="small muted">„{r.text}“</span> : <span className="muted">—</span> },
-        { key: 'x', title: '', width: 40, render: (r: ReviewRow) => <button className="ghost sm" title="Махни реда" aria-label="Махни реда"
-          onClick={() => setRows(rev.rows.filter(x => x.id !== r.id))}>✕</button> },
-      ]} />
-      <div className="row" style={{ marginTop: 8 }}>
-        <button className="ghost sm" onClick={() => setRows([...rev.rows, { id: Math.max(0, ...rev.rows.map(x => x.id)) + 1, field: '', value: '', text: null, read: false }])}>+ ред</button>
-      </div>
-      {rev.fact.snippet && !rev.rows.some(r => r.text) && <div className="small muted" style={{ marginTop: 8 }}>От текста: „{rev.fact.snippet}“</div>}
-    </Modal>}
-  </Card>;
 }
 
 /** т.26: annexes for work outside the contract — who asked, the value, the approvals, and the decision buttons for whoever may decide. */

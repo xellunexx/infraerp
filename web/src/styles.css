@@ -263,6 +263,10 @@ p.doc-sec-desc { margin: 4px 0; }
 .cal-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; align-items: center; }
 .cal-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; border: 2px solid var(--border-strong); }
 .cal-dot.done { background: var(--ok); border-color: var(--ok); } .cal-dot.active { background: var(--accent); border-color: var(--accent); } .cal-dot.late { background: var(--bad); border-color: var(--bad); }
+/* заданието „Договор и Финанси“ ч.5 т.1: жълто — готово, чака транспорт или ПАУЗА; лилаво — на път; оранжево — частично платено */
+.cal-bar.ready, .cal-mark.ready, .cal-dot.ready { background: #eab308; border-color: #eab308; } .cal-bar.transit, .cal-mark.transit, .cal-dot.transit { background: #7c3aed; border-color: #7c3aed; }
+.cal-bar.partial, .cal-mark.partial, .cal-dot.partial { background: #ea580c; border-color: #ea580c; }
+.cal-head-ok { color: var(--ok); font-weight: 600; } .cal-head-late { color: var(--bad); font-weight: 600; }
 
 /* the record a link pointed at (notification → page) */
 table.t tr.focus > td { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }

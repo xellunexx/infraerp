@@ -20,8 +20,13 @@ test('every read row keeps its unit — a known form, an open number, a reading 
 test('the menu offers only the fields of the row’s unit; a row with no unit offers every field', () => {
   assert.deepEqual(fieldsFor('days'), DAYS);
   assert.deepEqual(fieldsFor('money'), ['total_net']);
-  assert.deepEqual(fieldsFor(null), [...DAYS, 'total_net']);
-  assert.deepEqual(fieldsFor(undefined), [...DAYS, 'total_net']);
+  // C34-91 (11.12.2026): a row a person adds may also be a date the annex names
+  const DATES = ['delivery_deadline', 'install_start', 'install_end'];
+  assert.deepEqual(fieldsFor('date'), DATES);
+  assert.deepEqual(fieldsFor(null), [...DAYS, 'total_net', ...DATES]);
+  assert.deepEqual(fieldsFor(undefined), [...DAYS, 'total_net', ...DATES]);
+  assert.deepEqual(reviewChanges([{ id: 1, field: 'install_end', value: '2027-02-10', text: null, read: false }]), { out: { install_end: '2027-02-10' } });
+  assert.ok('error' in reviewChanges([{ id: 1, field: 'install_end', value: '10', text: null, read: false }]), 'a date row takes a date');
 });
 
 test('„Потвърди и приложи“ refuses an amount as a term and days as the value; the right unit and an added row pass', () => {
@@ -58,7 +63,7 @@ test('„друга мярка“ is a button next to the menu: the menu holds o
   // free: every field, the words and the value stay, the button shows how to bind back
   const freed = { ...amount, ...toggleUnit(amount) };
   assert.deepEqual([freed.free, freed.field, freed.value, freed.text, freed.unit], [true, '', '1500', amount.text, 'days']);
-  assert.deepEqual(values(freed), ['', ...DAYS, 'total_net']);
+  assert.deepEqual(values(freed), ['', ...DAYS, 'total_net', 'delivery_deadline', 'install_start', 'install_end'], 'every field, the annex dates included (C34-91)');
   assert.deepEqual(unitButton(freed), { label: 'мярката от текста', pressed: true, title: 'Всички полета са отворени. Натиснете, за да предлагате пак само полетата за брой дни.' });
   const chosen = { ...freed, field: 'total_net' };
   assert.deepEqual(reviewChanges([chosen]), { out: { total_net: 1500 } });
@@ -76,7 +81,7 @@ test('„друга мярка“ is a button next to the menu: the menu holds o
   assert.deepEqual(reviewChanges([{ ...count, ...toggleUnit(count), field: 'install_days', value: '25' }]), { out: { install_days: 25 } });
   // a row a person added has no unit: every field, no button; no menu ever holds anything but fields
   const added = { id: 9, field: '', value: '', text: null, read: false };
-  assert.deepEqual(values(added), ['', ...DAYS, 'total_net']);
+  assert.deepEqual(values(added), ['', ...DAYS, 'total_net', 'delivery_deadline', 'install_start', 'install_end']);
   assert.equal(unitButton(added), null);
   for (const r of [amount, freed, rebound, count, added]) assert.ok(onlyFields(r), JSON.stringify(values(r)));
 });

@@ -80,7 +80,7 @@ const FIELD = {
   planned_delivery_end: 'Планиран край на доставката', interim_due: 'Падеж на междинното плащане', delivery_start: 'Начало на доставката',
   delivery_deadline: 'Срок за доставка', install_end: 'Край на монтажа', final_due: 'Падеж на окончателното плащане',
   internal_prod_days: 'Вътрешен срок за производство (дни)', internal_delivery_days: 'Вътрешен срок за доставка (дни)', final_payment_days: 'Дни до окончателното плащане',
-  readiness_date: 'Писмо за готовност', ppp_date: 'Дата на ППП', ready_date: 'Готовност', total_net: 'Стойност без ДДС', approver: 'Одобрява', stage: 'Етап',
+  readiness_date: 'Писмо за готовност', ppp_date: 'Дата на ППП', subject_text: 'Предмет на договора', accountant_id: 'Отговорник от счетоводството', ready_date: 'Готовност', total_net: 'Стойност без ДДС', approver: 'Одобрява', stage: 'Етап',
 };
 const STATUS = { draft: 'чернова', sent: 'изпратена', confirmed: 'потвърдена', submitted: 'подадена', approved: 'одобрена', rejected: 'отхвърлена', signed: 'подписан',
   pending: 'чака', paid: 'платено', reported: 'докладвано', committed: 'дължимо', planned: 'планирано', in_transit: 'на път', delivered: 'доставено',

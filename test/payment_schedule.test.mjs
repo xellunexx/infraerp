@@ -44,14 +44,15 @@ test('11 columns from the records', async () => {
     // advance: paid in one payment; due = 5 working days after the later of signing / issue / sending (as the contract terms)
     let m = stage(c, 'advance');
     assert.deepEqual([m.status, m.remainder, m.last_paid_at, m.sent_at], ['paid', 0, '2026-12-01', '2026-11-28']);
-    assert.deepEqual(m.document, { type: 'proforma', code: advPf.code, date: '2026-11-28', proforma: advPf.code });
+    // C34-15: the document carries its own value with VAT, as Accounting issued it
+    assert.deepEqual(m.document, { type: 'proforma', code: advPf.code, date: '2026-11-28', proforma: advPf.code, gross: m.gross });
     assert.equal(m.due.value, '2026-12-04');
     assert.equal(m.due.value, c.terms.advance_due.value);
 
     // interim after one tranche: partially paid, remainder = gross − received, last payment = that tranche
     m = stage(c, 'interim');
     assert.deepEqual([m.status, m.paid, m.remainder, m.last_paid_at, m.paid_at, m.sent_at], ['partial', part, r2(int.gross - part), '2026-12-21', null, '2026-12-18']);
-    assert.deepEqual(m.document, { type: 'proforma', code: intPf.code, date: '2026-12-18', proforma: intPf.code });
+    assert.deepEqual(m.document, { type: 'proforma', code: intPf.code, date: '2026-12-18', proforma: intPf.code, gross: m.gross });
     assert.deepEqual([m.due.value, m.due.formula, m.due.override], ['2026-12-22', '2026-12-22', null], '5 working days before the unpaused delivery');
 
     // final: nothing billed, nothing paid; due = the contract's final due — still a forecast while the interim keeps the PAUSE open
@@ -68,7 +69,7 @@ test('11 columns from the records', async () => {
     c = (await a.get(`/api/projects/${pid}/contract`)).data;
     m = stage(c, 'interim');
     assert.deepEqual([m.status, m.paid, m.remainder, m.last_paid_at, m.paid_at], ['paid', int.gross, 0, '2026-12-29', '2026-12-29']);
-    assert.deepEqual(m.document, { type: 'invoice', code: 'Ф-ра 100089', date: '2026-12-29', proforma: intPf.code });
+    assert.deepEqual(m.document, { type: 'invoice', code: 'Ф-ра 100089', date: '2026-12-29', proforma: intPf.code, gross: int.gross });
     // PAUSE closed 30.12 (letter 30.12) → final due 14 working days after montage, as DESIGN §5.6
     assert.deepEqual([c.terms.forecast, stage(c, 'final').due.value, c.terms.final_due.value], [false, '2027-02-19', '2027-02-19']);
 

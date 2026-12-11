@@ -268,8 +268,10 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
     cost_center_id: row?.cost_center_id ? String(row.cost_center_id) : '', asset_id: row?.asset_id ? String(row.asset_id) : '',
     document_id: row?.document_id ? String(row.document_id) : '', has_vat: row?.has_vat ? 1 : 0, vat_amount: row?.vat_amount != null ? String(row.vat_amount) : '',
     labour_worker: row?.labour_worker || '', labour_days: row?.labour_days != null ? String(row.labour_days) : '', labour_rate: row?.labour_rate != null ? String(row.labour_rate) : '',
-    pko_no: row?.pko_no || '', rko_no: row?.rko_no || '' });
+    pko_no: row?.pko_no || '', rko_no: row?.rko_no || '', proforma_id: row?.proforma_id ? String(row.proforma_id) : '' });
   const persons = useLoad<any[]>('/accountable-persons');
+  // C34-16 (заданието „Договор и Финанси“): an incoming payment names the proforma it pays — the stage in zone 3 follows it
+  const proformas = useLoad<any[]>(!edit && f.v.direction === 'in' && f.v.project_id ? `/proformas?project_id=${f.v.project_id}` : null, [f.v.direction, f.v.project_id]);
   const centers = useLoad<any[]>('/cost-centers');
   const assets = useLoad<any[]>('/assets'); // logistics-scoped — field hides itself if the user cannot read it
   const openDocs = useLoad<any>(!edit || row?.document_id ? `/ledger?roots=1&direction=${f.v.direction}` : null, [f.v.direction]);
@@ -285,7 +287,8 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
       pko_no: f.v.pko_no || undefined, rko_no: f.v.rko_no || undefined };
     if (f.v.amount !== '') body.amount = Number(f.v.amount);
     if (edit) await api.patch(`/transactions/${row.id}`, { ...body, row_version: row.row_version });
-    else await api.post('/transactions', { ...body, project_id: f.v.project_id ? Number(f.v.project_id) : null, direction: f.v.direction });
+    else await api.post('/transactions', { ...body, project_id: f.v.project_id ? Number(f.v.project_id) : null, direction: f.v.direction,
+      ...(f.v.direction === 'in' && f.v.proforma_id ? { proforma_id: Number(f.v.proforma_id) } : {}) });
     onDone(); onClose();
   }, edit ? 'Транзакцията е обновена' : 'Транзакцията е записана');
   const ok = f.v.category && f.v.tx_date && (labour ? labourAmt != null : Number(f.v.amount) > 0);
@@ -309,6 +312,10 @@ function TransactionForm({ projects, pid, row, onClose, onDone }: { projects: an
       <Field label="Контрагент"><input {...f.bind('counterparty')} /></Field>
       <Field label="Документ №"><input {...f.bind('document_ref')} /></Field>
       <Field label="Начин на плащане"><select {...f.bind('method')}><option value="">— няма —</option>{Object.entries(TX_METHOD).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+      {!edit && f.v.direction === 'in' && (proformas.data || []).length > 0 && <Field label="Проформа">
+        <select value={f.v.proforma_id} onChange={e => f.set('proforma_id', e.target.value)}><option value="">— без проформа —</option>
+          {(proformas.data || []).filter((p: any) => p.status !== 'cancelled' && p.status !== 'voided').map((p: any) => <option key={p.id} value={p.id}>{p.code}{p.label ? ` · ${p.label}` : ''}{p.amount != null ? ` · ${money(p.amount, '')}` : ''}</option>)}
+        </select></Field>}
       {docs.length > 0 && <Field label="Плащане към документ"><select value={f.v.document_id} onChange={e => f.set('document_id', e.target.value)}><option value="">— не е плащане —</option>
         {docs.map((t: any) => <option key={t.id} value={t.id}>{t.code} · {t.category} · остатък {money(t.open_amount, '')} · {t.counterparty || ''}</option>)}</select></Field>}
       <Field label="Подотчетно лице"><select value={f.v.person_id} onChange={e => f.set('person_id', e.target.value)}><option value="">— няма —</option>

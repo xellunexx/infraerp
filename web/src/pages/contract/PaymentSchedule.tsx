@@ -138,7 +138,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
       <table className="t pay-sched">
         <thead><tr>
           <th>Условия за плащане по договор</th><th className="num">%</th><th className="num">Без ДДС, {cur}</th><th className="num">С ДДС, {cur}</th>
-          <th>Документ</th><th>Изпратена до клиента</th><th>Падеж по договор</th><th className="num">Получена сума с ДДС</th>
+          <th>Документ от счетоводство (Проформа / Фактура)</th><th>Изпратена до клиента</th><th>Падеж по договор</th><th className="num">Получена сума с ДДС</th>
           <th>Дата последно плащане</th><th>Статус на плащане (Остатък)</th><th>Бележка</th>{write && !signed && <th />}
         </tr></thead>
         <tbody>
@@ -167,7 +167,9 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
                     onChange={ev => setRow(m, p ? { ...e, amount: ev.target.value, by: 'amount' } : withAmount(e, ev.target.value))} />
                 : <span className={p && (p.net ?? 0) < 0 ? 'bad' : undefined}>{fmtMoney(p ? p.net : m.net, cur)}</span>}</td>
               <td className="num">{(p ? p.gross : m.gross) != null ? fmtMoney(p ? p.gross : m.gross, cur) : <span className="muted">—</span>}</td>
-              <td>{m.virtual ? <span className="muted">—</span> : <span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span>}</td>
+              <td>{m.virtual ? <span className="muted">—</span> : <span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span>}
+                {/* C34-15: the document's own value with VAT, as Accounting issued it */}
+                {!m.virtual && m.document?.gross != null && <div className="small muted">{fmtMoney(m.document.gross, cur)} с ДДС</div>}</td>
               <td>{m.virtual ? <span className="muted">—</span> : m.sent_at ? `Да (${dmy2(m.sent_at)})` : <>Не
                 {/* 2.2: the day the proforma went to the client starts the advance term and the interim grace — Accounting records it once */}
                 {finance && m.proforma_id && <button className="ghost sm" disabled={busy} title="Запиши деня, в който проформата е изпратена на клиента"
@@ -191,6 +193,9 @@ export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d
                     {dueHint(m) && <div className="small muted">{dueHint(m)}</div>}
                     {m.due_note && <div className="small muted">{m.due_note}</div>}
                     <StageTrace o={m.due?.override} />
+                    {/* C1-60: the final due moved by an annex — the formula's date with the annex and the date before */}
+                    {m.kind === 'final' && !m.due?.override && d.terms?.final_due?.annex && <div className="small muted">{d.terms.final_due.annex.text}
+                      {d.terms.final_due.annex.was ? ` · било ${fmtDate(d.terms.final_due.annex.was)}` : ''}</div>}
                   </>}
               </td>
               <td className="num">{fmtMoney(m.paid || 0, cur)}</td>

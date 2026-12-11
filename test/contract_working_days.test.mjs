@@ -17,8 +17,11 @@ test('a new contract counts working days; the unit is chosen until signing', asy
   try {
     const { a, pid, c0 } = await approved(t);
     assert.equal(c0.days_unit, 'working', 'the specification: terms in working days');
+    // decision 1 (11.12.2026, C1-02): a contract is not switched to calendar days — they stay only on older contracts
     let r = await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'calendar', row_version: c0.row_version });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /работни дни/);
+    r = await a.get(`/api/projects/${pid}/contract`);
     r = await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'working', advance_pct: 50, prod_delivery_days: 20, internal_prod_days: 17, install_days: 10, final_payment_days: 14, row_version: r.data.row_version });
     assert.equal(r.status, 200);
     for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);

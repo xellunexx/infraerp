@@ -96,11 +96,13 @@ test('only a contract file, and only until signing, decides the signing date', a
     assert.equal((await a.post(`/api/document-facts/${cf}/confirm`, { value: '2026-12-01', bilateral: true })).status, 200);
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, {})).status, 200);
     assert.equal(signedOn(), '2026-12-01');
-    assert.equal((await a.post(`/api/documents/${ctr.data.id}/facts`, { fact: 'signed_date', value: '2026-12-15' })).status, 400, 'no correction through the file after signing');
+    // C34-46 (11.12.2026): after signing a contract file is evidence only — it is taken, the signing date does not move
+    assert.equal((await a.post(`/api/documents/${ctr.data.id}/facts`, { fact: 'signed_date', value: '2026-12-15' })).status, 200, 'the file is evidence after signing');
+    assert.equal(signedOn(), '2026-12-01', 'no correction of the signing date through the file after signing');
     const v2 = await upload(t, pid, await docx('ДОГОВОР № 7, сключен на 15.12.2026 г.'), { title: 'Договор', category: 'contract', section: 'A', entity_type: 'contract', entity_id: cid }, 'dogovor.docx');
     assert.equal(v2.data.id, ctr.data.id, 'a new version of the contract file');
     const nf = t.db.prepare("SELECT id FROM document_facts WHERE document_id = ? AND fact = 'signed_date' AND status = 'proposed'").get(ctr.data.id);
-    if (nf) assert.equal((await a.post(`/api/document-facts/${nf.id}/confirm`, { value: '2026-12-15' })).status, 400, 'a new reading does not move a signed contract');
+    if (nf) assert.equal((await a.post(`/api/document-facts/${nf.id}/confirm`, { value: '2026-12-15' })).status, 200, 'a new reading is evidence only');
     assert.equal(signedOn(), '2026-12-01');
   } finally { await t.stop(); }
 });

@@ -18,6 +18,10 @@ test('the contract calendar shows the contract, every payment stage, deliveries 
     await a.post(`/api/projects/${pid}/payments`, { contract_payment_id: adv.id, amount: adv.gross, tx_date: '2026-10-05' }); t.sync();
     await a.post('/api/deliveries', { project_id: pid, planned_date: '2026-11-20', items: [{ product_id: s.tile.id, qty: 1 }] }); t.sync();
 
+    // C34-46: the advance is paid and the signed paper is not back — no „Подписан“ yet; the Section А file brings it
+    const early = (await a.get(`/api/projects/${pid}/calendar`)).data;
+    assert.equal(early.lanes.find(l => l.key === 'contract').items.find(i => i.id === 'signed'), undefined, 'not shown before the paper is back');
+    t.db.prepare(`INSERT INTO document_facts (entity_type, entity_id, fact, value, status, decided_at) VALUES ('contract', (SELECT id FROM contracts WHERE project_id = ?), 'signed_date', '2026-10-01', 'confirmed', datetime('now'))`).run(pid);
     const cal = (await a.get(`/api/projects/${pid}/calendar`)).data;
     const lane = k => cal.lanes.find(l => l.key === k);
     assert.deepEqual(cal.lanes.map(l => l.key), ['contract', 'payments', 'deliveries', 'activities']);

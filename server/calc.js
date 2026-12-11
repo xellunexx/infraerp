@@ -275,16 +275,19 @@ export function contractTerms(c, ctx = {}) {
   const day0Span = (anchor, n) => !anchor || n == null ? null : convention === 'B' && n > 0 && cal.isWorkday(anchor) ? add(anchor, n - 1) : add(anchor, n);
   let planned = null, deliveryDeadline = null, anchor = null, pause = none;
   if (!service) {
-    pin('prod_start', next(base));
-    const prodEnd = pin('prod_end', day0Span(base, P));
+    // C1-71: a hand-set production start carries its end with it (P working days from that start); else production runs from Ден 0
+    const prodStart = pin('prod_start', next(base));
+    const prodEnd = pin('prod_end', ov.has('prod_start') ? (prodStart && P != null ? (P > 0 ? add(prodStart, P - 1) : prodStart) : null) : day0Span(base, P));
     planned = pin('planned_delivery_end', prodEnd && D != null ? add(prodEnd, D) : null);   // unpaused: only for the interim due date
     if (prodEnd) {
       pause = pauseOf(c, ms, facts, prodEnd, next(prodEnd), add, proformaOf);
       anchor = pause.active ? pause.lift ?? maxIso(prodEnd, today) : prodEnd;
       out.forecast = pause.active && pause.open;
     }
-    pin('delivery_start', anchor ? next(anchor) : null);
-    deliveryDeadline = pin('delivery_deadline', anchor && D != null ? add(anchor, D) : null);
+    // C1-71: the same for the delivery — a hand-set start, then D working days from it
+    const deliveryStart = pin('delivery_start', anchor ? next(anchor) : null);
+    deliveryDeadline = pin('delivery_deadline', ov.has('delivery_start') ? (deliveryStart && D != null ? (D > 0 ? add(deliveryStart, D - 1) : deliveryStart) : null)
+      : anchor && D != null ? add(anchor, D) : null);
   } else for (const f of ['prod_start', 'prod_end', 'planned_delivery_end', 'delivery_start', 'delivery_deadline']) pin(f, null);
   const hasInterim = ms.some(m => m.kind === 'interim' && (m.gross ?? m.amount ?? 0) > 0);
   pin('interim_due', hasInterim && planned ? add(planned, -5) : null);

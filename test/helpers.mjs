@@ -50,3 +50,7 @@ export async function seedOffer(t) {
  *  the contracts signed before the rule, still in use — switch their draft contracts back explicitly, so those rules stay
  *  covered. Called right after the offer is confirmed (the contract is a draft then). */
 export function calendarDays(t) { t.db.exec("UPDATE contracts SET days_unit = 'calendar' WHERE status = 'draft'"); }
+/** Указанията „Логистика“ (11.12.2026): a new supplier order counts production and transport in working days („Срок за
+ *  производство (работни дни)“). The tests of the calendar-day countdown — the orders placed before the rule, still in use —
+ *  mark their orders as such right after creating them, so those rules stay covered. */
+export function calendarOrders(t) { t.db.exec("UPDATE supplier_orders SET days_unit = 'calendar'"); }

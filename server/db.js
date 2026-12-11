@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS projects (
   latitude REAL, longitude REAL, geo_label TEXT, geo_source TEXT,
   urgency_manual TEXT, urgency_reason TEXT, urgency_by INTEGER REFERENCES users(id), urgency_at TEXT,
   archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1, execution_notes TEXT,
-  alt_address TEXT, alt_address_kind TEXT, alt_latitude REAL, alt_longitude REAL);
+  alt_address TEXT, alt_address_kind TEXT, alt_latitude REAL, alt_longitude REAL, accountant_id INTEGER REFERENCES users(id));
 -- ТЪмния 7 т.1/6/7: notes are appended, never edited — the list is their history. A note on a КС line also keeps the
 -- line's element (СМР / product / code / description), so every later project with the same element sees it.
 CREATE TABLE IF NOT EXISTS project_notes (
@@ -474,9 +474,11 @@ export function tx(db, fn) {
 
 export function nextCode(db, prefix, width = 4) {
   const year = new Date().getFullYear();
-  const name = prefix === 'PRJ' ? `PRJ-${year}` : prefix;
+  // PRJ and CTR count per year in three digits (decision 2, 11.12.2026: „CTR-2026-005“); older contracts keep their codes
+  const perYear = prefix === 'PRJ' || prefix === 'CTR';
+  const name = perYear ? `${prefix}-${year}` : prefix;
   db.prepare('INSERT INTO counters(name, value) VALUES (?, 0) ON CONFLICT(name) DO NOTHING').run(name);
   db.prepare('UPDATE counters SET value = value + 1 WHERE name = ?').run(name);
   const v = db.prepare('SELECT value FROM counters WHERE name = ?').get(name).value;
-  return `${name}-${String(v).padStart(prefix === 'PRJ' ? 3 : width, '0')}`;
+  return `${name}-${String(v).padStart(perYear ? 3 : width, '0')}`;
 }

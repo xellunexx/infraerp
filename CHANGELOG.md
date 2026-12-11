@@ -1,5 +1,57 @@
 # Changelog
 
+## 2026-12-11 — Заданието „Договор и Финанси“: екранът на договора по зони 1–4 (пакет 2 от „всичко от прикачените файлове“)
+- **Task:** the operator's three documents must be fact, live and working on the VM, with no questions asked („нищо не ме питай“). The defaults are the 18 decisions in `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`. Package 1 („ТЪмния 7“) is above. This package closes the gaps of the contract screen.
+- **Zone 1 (the five cards):**
+  - The cards stay in sight while the screen scrolls (C1-05). The document scrolls while `main.content` (overflow: auto) is the sticky container, so `position: sticky` never engaged. Once the cards leave the top, the same cards show in a bar fixed over the content column (IntersectionObserver). The global style is untouched.
+  - Card 2 is the agreed value with the approved annexes (`contract_value`, decision 5). It shows the annex marker „… · било …“ (C1-13).
+  - Card 5 lists „Р-л обект“, Бригадир and „Счетоводство“: the new `projects.accountant_id`, chosen in the project card's „Отговорници“ and notified like the others (C1-25).
+  - The project card's „Срок на договора“ is the contract's card 4, so one term shows on both screens (C1-23).
+  - „Специални условия“ is an operational note, editable after submit and kept out of the versions (decision 4, C1-27).
+- **Zone 2 („ПАРАМЕТРИ И СРОКОВЕ НА ДОГОВОРА“):**
+  - New contracts count working days. `days_unit: 'calendar'` is refused, and the option shows only on an older calendar-day contract (decision 1, C1-02).
+  - The contract number is `CTR-ГГГГ-NNN`, per year (decision 2, C1-15).
+  - „Предмет – кратко описание“ is always there and is offered from Чл. 1 of the contract in Section А (fact `subject_text`, C1-17).
+  - „Дата на сключване“ says where the date came from: Section А, or typed at signing (C1-34).
+  - Column А (production and delivery) and column Б (montage) sit side by side. A supply-only contract keeps column А (C1-40/46).
+  - New rows „Начало на производството“ and „Начало на доставката“. A hand-set start carries its end (C1-71).
+  - „Вътрешен срок за доставка“ shows the automatic value.
+  - An annex no longer pins the dates it moves, so a later ПАУЗА or a hand-set Ден 0 still moves them. Each moved date carries the marker „по Анекс №… · било …“ (C1-60), and the move is announced old → new.
+  - The annex window takes dates the annex names (delivery deadline, montage start and end), pinned with the annex as their source (C34-91). The annex card moved from the project card into the contract screen.
+- **Zone 3 (payment schedule):**
+  - The column is „Документ от счетоводство (Проформа / Фактура)“ and shows the document's own value with VAT (C34-15).
+  - After a value annex each stage's % is its new share, adding up to 100, with one notice per stage (decision 17, C34-96).
+  - Accounting's incoming payment can name its proforma (C34-16).
+- **Zone 4 (calendar):**
+  - „Подписан“ comes from the signed contract in Section А. While the paper is not back and the advance is paid, it is not shown (C34-46). A contract file after signing is evidence only: confirmed, it does not move the signing date.
+  - Payments use zone 3's state and colour (paid, partial in orange with the rest, overdue, upcoming). A stage with no date names its rule instead of „+N без дата“ (C34-75/76/77).
+  - Deliveries:
+    - One sub-row per supplier of the КС, with what it delivers. „Не е поръчано“ shows until an order exists. Statuses use the spec's colours: grey, blue, yellow (ready, waits for transport or ПАУЗА), purple (on the road), green, red. A click opens the order in Logistics (C34-58…63).
+    - The header shows the deadline and the real delivery from the ППП of Section А, green on time and red late, with „Доставчици: x/y доставени“ (C34-55/56/57).
+    - The ППП date can be typed by hand on a ППП file (C34-83).
+  - Activities is „Дейности (Приложение 1 / Оферта)“ with „Поз. N“. An item is red („Просрочено“) only after the montage end while below 100 % (C34-64/70).
+  - An equipment line with montage labour is an activity (decision 16, C34-65). The activities nobody moved follow the montage window when Ден 0 moves (C34-66).
+- **Section А / Б:** Word (.doc/.docx) and PDF only. A page image is refused; a scan goes in as a PDF and is read by OCR (C34-80, spec ч.6).
+- **Logistics:** a new supplier order counts production in working days, as in the logistics spec („Срок за производство (работни дни)“). Orders written before keep calendar days.
+- **Tests:**
+  - New `test/contract_spec_p2.test.mjs` (8 tests). On 7f76d91, the first 7 fail (7/7 measured) and all pass after.
+  - Updated to the new rules:
+    - The calendar-day contract tests use `calendarDays(t)`, and the calendar-day order tests use the new `calendarOrders(t)`.
+    - annex_terms step 4: no pin, a marker.
+    - calendar_statuses: ready → yellow.
+    - document_reading: an image is refused.
+    - sign_evidence_lane: evidence after signing.
+    - payment_schedule: the document's gross.
+    - annex_unit: the date fields.
+    - The example seed carries the Section А signing fact.
+- **Measured:**
+  - Full suite (`node --test --test-concurrency=1 test/*.test.mjs`): tests 482, pass 473, fail 1, todo 8 (the known TODOs), 236 s. The one failure was `contract_screen_lifecycle` reading the old calendar option from the source; its assertion was updated to the new rule and the file re-run: 6/6 pass.
+  - The new `contract_spec_p2.test.mjs` on 7f76d91 (a temporary worktree): its first 7 tests fail; on this code all 8 pass.
+  - `npx tsc --noEmit -p web`: clean. `npm run build`: built.
+  - Browser, 1440 px, a temp server with the CTR-2026-005 example: card 5 „Счетоводство: acc1“; columns А/Б side by side; „Начало на производството 2.12.2026“, „Начало на доставката 31.12.2026“; deliveries header „Реална доставка (ППП) 04.01“ in green, „Доставчици: 2/4 доставени“; a КС supplier with no order „Не е поръчано“; activities „Поз. 1 Мини пчела M01“; payments with EUR. After scrolling, the five cards stay on top (first try with position: sticky did not stick — found and replaced). The project card's „Срок на договора“ reads 1.12.2026 – 1.02.2027 like card 4. No console errors.
+  - Live DB, read-only, before deploy: `term_overrides` kind annex 0 (no pins to migrate), contracts 6 all `calendar` (kept), supplier orders 0.
+- **Not done in this package (next):** logistics orders and suppliers (package 3) and deliveries, statuses and ППП per delivery (package 4).
+
 ## 2026-12-11 — „ТЪмния 7“: бележки с история, нощувки и втори адрес в „Клиент и обект“, клиенти-общини с много лица, длъжност в офертата, транспорт като сума, настилки в м²
 - **Task:** the operator attached „ТЪмния 7“ (11 points) with the contract and logistics specs: „всичко от прикачените файлове да е факт, живо и работещо“, „нищо не ме питай“. Open choices were decided by default and written down in `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`. This entry is package 1 of 4.
 - **т.1/7 — notes with their history, by category:**

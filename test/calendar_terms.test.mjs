@@ -30,6 +30,8 @@ test('working-day contract lanes: signed, advance, production, pause, delivery, 
       VALUES (?, ?, ?, 'in', 'Плащане по договор', ?, 'paid', ?, ?)`).run('TX-T8C-1', 't8c-1', pid, inter.gross, '2026-12-29', inter.id);
     const cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
     t.db.prepare(`INSERT INTO document_facts (entity_type, entity_id, fact, value, status, decided_at) VALUES ('contract', ?, 'readiness_date', '2026-12-30', 'confirmed', datetime('now'))`).run(cid);
+    // the signed contract is back in Section А — „Подписан“ comes from it (C34-46)
+    t.db.prepare(`INSERT INTO document_facts (entity_type, entity_id, fact, value, status, decided_at) VALUES ('contract', ?, 'signed_date', '2026-11-28', 'confirmed', datetime('now'))`).run(cid);
     t.sync();
 
     // three suppliers in the records, two delivered (the procurement rows the calendar reads)

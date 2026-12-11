@@ -4,10 +4,11 @@
 // „днес" е в собствена лента над датите, не върху етикетите. Всяка точка отваря записа си.
 import React from 'react';
 import { fmtMoney } from './api';
-import { Card, navigate, useLoad } from './ui';
+import { Card, navigate, useCurrency, useLoad } from './ui';
 
-type Item = { id: string; kind: 'point' | 'range' | 'undated'; date?: string; start?: string; end?: string; label: string; sub?: string | null; amount?: number | null; state: string; link?: string; extra?: boolean; ppp?: string | null; eta?: string | null };
-type Lane = { key: string; title: string; deadline?: string | null; counter?: string; real_delivery?: string | null; items: Item[] };
+type Item = { id: string; kind: 'point' | 'range' | 'undated'; date?: string; start?: string; end?: string; label: string; sub?: string | null; amount?: number | null; state: string; link?: string; extra?: boolean; ppp?: string | null; eta?: string | null;
+  what?: string | null; hint?: string | null; remainder?: number | null; behind?: number | null };
+type Lane = { key: string; title: string; deadline?: string | null; counter?: string; real_delivery?: string | null; real_source?: string | null; on_time?: boolean | null; items: Item[] };
 
 const DAY = 86400000;
 const MONTHS = ['януари', 'февруари', 'март', 'април', 'май', 'юни', 'юли', 'август', 'септември', 'октомври', 'ноември', 'декември'];
@@ -15,7 +16,7 @@ const LEFT = 96, PAD_R = 12, TOP = 58, MARK_Y = 12, ROW_H = 36, LABEL_GAP = 10, 
 const t = (iso: string) => Date.parse(iso + 'T00:00:00Z');
 const short = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`; // the year is in the month header
 const fullDate = (iso: string) => `${short(iso)}.${iso.slice(0, 4)}`;
-const ACTIVITY_STATE: Record<string, string> = { done: 'Готово', active: 'Тече', pending: 'Предстои', late: 'Закъснява' };
+const ACTIVITY_STATE: Record<string, string> = { done: 'Готово', active: 'Тече', pending: 'Предстои', late: 'Просрочено' };
 const LANE_ORDER = ['contract', 'deliveries', 'activities', 'payments'];
 
 let ctx: CanvasRenderingContext2D | null = null;
@@ -44,6 +45,7 @@ function pack(boxes: { left: number; right: number }[], limit: number) {
 
 export function ContractCalendar({ pid, lanes: only, title = 'Календар на договора', bare = false, reload }: { pid: number; lanes?: string[]; title?: string; bare?: boolean; reload?: unknown }) {
   const cal = useLoad<{ today: string; lanes: Lane[] }>(`/projects/${pid}/calendar`, [pid, reload]);
+  const cur = useCurrency();
   const ref = React.useRef<HTMLDivElement>(null);
   const [w, setW] = React.useState(900);
   React.useLayoutEffect(() => {
@@ -86,14 +88,21 @@ export function ContractCalendar({ pid, lanes: only, title = 'Календар �
 
     const font = '600 12px Inter, "Segoe UI", system-ui, sans-serif', fontSub = '11px Inter, "Segoe UI", system-ui, sans-serif';
     const laid = lanes.map(l => {
-      const items = l.items.filter(i => i.kind !== 'undated').map(i => {
+      const items = l.items.filter(i => i.kind !== 'undated').map((i: Item) => {
         const a = X(t(i.kind === 'range' ? i.start! : i.date!)), b = i.kind === 'range' ? X(t(i.end!)) + perDay : a;
         let sub = i.sub;
         if (l.key === 'deliveries' && i.id.startsWith('so-') && sub) {
           sub += i.ppp ? ` (ППП ${fullDate(i.ppp)})` : i.eta ? ` (очаква се ${short(i.eta)})` : '';
+          if (i.hint) sub += ` · ${i.hint}`;
         }
-        if (l.key === 'activities' && sub && /^\d+%$/.test(sub) && ACTIVITY_STATE[i.state]) sub = `${sub} ${ACTIVITY_STATE[i.state]}`;
-        const subLine = [i.kind === 'range' ? `${short(i.start!)}–${short(i.end!)}` : short(i.date!), sub, i.amount != null ? fmtMoney(i.amount) : null].filter(Boolean).join(' · ');
+        if (l.key === 'activities' && sub && /^\d+%$/.test(sub) && ACTIVITY_STATE[i.state]) sub = `${sub} ${ACTIVITY_STATE[i.state]}${i.behind ? ` · изоставане ${i.behind} д.` : ''}`;
+        // C34-76: an amount in the contract's currency; a part payment says what is left
+        const money = i.amount != null ? `${fmtMoney(i.amount)} ${cur}` : null;
+        const rest = i.remainder != null ? `остатък ${fmtMoney(i.remainder)} ${cur}` : null;
+        const subLine = [i.kind === 'range' ? `${short(i.start!)}–${short(i.end!)}` : short(i.date!), sub, money, rest].filter(Boolean).join(' · ');
+        // C34-58 / MISSED-1: a supplier row names what it delivers — „Хъс“ ООД (Мини пчела M01 +1)
+        const label = i.what ? `${i.label} (${i.what})` : i.label;
+        i = { ...i, label };
         const bw = Math.max(textWidth(i.label, font), textWidth(subLine, fontSub)) + 6;
         // a point's label is centred on it, a range's starts with it; both stay inside the track
         let left = i.kind === 'range' ? a : a - bw / 2;
@@ -128,8 +137,14 @@ export function ContractCalendar({ pid, lanes: only, title = 'Календар �
         const trackShift = (nTracks - 1) * TRACK_H;
         return <div key={l.key} className="cal-lane" style={{ top, height: h }}>
           <div className="cal-lane-title">{l.title}
-            {(l.deadline || l.counter || l.real_delivery) && <div className="faint small">{[l.deadline ? `Краен срок ${short(l.deadline)}` : null, l.real_delivery ? `Реална доставка (ППП) ${short(l.real_delivery)}` : null, l.counter ? `${l.counter} доставени` : null].filter(Boolean).join(' · ')}</div>}
-            {undated.length > 0 && <div className="faint small" title={undated.map(u => `${u.label}: ${u.sub || 'без дата'}`).join('\n')}>+{undated.length} без дата</div>}</div>
+            {(l.deadline || l.counter || l.real_delivery) && <div className="faint small">
+              {l.deadline && <div>Краен срок {short(l.deadline)}</div>}
+              {l.real_delivery && <div className={l.on_time == null ? undefined : l.on_time ? 'cal-head-ok' : 'cal-head-late'}
+                title={l.real_source === 'section_a' ? 'от ППП в Секция А' : 'от доставката в Логистика'}>Реална доставка (ППП) {short(l.real_delivery)}</div>}
+              {l.counter && <div>Доставчици: {l.counter} доставени</div>}
+            </div>}
+            {/* C34-77: a payment with no date yet names its rule (it is listed under the calendar), not a „+N без дата“ count */}
+            {undated.length > 0 && <div className="faint small" title={undated.map(u => `${u.label}: ${u.sub || 'падежът още не е известен'}`).join('\n')}>{undated.map(u => u.label).join(', ')} — без падеж</div>}</div>
           {items.filter(x => x.i.kind === 'range').map(x => <div key={'b' + x.i.id} className={`cal-bar ${x.i.state}${x.i.extra ? ' extra' : ''}`} style={{ left: x.a, width: Math.max(4, x.b - x.a), top: MARK_Y - 3 + x.track * TRACK_H }} />)}
           {items.filter(x => x.i.kind === 'point').map(x => <div key={'m' + x.i.id} className={`cal-mark ${l.key === 'payments' ? 'pay ' : ''}${x.i.state}`} style={{ left: x.a, top: MARK_Y }} />)}
           {items.map(x => {
@@ -151,8 +166,10 @@ export function ContractCalendar({ pid, lanes: only, title = 'Календар �
 
   const undatedAll = lanes.flatMap(l => l.items.filter(i => i.kind === 'undated').map(i => ({ ...i, lane: l.title })));
   const legend = <div className="cal-legend small muted">
-    <span><i className="cal-dot done" /> готово / платено</span><span><i className="cal-dot pending" /> предстои</span><span><i className="cal-dot active" /> тече</span><span><i className="cal-dot late" /> просрочено</span>
-    {undatedAll.length > 0 && <span>Без дата: {undatedAll.map(u => `${u.label}${u.sub && u.sub !== 'без дата' ? ` (${u.sub})` : ''}`).join(', ')}</span>}
+    <span><i className="cal-dot pending" /> предстои / не е поръчано</span><span><i className="cal-dot active" /> тече / в производство</span>
+    <span><i className="cal-dot ready" /> готово — чака транспорт или ПАУЗА</span><span><i className="cal-dot transit" /> на път</span>
+    <span><i className="cal-dot done" /> доставено / платено</span><span><i className="cal-dot partial" /> частично платено</span><span><i className="cal-dot late" /> просрочено</span>
+    {undatedAll.length > 0 && <span>Без падеж: {undatedAll.map(u => `${u.label}${u.sub ? ` (${u.sub})` : ''}${u.amount != null ? ` · ${fmtMoney(u.amount)} ${cur}` : ''}`).join('; ')}</span>}
   </div>;
   const content = <div ref={ref} className="cal-wrap">{body}{dated.length > 0 && legend}</div>;
   return bare ? content : <Card title={title}>{content}</Card>;

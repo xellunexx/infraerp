@@ -59,6 +59,8 @@ export async function seedExample(t) {
   const cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
   t.db.prepare('UPDATE contracts SET code = ? WHERE id = ?').run('CTR-2026-005', cid);
   t.db.prepare(`INSERT INTO document_facts(entity_type, entity_id, fact, value, status, decided_at) VALUES ('contract', ?, 'readiness_date', '2026-12-30', 'confirmed', datetime('now'))`).run(cid);
+  // the bilaterally signed contract is back in Section А: zone 4's „Подписан 28.11“ comes from it (spec ч.5 т.1, C34-46)
+  t.db.prepare(`INSERT INTO document_facts(entity_type, entity_id, fact, value, status, decided_at) VALUES ('contract', ?, 'signed_date', '2026-11-28', 'confirmed', datetime('now'))`).run(cid);
 
   const lines = t.db.prepare('SELECT * FROM project_lines WHERE project_id = ? AND removed = 0 ORDER BY sort, id').all(pid);
   must(await a.post(`/api/projects/${pid}/progress`, { project_line_id: lines[0].id, qty: 1, work_date: '2027-01-08', uid: 'ex-progress-1' }), 'progress line 1');

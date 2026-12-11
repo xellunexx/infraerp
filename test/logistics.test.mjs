@@ -1,7 +1,7 @@
 // Логистика: доставки до обект с артикели, техника (активи) и разпределение по обекти, портфолио и обеден изглед.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, calendarOrders } from './helpers.mjs';
 
 /** offer -> confirm -> project exists (no contract needed for logistics). */
 async function project(t) {
@@ -138,6 +138,7 @@ test('supplier orders: logistics reads and updates the shared order record; cons
     assert.equal(cr.status, 200, JSON.stringify(cr.data));
     const oid = cr.data.id;
     assert.equal(cr.data.computed_status, 'ordered');
+    calendarOrders(t);   // an older order counted in calendar days
 
     // платен аванс → статусът се извежда „в производство“, готовността се смята от реалната дата
     { await t.admin.post(`/api/supplier-orders/${oid}/payments`, { stage: 'advance', vat_pct: 0, amount: 6000, tx_date: '2026-01-10' }); }
