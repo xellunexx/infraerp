@@ -1,5 +1,77 @@
 # Changelog
 
+## 2026-12-11 — Указания „Логистика“: доставки, картон А–Д, ППП, 7-те статуса, връзка с договора (пакет 4 от „всичко от прикачените файлове“)
+- **Task:** the Logistics document must be fact, live and working on the VM. This covers the deliveries part. The defaults are decisions 9, 10, 11, 12 and 13 of `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`; the rest follows gaps.json (L2-03…95, L1-05/37/45/69/79/81).
+- **The illness:**
+  - A delivery was read in three shapes: the list (`delivView`), the project card, and the read-only card. Each recomputed status and dates on its own in the browser.
+  - The arrival on the road was typed by hand and never fed back into the order, the calendar or the contract.
+  - The order folder was copied into the delivery (L1-81).
+  - A 100 % prepaid order had no „final paid“ date, so it never released its goods (L2-03).
+  - Switching to deferred payment after „Готово“ did not release the goods either (L2-04).
+- **One delivery view (`deliveryOut`, routes_logistics.js)**, used by the list, the project card, the new `GET /api/deliveries/:id` and every write. It returns:
+  - Positions with Поз. N, ordered qty, qty in other trips and what is left (L2-55/56). The summary falls back to the КС description when there is no catalogue product (L2-09) and prints a whole quantity as „×2“.
+  - The order's terms, the road delay, and the contract's delivery deadline, interim payment and readiness letter (L2-19/20/21).
+  - Risk against the deadline, with machinery booked for the trip (L2-43).
+  - Order files by reference (block Д „От поръчката“) next to the delivery's own files.
+  - One of the 7 statuses: „Търси се превоз / Бланки“, „Планирана“ (manual), „На път / В транзит“, „Доставено на обект“, „Отменено“, „Забавено / Просрочено“.
+  - One date with its kind: „Прогноза“, „Очаквана“ or „Реална (ППП)“ (L2-28).
+- **The trip (editDelivery):**
+  - New columns `storage_notes, parking_notes, gross_kg, volume_m3, transport_by, transport_days`.
+  - The transformation copies the site's storage and parking notes, the order's transport days, and who carries the goods: Logistics if any КС position is Logistics' or ticked for transport, else the supplier (L2-15/16/44/50).
+  - Departure + transport days (working or calendar, by the order) gives the arrival unless typed (L2-52).
+  - A carrier, the freight (not needed when the supplier carries it) and a departure that has come put the trip „На път“ on save (L2-82).
+  - A supplier's trip is closed only by its ППП with the date (400 otherwise). A manual trip set „delivered“ without a date takes today (L2-86).
+  - The trip's arrival is the order's expected arrival, for the order, the calendar and the risk (L2-83).
+- **Prepaid and deferred (L2-03/04):**
+  - `orderDates`: an advance equal to the whole total is the final payment too.
+  - The order PATCH runs the transformation, so „Отложено плащане / разрешение“ after „Готово“ releases the goods at once.
+- **ППП:**
+  - Uploading an „act“ to a delivery with `ppp_date` closes it through the delivery's write path in the same transaction. It needs Logistics write (L2-84).
+  - Decision 9 (L2-85): a contract ППП in Section А names the deliveries it closes.
+    - `GET /api/projects/:pid/open-deliveries` lists the trips on the road.
+    - Both the manual date and the confirm of a read date take `delivery_ids`. The picker is in ContractDocuments.
+    - Nothing closes by guess.
+- **Decision 11 (L1-37/L2-89):** a supply-only contract's final payment runs from the delivery ППП. This is the confirmed Section А ППП, else the latest ППП once every live order of the КС is on site (`deliveryPppOf` in terms.js). Until then it runs from the delivery deadline.
+- **Road delay (L2-54/91/94):**
+  - `POST /api/deliveries/:id/road-delay {new_date, reason}` pins the order's arrival (term override `road_delay`, with history) and moves the trip.
+  - It tells Technical and Logistics and shifts the montage when needed.
+  - The card shows the red banner.
+- **Decision 10 (L1-69):** a producer delay (`/delay`) or a road delay moves only the internal plan (`server/montage_shift.js`). Montage rows of the order's КС positions that start on or before the arrival move to the working day after it, keeping their working-day length, through the schedule-item editor (audit, history). Technical gets „Монтажът е преместен в линейния график…“ with a note that the contract dates are not touched.
+- **Decision 12:** a ready order waiting for the final payment is „В производство (готово — чака плащане)“. The calendar keeps its yellow (spec ч.5 т.1).
+- **Decision 13 (L1-05):**
+  - A delivery typed by hand carries warehouse stock („От склад до обект“), a return or other goods.
+  - An order's goods travel only once the order is released; refused with 400 before that.
+  - A second trip of the same order is origin `split` with „Поръчка X — частичен курс“ (L2-57). The card's „Създай 2-ра частична доставка“ sends the remaining quantity.
+- **Notices:**
+  - The order is on site in full: `supplier_order.delivered` → Technical and brigadier, „монтажът може да започне“ (L2-88).
+  - Arrival past the deadline: once, to Technical and Logistics (L2-94).
+  - The first time an order is late: one task for Contracts, „Уведоми клиента и подготви анекс за срока“, with dedupe `annex:<order>` (L2-95).
+  - New event labels and routes are in human.js and routing.js.
+- **Calendar (L2-93):** calendar-day contracts get the supplier rows too, held against their typed delivery deadline.
+- **Screens:**
+  - Logistics → Доставки columns: Доставка / Поръчка, Позиции „N поз. (M бр.)“, Превозвач / Навло (or „Транспорт от доставчик (вкл.)“, „(отд. ф-ра)“), Тръгване or „Чака товарене“, „Очаквана / Реална“ with its kind, the server status, and Действия.
+  - The delivery card is now the edit surface (`web/src/pages/logistics/DeliveryCard.tsx`): title with the order, Обект | Доставчик, status select, link to the order, specifics banner (L1-79), Блок А–Д.
+    - Блок А: site and cargo, plus „Заяви / Резервирай разтоварваща техника →“.
+    - Блок Б: transport, deadlines, interim payment, readiness letter, risk, „Отчети забава на пътя“.
+    - Блок В: positions, Поръчано / В този курс.
+    - Блок Г: letters.
+    - Блок Д: documents in two groups, plus ППП upload with its date.
+  - A manual delivery keeps the small form. A trip of an order has no status buttons in the list: its card drives it.
+- **Engine fix found by the new test:** `on()` in core.js queued a second handler of the same (type, name) on every `createApp`. In one test process the first, stale copy was bound to a closed database, so the payment-triggered transformation never ran in a later test. A (type, name) pair is now one handler; a new registration replaces the old. Production registers once, so its behaviour is unchanged.
+- **Tests:**
+  - New `test/logistics_spec_p4.test.mjs` (9 tests). Before the change 0/8 passed; after, 9/9 pass.
+  - `calendar_statuses` takes the decision-12 label.
+  - `order_transform` now asserts the order file is listed by reference, not copied.
+  - Targeted 27 sibling files: 105 tests, 104 pass. The one fail was the old copy assertion, now updated.
+  - Full suite (before the last summary/carrier text fix): 500 tests, 492 pass, 0 fail, 8 todo (before package 4: 491 / 483 / 0 / 8). After that fix the 7 delivery/order files were run again: 26 / 26 pass.
+- **Browser (temp seeded server, CTR-2026-005 example + a new object):**
+  - The list showed the 7 statuses with the date kind.
+  - The DL-SO-EX-3 card showed deadline 05.01.2027, expected 06.01.2027, interim paid 29.12, readiness 30.12 and the risk badge. A road delay to 12.01.2027 from the card showed the red banner and moved the list date.
+  - In the DLV-0001 card, carrier + 450 € + departure 11.12.2026 saved as „На път / В транзит“ with the arrival 17.12.2026 (4 working days).
+  - The project card listed the trip with 17.12.2026 „Очаквана“.
+  - No console errors.
+  - Not clicked in the browser: the ППП file upload and the machinery booking (no file picker or assets in the pane). Both are measured by the server tests.
+
 ## 2026-12-11 — Указания „Логистика“: поръчки към доставчици, регистър на доставчиците, Технически р-л (пакет 3 от „всичко от прикачените файлове“)
 - **Task:** the second document (Logistics) must be fact, live and working on the VM. The defaults are decisions 7, 8, 10, 14, 15 and 18 of `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`. Package 4 (deliveries, statuses, ППП) comes next.
 - **The illness:** three places built an order's terms each on their own: the Orders list (`supplierOrderView`, the old formula), `soOut` and the reminders sweep. The Orders screen kept the old ready date after a producer delay. The forecast while the advance waits showed nowhere. Day 0 and the deadline were read differently. Now `orderTermsOf(db, order, today)` (calc.js) is the one source. The list, the modal, the object tab, the calendar and the reminders all read it.

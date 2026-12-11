@@ -221,7 +221,14 @@ export function reindex(db, kind, refId, code, title, body = '') {
 // ---------------------------------------------------------------- event engine
 const handlers = new Map(); // type -> [{ name, fn, notifies }]
 /** A handler that does bookkeeping (dates, tasks, drafts). It never decides who is told: the fan-out still runs. */
-export function on(type, name, fn, { notifies = false } = {}) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push({ name, fn, notifies }); }
+// A (type, name) pair is one handler: its effect is remembered by name (event_effects), so registering it again — a second
+// createApp in the same process, as every test does — replaces the earlier one instead of queuing a stale copy bound to
+// another (closed) database before it
+export function on(type, name, fn, { notifies = false } = {}) {
+  if (!handlers.has(type)) handlers.set(type, []);
+  const list = handlers.get(type), at = list.findIndex(x => x.name === name);
+  if (at >= 0) list[at] = { name, fn, notifies }; else list.push({ name, fn, notifies });
+}
 /** A handler that sends the type's notice itself: the fan-out's `affected` fallback stands down for that type. */
 export function onNotify(type, name, fn) { on(type, name, fn, { notifies: true }); }
 /** Read-only, for the guard in test/slack_guard.test.mjs: the event types whose own handler sends the notice. */

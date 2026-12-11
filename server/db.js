@@ -177,7 +177,7 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS asset_allocations (
   id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL REFERENCES assets(id), project_id INTEGER NOT NULL REFERENCES projects(id),
   date_from TEXT NOT NULL, date_to TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'planned', note TEXT, created_by INTEGER REFERENCES users(id),
-  row_version INTEGER NOT NULL DEFAULT 1);
+  row_version INTEGER NOT NULL DEFAULT 1, delivery_id INTEGER REFERENCES deliveries(id));
 CREATE TABLE IF NOT EXISTS material_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, project_id INTEGER NOT NULL REFERENCES projects(id), origin TEXT NOT NULL,
   needed_by TEXT, status TEXT NOT NULL DEFAULT 'submitted', note TEXT, requested_by INTEGER REFERENCES users(id),
@@ -203,7 +203,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   row_version INTEGER NOT NULL DEFAULT 1,
   supplier_order_id INTEGER REFERENCES supplier_orders(id), origin TEXT NOT NULL DEFAULT 'manual', origin_note TEXT,
   freight_eur REAL, freight_with_project INTEGER, departure_date TEXT, expected_arrival TEXT, delivered_on TEXT,
-  unloading_contact TEXT, driver_name TEXT, driver_contact TEXT, vehicle_plate_text TEXT, packaging TEXT, delivery_note TEXT);
+  unloading_contact TEXT, driver_name TEXT, driver_contact TEXT, vehicle_plate_text TEXT, packaging TEXT, delivery_note TEXT,
+  storage_notes TEXT, parking_notes TEXT, gross_kg REAL, volume_m3 REAL, transport_by TEXT, transport_days INTEGER);
 CREATE TABLE IF NOT EXISTS delivery_items (id INTEGER PRIMARY KEY, delivery_id INTEGER NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
   product_id INTEGER REFERENCES products(id), qty REAL NOT NULL,
   supplier_order_item_id INTEGER REFERENCES supplier_order_items(id), project_line_id INTEGER REFERENCES project_lines(id));

@@ -90,7 +90,9 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
     const items = [];
     let header = {};
     const foldedDeliveries = new Set();
-    if (c?.terms) {
+    // L2-93: every contract — counted in working or in calendar days — gets its supplier rows; the deadline is the engine's
+    // delivery deadline, or the one typed on a calendar-day contract
+    if (c) {
       const sos = db.prepare('SELECT * FROM supplier_orders WHERE project_id = ? ORDER BY id').all(projectId);
       // C34-58: the suppliers of the КС (the confirmed offer's lines), and any other supplier an order went to
       const ks = db.prepare(`SELECT l.supplier_id, s.name AS supplier, l.description FROM project_lines l JOIN suppliers s ON s.id = l.supplier_id
@@ -106,8 +108,8 @@ export function contractCalendar(db, user, projectId, c, today = new Date().toIS
       for (const l of ks) groupOf(l.supplier_id, l.supplier).lines.push(l.description);
       for (const o of sos) groupOf(o.supplier_id, o.supplier).orders.push(o);
       const deliveredOn = db.prepare(`SELECT MAX(delivered_on) d FROM deliveries WHERE supplier_order_id = ? AND status = 'delivered' AND delivered_on IS NOT NULL`);
-      const pause = !!c.terms.pause?.active;
-      const deadline = c.terms.delivery_deadline?.value ?? null;
+      const pause = !!c.terms?.pause?.active;
+      const deadline = c.terms ? c.terms.delivery_deadline?.value ?? null : c.delivery_deadline ?? null;
       let done = 0;
       groups.forEach((g, gi) => {
         // what the supplier delivers, from its КС lines (MISSED-1: „Хъс“ ООД (Съоръжения))

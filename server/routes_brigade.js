@@ -8,7 +8,7 @@ import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, onNotify } from './core.js';
 import { progressSummary, calendarDay } from './calc.js';
 import { h, pick, num, reqStr, reqDate, refId } from './app.js';
-import { registerEditor } from './editors.js';
+import { registerEditor, editorOf } from './editors.js';
 import { confirmedFact } from './terms.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -857,6 +857,16 @@ export default function mountBrigade(app, db) {
       const table = DOC_ENTITIES[entityType];
       if (!table || entityId == null || !db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(entityId)) throw bad('Невалидна връзка към обект');
     }
+    // L2-84 (Указания „Логистика“): a signed ППП uploaded to a delivery closes it — its date is the real arrival. Logistics' act,
+    // checked before the file is stored; the delivery moves through its one write path (editDelivery) in the same transaction
+    const pppDelivery = entityType === 'delivery' && category === 'act';
+    const pppDate = pppDelivery ? reqDate(req.body?.ppp_date, 'Дата на ППП') : null;
+    if (pppDelivery) {
+      need(req.user, 'logistics', 'write');
+      const dl = db.prepare('SELECT project_id, status FROM deliveries WHERE id = ?').get(entityId);
+      if (dl.project_id !== pid) throw bad('Доставката е за друг обект');
+      if (!['in_transit', 'delivered'].includes(dl.status)) throw bad('ППП се качва за доставка, която е на път');
+    }
     // the same place = same project, same link (contract, appendix, …) and same section: a file is never a second document
     // there. Without the section a working file in Б named like the signed contract became a version of the signed contract.
     // The same document = the same place, the same kind and the same file name: without the kind an appendix scan named like
@@ -880,6 +890,7 @@ export default function mountBrigade(app, db) {
         db.prepare('INSERT INTO document_versions(document_id, version, filename, stored_name, mime, size, sha256, note, uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)')
           .run(did, 1, String(req.file.originalname || 'file').slice(0, 200), stored, req.file.mimetype, req.file.size, sha, req.body?.note || null, req.user.id);
         audit(db, req.user, { project_id: pid, entity_type: 'document', entity_id: did, action: 'upload', after: { title, category, filename: req.file.originalname, size: req.file.size }, module: 'documents' });
+        if (pppDelivery) editorOf(db, 'delivery').fn(req.user, entityId, { delivered_on: pppDate });
         emit(db, req.user, { type: 'document.uploaded', origin: 'brigade', project_id: pid, entity_type: 'document', entity_id: did,
           dedupe_key: `document.uploaded:${did}`, next: { title, category }, affected: ['technical', 'brigadier'] });
         const reading = readProposal(db, req.user, db.prepare('SELECT * FROM documents WHERE id = ?').get(did), 1, read?.text, read?.method);
@@ -925,6 +936,19 @@ export default function mountBrigade(app, db) {
     // the contract's signing date does not move
     if (!evidenceOnly && db.prepare('SELECT status FROM contracts WHERE id = ?').get(d.entity_id)?.status === 'signed') throw bad('Договорът е подписан — датата на подписване вече не се променя от файл');
   };
+  // decision 9 (L2-85): a contract ППП names the deliveries it closes — Contracts picks them from the trips on the road of the
+  // same project; each is delivered on the ППП date through the delivery's one write path. Nothing is closed by guess.
+  const closeDeliveries = (req, projectId, ids, value) => {
+    if (ids == null) return [];
+    if (!Array.isArray(ids)) throw bad('Изберете доставките, които ППП приключва');
+    const edit = editorOf(db, 'delivery');
+    return ids.map(Number).map(id => {
+      const dl = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(id);
+      if (!dl || dl.project_id !== projectId) throw bad('Доставката не е от този обект');
+      if (dl.status !== 'in_transit') throw bad(`Доставката ${dl.code} не е на път`);
+      return edit.fn(req.user, id, { delivered_on: value });
+    });
+  };
   const decideFact = (req, status) => {
     need(req.user, 'contracts', 'write');
     const f = db.prepare('SELECT * FROM document_facts WHERE id = ?').get(Number(req.params.id));
@@ -962,6 +986,7 @@ export default function mountBrigade(app, db) {
       updateRow(db, 'contracts', f.entity_id, { signed_on: value });
       record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: f.entity_id, action: 'update', before: { signed_on: c?.signed_on }, after: { signed_on: value, source: 'документ в Секция А' }, module: 'contracts' });
     }
+    if (status === 'confirmed' && f.fact === 'ppp_date' && f.entity_type === 'contract') closeDeliveries(req, pid, req.body?.delivery_ids, value);
     record(db, req.user, { type: status === 'confirmed' ? 'document.fact_confirmed' : 'document.fact_rejected', project_id: pid, entity_type: 'document', entity_id: f.document_id, action: `fact_${status}`, after: { fact: f.fact, value }, module: 'contracts' });
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(f.id);
   };
@@ -978,6 +1003,7 @@ export default function mountBrigade(app, db) {
       .run(d.id, d.current_version, 'contract', d.entity_id, 'ppp_date', value, 'въведено ръчно', req.user.id).lastInsertRowid);
     record(db, req.user, { type: 'document.fact_confirmed', project_id: d.project_id, entity_type: 'document', entity_id: d.id, action: 'fact_confirmed',
       before: prev ? { ppp_date: prev.value } : null, after: { fact: 'ppp_date', value }, module: 'contracts' });
+    closeDeliveries(req, d.project_id, req.body?.delivery_ids, value);
     return db.prepare('SELECT * FROM document_facts WHERE id = ?').get(fid);
   };
   app.post('/api/document-facts/:id/confirm', h(req => tx(db, () => decideFact(req, 'confirmed'))));

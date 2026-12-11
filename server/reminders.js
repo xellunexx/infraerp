@@ -3,7 +3,8 @@
 // — това е историческата основа, върху която отчетите мерят „изпратено ли е, Attention ли е обърнато“.
 import { audit } from './core.js';
 import { proformaOpenSql, orderDates, localToday } from './payments.js';
-import { orderTermsOf, lineTransportDue } from './calc.js';
+import { lineTransportDue, supplierOrderPhase } from './calc.js';
+import { nextCode } from './db.js';
 
 const HOUR_MS = 3600e3;
 const THRESHOLD_H = 12;
@@ -107,7 +108,7 @@ export function sweepReminders(db) {
   const orders = db.prepare("SELECT * FROM supplier_orders WHERE status NOT IN ('cancelled','delivered')").all();
   for (const o of orders) {
     // the same reading as the Orders list and the calendar (orderTermsOf): day 0, pinned dates, the delivery deadline
-    const { terms, overrides } = orderTermsOf(db, o, today);
+    const { terms, overrides, ph } = supplierOrderPhase(db, o, today);
     if (!o.ready_confirmed_at && terms.ready_signal_on && today >= terms.ready_signal_on) {
       // L1-73: the letter opens the contract with its payment schedule and names the stage it asks for
       const c = db.prepare('SELECT id, code FROM contracts WHERE project_id = ?').get(o.project_id);
@@ -126,6 +127,22 @@ export function sweepReminders(db) {
     if (!o.ready_confirmed_at && terms.ready_date && today > terms.ready_date) {
       once('supplier_order', o.id, 'supplier_order_overdue', { departments: ['logistics'], users: [] },
         `Просрочена поръчка към доставчик: ${o.code}`, `Готовността беше за ${terms.ready_date}; причина и нова дата се изискват.`, '/logistics', o.project_id);
+    }
+    // L2-94: the arrival (on the road or forecast) passes the contract's delivery deadline — Technical plans the montage on it
+    if (ph.phase !== 'delivered' && terms.at_risk && terms.deadline) {
+      once('supplier_order', o.id, 'order_at_risk', { departments: ['technical', 'logistics'], users: [] },
+        `Доставката излиза след срока на договора: ${o.code}`,
+        `Очаквано пристигане ${terms.expected_arrival || terms.forecast_arrival} при срок за доставка ${terms.deadline} (${o.supplier}). Монтажът се планира след пристигането.`,
+        `/logistics?tab=orders&focus=${o.id}`, o.project_id, 'bad');
+    }
+    // L2-95: the first time an order is late (any cause) Contracts gets one task — tell the client, prepare the annex
+    if (ph.late && !db.prepare('SELECT 1 FROM tasks WHERE dedupe_key = ?').get(`annex:${o.id}`)) {
+      const c = db.prepare('SELECT id, code FROM contracts WHERE project_id = ?').get(o.project_id);
+      db.prepare('INSERT INTO tasks(code, project_id, title, description, assignee_dept, due_date, priority, dedupe_key) VALUES (?,?,?,?,?,?,?,?)')
+        .run(nextCode(db, 'TSK'), o.project_id, `Уведоми клиента и подготви анекс за срока: ${o.code}`,
+          `Поръчката към ${o.supplier} е „Забавено / Просрочено“ (${terms.expected_arrival || terms.ready_date || '—'}; срок ${terms.deadline || '—'}). ${c ? 'Договор ' + (c.code || '') + ': ' : ''}уведомете клиента и, ако срокът се мести, подгответе анекс.`,
+          'contracts', today, 'high', `annex:${o.id}`);
+      sent.push({ kind: 'annex_task', entity: 'supplier_order', id: o.id });
     }
     for (const d of overrides.filter(r => r.kind === 'producer_delay' && !r.superseded_at)) {
       once('term_override', d.id, 'producer_delay_notice', { departments: ['logistics', 'technical'], users: [] },

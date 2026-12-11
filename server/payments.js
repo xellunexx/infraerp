@@ -268,7 +268,9 @@ export function orderDates(db, order) {
   const a = paidState(rows('advance'), order.advance_eur || 0), f = paidState(rows('final'), rest);
   const unlinked = db.prepare("SELECT 1 FROM transactions WHERE supplier_order_id = ? AND status = 'paid' AND document_id IS NULL").get(order.id);
   const last = db.prepare("SELECT * FROM transactions WHERE supplier_order_id = ? AND status IN ('paid', 'reported') ORDER BY id DESC LIMIT 1").get(order.id);
-  return { awaiting_invoice: !!unlinked, last_vat_pct: last ? ratePct(last) : null, advance_paid_at: a.paid_at, final_paid_at: f.paid_at, advance_paid_amount: a.paid, final_paid_amount: f.paid };
+  // L2-03: an advance that is the whole total is the final payment too — the goods are paid when it is booked
+  const final_paid_at = f.paid_at ?? (rest <= 0 && (order.total_eur || 0) > 0 && a.paid_at ? a.paid_at : null);
+  return { awaiting_invoice: !!unlinked, last_vat_pct: last ? ratePct(last) : null, advance_paid_at: a.paid_at, final_paid_at, advance_paid_amount: a.paid, final_paid_amount: f.paid };
 }
 
 /** Payments that could be the same transfer: same project and direction, same amount, within 5 days. */

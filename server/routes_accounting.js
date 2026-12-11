@@ -11,6 +11,7 @@ import { finance, personCard, supplierOrderView, round2, workCalendar, supplierO
 import { termsFor } from './terms.js';
 import { h, pick, num, reqStr, reqDate, typed, bool } from './app.js';
 import { registerEditor } from './editors.js';
+import { shiftMontagePlan } from './montage_shift.js';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const PROFORMA_KINDS = ['advance', 'interim', 'final', 'other'];
@@ -587,24 +588,19 @@ export default function mountAccounting(app, db) {
     const items = db.prepare(`SELECT i.*, l.product_id FROM supplier_order_items i JOIN project_lines l ON l.id = i.project_line_id WHERE i.order_id = ? ORDER BY i.id`).all(o.id);
     if (!items.length) return null;
     const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(o.project_id);
+    // L2-15/16/44/50: the trip starts with the site's storage and parking, who organises the transport (Logistics when any
+    // of its КС positions is Logistics' or ticked „Транспорт от Логистика“, else the supplier) and the order's transport days
+    const owners = db.prepare('SELECT l.order_owner, l.transport_by_logistics FROM supplier_order_items i JOIN project_lines l ON l.id = i.project_line_id WHERE i.order_id = ?').all(o.id);
+    const transportBy = !owners.length || owners.some(l => (l.order_owner || 'logistics') === 'logistics' || l.transport_by_logistics) ? 'logistics' : 'supplier';
     const id = Number(db.prepare(`INSERT INTO deliveries(code, project_id, kind, planned_date, status, address, access_notes, unloading, courier_office, created_by,
-        supplier_order_id, origin, origin_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        supplier_order_id, origin, origin_note, storage_notes, parking_notes, transport_by, transport_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(nextCode(db, 'DLV'), o.project_id, 'to_site', dates.final_paid_at || o.ready_confirmed_at, 'planned', p?.site_address || null, p?.access_notes || null,
-        p?.unloading_notes || null, p?.courier_office || null, user?.id ?? null, o.id, 'transform', `Поръчка ${o.code}`).lastInsertRowid);
+        p?.unloading_notes || null, p?.courier_office || null, user?.id ?? null, o.id, 'transform', `Поръчка ${o.code}`,
+        p?.storage_notes || null, p?.parking_notes || null, transportBy, o.transport_days ?? null).lastInsertRowid);
     const ins = db.prepare('INSERT INTO delivery_items(delivery_id, product_id, qty, supplier_order_item_id, project_line_id) VALUES (?,?,?,?,?)');
     for (const it of items) ins.run(id, it.product_id ?? null, it.qty, it.id, it.project_line_id);
-    // the delivery folder starts as the order folder: every version is carried by reference to the same stored bytes,
-    // so the archive is complete without copying files or breaking the version chain
-    const orderDocs = db.prepare("SELECT * FROM documents WHERE entity_type = 'supplier_order' AND entity_id = ?").all(o.id);
-    const insDoc = db.prepare(`INSERT INTO documents(project_id, entity_type, entity_id, category, title, current_version, created_by, created_at, shared_with_brigade, shared_at, shared_by, row_version)
-      VALUES (?, 'delivery', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const insVer = db.prepare('INSERT INTO document_versions(document_id, version, filename, stored_name, mime, size, sha256, note, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
-    for (const doc of orderDocs) {
-      const copyId = Number(insDoc.run(doc.project_id, id, doc.category, doc.title, doc.current_version, doc.created_by, doc.created_at,
-        doc.shared_with_brigade, doc.shared_at, doc.shared_by, doc.row_version).lastInsertRowid);
-      for (const v of db.prepare('SELECT * FROM document_versions WHERE document_id = ? ORDER BY version').all(doc.id))
-        insVer.run(copyId, v.version, v.filename, v.stored_name, v.mime, v.size, v.sha256, v.note, v.uploaded_by, v.created_at);
-    }
+    // L1-81/L2-34: the delivery folder reads the order folder by reference (block Д „От поръчката“) — one record, never a copy
+    const orderDocs = db.prepare("SELECT id FROM documents WHERE entity_type = 'supplier_order' AND entity_id = ?").all(o.id);
     audit(db, user, { project_id: o.project_id, entity_type: 'delivery', entity_id: id, action: 'create', after: { supplier_order_id: o.id, origin: 'transform', items: items.length, documents: orderDocs.length }, module: 'logistics' });
     emit(db, user, { type: 'supplier_order.transformed', origin: 'logistics', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id,
       dedupe_key: `supplier_order.transformed:${o.id}:${id}`, next: { delivery_id: id }, affected: ['logistics', 'technical', 'accounting'] });
@@ -678,6 +674,8 @@ export default function mountAccounting(app, db) {
     const newDate = reqDate(req.body?.new_date, 'Нова дата на готовност'), reason = reqStr(req.body?.reason, 'Причина');
     setOverride(db, req.user, { project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, field: 'ready_date', value: newDate,
       formula_value: soOut(o).terms.ready_date, kind: 'producer_delay', reason, type: 'supplier_order.ready_delayed', module: 'logistics' });
+    // decision 10 (L1-69): the delay moves the internal montage plan of the order's positions, never the contract's dates
+    shiftMontagePlan(db, req.user, o);
     return soOut(db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(o.id));
   })));
   // L1-57: the booked-advance date is the ledger's; Finance may correct it with a reason (a pinned value with its history)
@@ -700,6 +698,8 @@ export default function mountAccounting(app, db) {
     // the target of a payment is not moved by those who may only report payments
     if (['total_eur', 'advance_eur'].some(k => f[k] !== undefined && f[k] !== o[k]) && db.prepare("SELECT 1 FROM transactions WHERE supplier_order_id = ? AND status IN ('paid', 'reported')").get(o.id)) need(req.user, 'finance', 'write');
     updateRow(db, 'supplier_orders', o.id, f, req.body?.row_version);
+    // L2-04: „Отложено плащане / разрешение“ set on an order that is already ready releases it now (idempotent otherwise)
+    transformReadyOrder(o.id, req.user);
     record(db, req.user, { type: 'supplier_order.updated', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, action: 'update', before: pick(o, Object.keys(f)), after: f, module: 'accounting' });
     // L1-44/45: another supplier for the order is its own notice — Technical follows the supplier of every position
     if (f.supplier_id !== undefined && f.supplier_id !== o.supplier_id)

@@ -46,10 +46,10 @@ test('transformation waits for ready and finance, happens once, and deferred rel
     assert.equal(items.length, 1);
     assert.equal(items[0].qty, 1);
     assert.ok(items[0].supplier_order_item_id, 'item traces back to the supplier-order item');
-    const copiedDocs = t.db.prepare("SELECT * FROM documents WHERE entity_type = 'delivery' AND entity_id = ?").all(ds[0].id);
-    assert.equal(copiedDocs.length, 1, 'order documents are carried into the delivery folder');
-    assert.equal(copiedDocs[0].title, 'Потвърдена поръчка');
-    assert.equal(t.db.prepare('SELECT stored_name FROM document_versions WHERE document_id = ? AND version = 1').get(copiedDocs[0].id).stored_name, 'stored-order.pdf');
+    // L1-81 (Указания „Логистика“ 11.12.2026): the order folder is read by reference in block Д („От поръчката“), never copied
+    assert.equal(t.db.prepare("SELECT COUNT(*) n FROM documents WHERE entity_type = 'delivery' AND entity_id = ?").get(ds[0].id).n, 0, 'no copy of the order documents');
+    const card = (await t.admin.get(`/api/deliveries?project_id=${ds[0].project_id}`)).data.find(x => x.id === ds[0].id);
+    assert.deepEqual(card.documents.map(d => [d.title, d.source, d.version_id != null]), [['Потвърдена поръчка', 'order', true]], 'the delivery card lists the order file once, with its current version');
 
     const again = await t.admin.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'final', vat_pct: 0, amount: 7100, tx_date: '2026-12-03', uid: 'second-try' });
     assert.ok([200, 409].includes(again.status));

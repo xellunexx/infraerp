@@ -20,6 +20,20 @@ function upload(pid: number, fd: FormData) {
     .then(async res => { const data = await res.json().catch(() => null); if (!res.ok) throw new Error(data?.error || `Грешка ${res.status}`); return data; });
 }
 
+/** Decision 9 (11.12.2026): a contract ППП names the deliveries it closes — the trips on the road of this object; nothing closes by guess. */
+function DeliveryPick({ pid, value, onChange }: { pid: number; value: number[]; onChange: (v: number[]) => void }) {
+  const open = useLoad<any[]>(`/projects/${pid}/open-deliveries`);
+  const rows = open.data || [];
+  if (!rows.length) return <span className="small muted">{open.loading ? '…' : 'няма доставки на път за този обект'}</span>;
+  return <div className="small" style={{ flexBasis: '100%', paddingLeft: 178 }}>
+    <div className="muted">ППП приключва доставките (изберете):</div>
+    {rows.map((d: any) => <label key={d.id} style={{ display: 'block' }}>
+      <input type="checkbox" checked={value.includes(d.id)} onChange={e => onChange(e.target.checked ? [...value, d.id] : value.filter(x => x !== d.id))} />
+      {' '}{d.code}{d.supplier_order_code ? ` (от ${d.supplier_order_code})` : ''} — {d.supplier || '—'}{d.items_summary ? ` · ${String(d.items_summary).split('\n').join(', ')}` : ''}{d.expected_arrival ? ` · очаквана ${fmtDate(d.expected_arrival)}` : ''}
+    </label>)}
+  </div>;
+}
+
 /** Facts read from one Section А file: proposed ones wait for a person; confirmed/rejected ones stay as history. */
 function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number; write: boolean; signed: boolean; onChange: () => void }) {
   const facts = useLoad<any[]>(`/documents/${doc.id}/facts`, [doc.current_version, doc.annex_version]);
@@ -27,6 +41,7 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
   const [edit, setEdit] = useState<Record<number, { value: string; bilateral: boolean }>>({});
   const [manual, setManual] = useState<{ value: string; bilateral: boolean } | null>(null);
   const [ppp, setPpp] = useState<string | null>(null);
+  const [pick, setPick] = useState<number[]>([]);
   const rows = readingRows(facts.data, doc);   // the version each fact is read from: one rule with the server (docReading.ts)
   const hasSigned = rows.some((f: any) => f.fact === 'signed_date' && f.status !== 'rejected');
   // т.8: until the contract is signed, the confirmed evidence of a contract file stays correctable — the date, and the mark
@@ -42,7 +57,9 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
   const [fix, setFix] = useState<string | null>(null);
   const decide = (f: any, action: 'confirm' | 'reject') => run(async () => {
     const e = edit[f.id];
-    await api.post(`/document-facts/${f.id}/${action}`, action === 'confirm' ? { value: e?.value ?? f.value, bilateral: f.fact === 'signed_date' ? !!e?.bilateral : undefined } : {});
+    await api.post(`/document-facts/${f.id}/${action}`, action === 'confirm' ? { value: e?.value ?? f.value, bilateral: f.fact === 'signed_date' ? !!e?.bilateral : undefined,
+      delivery_ids: f.fact === 'ppp_date' && pick.length ? pick : undefined } : {});
+    setPick([]);
     await facts.reload(); onChange();
   }, action === 'confirm' ? 'Датата е потвърдена' : 'Предложението е отхвърлено');
   return <div className="doc-facts">
@@ -62,6 +79,7 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
               onChange={e => setEdit({ ...edit, [f.id]: { value: edit[f.id]?.value ?? f.value, bilateral: e.target.checked } })} /> подписан от двете страни</label>}
             <button className="primary sm" disabled={busy} onClick={() => decide(f, 'confirm')}>Потвърди</button>
             <button className="ghost sm" disabled={busy} onClick={() => decide(f, 'reject')}>Отхвърли</button>
+            {f.fact === 'ppp_date' && <DeliveryPick pid={pid} value={pick} onChange={setPick} />}
           </>
           : <span><b>{f.fact === 'bilateral_signed' ? 'да' : isText(f.fact) ? f.value : fmtDate(f.value)}</b> <span className={'badge ' + (f.status === 'confirmed' ? 'ok' : f.status === 'rejected' ? 'bad' : 'warn')}>{f.status === 'confirmed' ? 'потвърдено' : f.status === 'rejected' ? 'отхвърлено' : 'предложено'}</span></span>}
       {f.snippet && <div className="small muted" style={{ flexBasis: '100%' }} title="Откъсът, от който е прочетена датата">„{f.snippet}“</div>}
@@ -83,9 +101,10 @@ function DocFacts({ doc, pid, write, signed, onChange }: { doc: any; pid: number
         <span className="small muted" style={{ minWidth: 170 }}>ППП — дата на доставка (ръчно)</span>
         <input type="date" value={ppp} onChange={e => setPpp(e.target.value)} />
         <button className="primary sm" disabled={busy || !ppp} onClick={() => run(async () => {
-          await api.post(`/documents/${doc.id}/facts`, { fact: 'ppp_date', value: ppp }); setPpp(null); await facts.reload(); onChange();
+          await api.post(`/documents/${doc.id}/facts`, { fact: 'ppp_date', value: ppp, delivery_ids: pick.length ? pick : undefined }); setPpp(null); setPick([]); await facts.reload(); onChange();
         }, 'Датата на ППП е записана — тя е реалната доставка в календара')}>Запиши</button>
         <button className="ghost sm" onClick={() => setPpp(null)}>Откажи</button>
+        <DeliveryPick pid={pid} value={pick} onChange={setPick} />
       </div>
       : <button className="ghost sm" onClick={() => setPpp('')}>Въведи датата на ППП ръчно</button>)}
     {correctable && <div className="row" style={{ gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>

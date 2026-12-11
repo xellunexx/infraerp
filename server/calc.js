@@ -299,7 +299,10 @@ export function contractTerms(c, ctx = {}) {
     installEnd = pin('install_end', installStart && I > 0 ? add(installStart, I - 1) : null);
   } else { pin('install_start', null); pin('install_end', null); }
   const end = supplyOnly ? deliveryDeadline : installEnd;
-  pin('final_due', end && F != null ? add(end, F) : null);
+  // decision 11 (L1-37/L2-89): a supply-only contract's final payment runs from the ППП that closes the delivery (Section А, or
+  // every order of the КС delivered in Logistics); until then from the delivery deadline. Supply + montage: from the montage end.
+  const finalFrom = supplyOnly && facts.delivery_ppp ? facts.delivery_ppp : end;
+  pin('final_due', finalFrom && F != null ? add(finalFrom, F) : null);
   // card 4: Ден 0 → end of the contract, and how many working days the pause moved the end
   const unpausedEnd = service || !planned ? end : supplyOnly ? planned : I > 0 ? add(next(planned), I - 1) : null;
   let shift = 0;
@@ -329,7 +332,8 @@ export function workCalendar(db) {
 /** Logistics canonical status names (DESIGN §4): one machine for the module, the object tab and the contract calendar. */
 export const ORDER_PHASE_LABELS = {
   not_ordered: 'Не е поръчано', awaiting_advance: 'Очаква аванс', in_production: 'В производство',
-  ready_hold: 'Готово — чака плащане', seeking_transport: 'Търси се превоз / Бланки', in_transit: 'На път / В транзит',
+  // decision 12 (11.12.2026): ready but waiting for the final payment is still „В производство“, with the note
+  ready_hold: 'В производство (готово — чака плащане)', seeking_transport: 'Търси се превоз / Бланки', in_transit: 'На път / В транзит',
   delivered: 'Доставено на обект', late: 'Забавено / Просрочено', cancelled: 'Отменено', ordered: 'Не е поръчано',
   technical: 'Поръчано от Технически' };
 
@@ -361,7 +365,9 @@ export function orderTerms(o, ctx = {}) {
   // booked (the Orders list's rule „доставка = доплащане + транспорт“ — one formula now that it reads these terms)
   const released = o.final_paid_at && o.release_condition !== 'deferred' ? maxIso(o.final_paid_at, ready_date) : null;
   const departure = ctx.departure_date || released || null;
-  const expected_arrival = road?.value || (departure ? add(departure, o.transport_days) : ready_date ? add(ready_date, o.transport_days) : null);
+  // L2-83: a trip that left carries its own arrival (departure + its transport days, or what Logistics typed); a road delay
+  // reported on the way moves it again
+  const expected_arrival = road?.value || ctx.trip_arrival || (departure ? add(departure, o.transport_days) : ready_date ? add(ready_date, o.transport_days) : null);
   // L1-61: while the advance waits, the arrival is a forecast too — held against the same deadline
   const forecast_arrival = ready_forecast ? add(ready_forecast, o.transport_days ?? 0) : null;
   const deadline = ctx.contract_deadline || null;
@@ -402,7 +408,11 @@ export function orderPhase(order, items = [], deliveries = [], terms = {}, today
 export function orderTermsOf(db, order, today = new Date().toISOString().slice(0, 10)) {
   const merged = { ...order, ...orderDates(db, order) };
   const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(order.id);
+  // the trip on the road (else the one waiting to leave) — its departure and its arrival are the order's
+  const trip = db.prepare(`SELECT departure_date, expected_arrival, status FROM deliveries WHERE supplier_order_id = ? AND status IN ('in_transit', 'planned')
+    ORDER BY CASE status WHEN 'in_transit' THEN 0 ELSE 1 END, id DESC LIMIT 1`).get(order.id);
   const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today, contract_deadline: orderDeadlineOf(db, order.project_id),
+    departure_date: trip?.departure_date || null, trip_arrival: trip?.status === 'in_transit' ? trip.expected_arrival || null : null,
     convention: db.prepare("SELECT value FROM settings WHERE key = 'order_day0_convention'").get()?.value || 'B' });
   return { merged, overrides, terms };
 }
@@ -413,10 +423,10 @@ export function lineTransportDue(db, lineId, today = new Date().toISOString().sl
   return { order: o || null, ready: o ? orderTermsOf(db, o, today).terms.ready_date : null };
 }
 export function supplierOrderPhase(db, order, today = new Date().toISOString().slice(0, 10)) {
-  const { merged, terms } = orderTermsOf(db, order, today);
+  const { merged, terms, overrides } = orderTermsOf(db, order, today);
   const items = db.prepare('SELECT * FROM supplier_order_items WHERE order_id = ?').all(order.id)
     .map(i => ({ ...i, delivered_qty: db.prepare(`SELECT COALESCE(SUM(x.qty),0) q FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = ? AND dd.status = 'delivered'`).get(i.id).q || 0 }));
   const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(order.id);
   const ph = orderPhase(merged, items, deliveries, terms, today);
-  return { order, merged, terms, ph, deliveries, items };
+  return { order, merged, terms, ph, deliveries, items, overrides };
 }

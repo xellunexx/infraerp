@@ -34,7 +34,8 @@ test('contract calendar supplier sub-rows carry the unified Logistics statuses',
     assert.deepEqual(got('Дърво Строй'), [ORDER_PHASE_LABELS.awaiting_advance, 'pending']);
     assert.deepEqual(got('Пласт ЕООД'), [ORDER_PHASE_LABELS.in_production, 'active']);
     assert.deepEqual(got('Стъкло АД'), [ORDER_PHASE_LABELS.ready_hold, 'ready'], 'ready: yellow (spec ч.5 т.1, state 3)');
-    assert.equal(ORDER_PHASE_LABELS.ready_hold, 'Готово — чака плащане', 'the eighth status keeps its name');
+    // decision 12 (11.12.2026): the text reads as production with the note; the calendar keeps the yellow of ч.5 т.1
+    assert.equal(ORDER_PHASE_LABELS.ready_hold, 'В производство (готово — чака плащане)', 'ready and waiting for the payment stays „В производство“');
     const allowed = new Set(Object.values(ORDER_PHASE_LABELS));
     for (const r of Object.values(rows)) assert.ok(allowed.has(r.sub), `„${r.sub}“ is one of the unified statuses`);
   } finally { await t.stop(); }

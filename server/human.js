@@ -40,6 +40,8 @@ export const EVENT_LABEL = {
   'supplier.created': 'Нов доставчик', 'project_line.supplier_changed': 'Сменен доставчик по ред от КС',
   'supplier.updated': 'Променен доставчик в регистъра', 'supplier_order.supplier_changed': 'Сменен доставчик по поръчка',
   'supplier_order.advance_date_corrected': 'Коригирана дата на осчетоводен аванс по поръчка',
+  'supplier_order.road_delayed': 'Забава на пътя — нова очаквана дата на доставката', 'delivery.road_delayed': 'Отчетена забава на пътя',
+  'supplier_order.delivered': 'Стоката по поръчката е на обекта', 'schedule.shifted_by_delay': 'Монтажът е преместен в линейния график след забава',
   'supplier_order.ready_confirmed': 'Потвърдена готовност на поръчка към доставчик', 'supplier_order.ready_delayed': 'Забавена готовност на поръчка към доставчик',
   'payment.reported': 'Докладвано плащане от клиента', 'supplier_order.transformed': 'Поръчката към доставчик е превозена в доставка',
 };

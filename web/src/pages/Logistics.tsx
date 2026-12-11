@@ -4,29 +4,29 @@ import { api, fmtDate, fmtNum, today } from '../api';
 import { PaymentForm, orderChoices } from './PaymentForm';
 import { OrderForm } from './logistics/OrderForm';
 import { SupplierSelect, SuppliersTab } from './logistics/Suppliers';
+import { AllocationForm, DeliveryCard, LettersModal, ProjSelect, StatusBadge } from './logistics/DeliveryCard';
 import { Card, Empty, Field, Loader, Modal, Status, Table, Tabs, useAction, useCan, useForm, useLoad, usePath, useLinkTab } from '../ui';
 
-const KIND: Record<string, string> = { to_site: 'До обект', return: 'Връщане', other: 'Друго' };
+// decision 13: a delivery typed by hand carries warehouse stock, a return or other goods; a supplier's goods travel as trips of their order
+const KIND: Record<string, string> = { to_site: 'От склад до обект', return: 'Връщане', other: 'Друго' };
 const NEXT: Record<string, [string, string]> = { planned: ['in_transit', 'На път'], in_transit: ['delivered', 'Доставена'] };
 export const ASSET_KIND: Record<string, string> = { vehicle: 'Превозно средство', crane: 'Кран', manlift: 'Повдигач', generator: 'Генератор', other: 'Друго' };
 
-/** The columns of a delivery, the same wherever deliveries are listed (here and in the project card). One item per line. */
+/** The columns of a delivery, the same wherever deliveries are listed (here and in the project card). The status, the date and
+ *  what the date is come from the server (deliveryOut) — one reading of the 7 statuses everywhere. */
 export function deliveryCols(withProject: boolean): any[] {
-  const canonical = (r: any) => r.status === 'planned' && r.origin === 'transform' ? ['Търси се превоз / Бланки', 'warn']
-    : r.status === 'in_transit' ? ['На път / В транзит', 'info']
-    : r.status === 'delivered' ? ['Доставено на обект', 'ok']
-    : r.status === 'cancelled' ? ['Отменена', ''] : ['Планирана', ''];
   return [
-    { key: 'code', title: '№', width: 110, render: (r: any) => <>{r.code}{r.supplier_order_code ? <div className="small muted">от {r.supplier_order_code}</div> : null}</> },
+    { key: 'code', title: 'Доставка / Поръчка', width: 130, render: (r: any) => <>{r.code}{r.supplier_order_code ? <div className="small muted">(от {r.supplier_order_code})</div> : null}</> },
     ...(withProject ? [{ key: 'pj', title: 'Обект', render: (r: any) => <>{r.project_code} — {r.project_name}<div className="small muted">{r.customer_name}</div></> }] : []),
-    { key: 'supplier', title: 'Доставчик', render: (r: any) => r.supplier_order_supplier || '—' },
-    { key: 'kind', title: 'Вид', render: (r: any) => KIND[r.kind] || r.kind },
-    { key: 'items_summary', title: 'Позиции', render: (r: any) => <span className="small" style={{ whiteSpace: 'pre-line' }}>{r.items_summary || '—'}</span> },
-    { key: 'carrier', title: 'Превозвач / навло', render: (r: any) => <>{r.carrier || 'Търси се превоз'}{r.freight_eur != null ? <div className="small muted">{r.freight_eur} €{r.freight_with_project ? ' (с проекта)' : ''}</div> : null}</> },
-    { key: 'departure_date', title: 'Тръгване', render: (r: any) => fmtDate(r.departure_date || r.planned_date) },
-    { key: 'dates', title: 'Очаквана / реална', render: (r: any) => <>{fmtDate(r.expected_arrival)}{r.delivered_on ? <div className="small muted">ППП: {fmtDate(r.delivered_on)}</div> : null}</> },
-    { key: 'note', title: 'Бележка', render: (r: any) => <span className="small" style={{ whiteSpace: 'pre-line' }}>{[r.supplier_order_specifics && `Специфика: ${r.supplier_order_specifics}`, r.note, r.courier_office && `Офис: ${r.courier_office}`, r.access_notes && `Достъп: ${r.access_notes}`].filter(Boolean).join('\n') || '—'}</span> },
-    { key: 'status', title: 'Статус', render: (r: any) => { const s = canonical(r); return <span className={'badge ' + s[1]}>{s[0]}</span>; } },
+    { key: 'supplier', title: 'Доставчик', render: (r: any) => r.supplier_order_supplier || (r.supplier_order_id ? '—' : KIND[r.kind] || r.kind) },
+    { key: 'items_summary', title: 'Позиции', render: (r: any) => <><b>{(r.items || []).length || r.items_count || 0} поз. ({fmtNum(r.items_qty ?? 0)} бр.)</b>
+      <div className="small muted" style={{ whiteSpace: 'pre-line' }}>{r.items_summary || ''}</div></> },
+    { key: 'carrier', title: 'Превозвач / Навло', render: (r: any) => r.transport_by === 'supplier' ? <>{r.carrier || 'Транспорт от доставчик (вкл.)'}{r.carrier ? <div className="small muted">Транспорт от доставчик (вкл.)</div> : null}</>
+      : <>{r.carrier || (r.status === 'planned' ? 'Търси се превоз' : '—')}{r.freight_eur != null ? <div className="small muted">{fmtNum(r.freight_eur)} €{r.freight_with_project ? ' (с проекта)' : ' (отд. ф-ра)'}</div> : null}</> },
+    { key: 'departure_date', title: 'Тръгване', render: (r: any) => r.departure_date ? fmtDate(r.departure_date) : r.supplier_order_id && r.status === 'planned' ? <span className="muted">Чака товарене</span> : fmtDate(r.planned_date) },
+    { key: 'dates', title: 'Очаквана / Реална', render: (r: any) => r.date ? <>{r.date_kind ? <span className="small muted">{r.date_kind}: </span> : null}<b>{fmtDate(r.date)}</b></> : '—' },
+    { key: 'note', title: 'Бележка', render: (r: any) => <span className="small" style={{ whiteSpace: 'pre-line' }}>{[r.supplier_order_specifics && `Специфика: ${r.supplier_order_specifics}`, r.road_delay && `Забава на пътя: ${r.road_delay.reason}`, r.note, r.courier_office && `Офис: ${r.courier_office}`, r.access_notes && `Достъп: ${r.access_notes}`].filter(Boolean).join('\n') || '—'}</span> },
+    { key: 'status', title: 'Статус', render: (r: any) => <StatusBadge r={r} /> },
   ];
 }
 
@@ -56,6 +56,7 @@ export function Logistics() {
   const close = () => setModal(null);
   const { run, busy } = useAction();
 
+  // decision 13: only a delivery typed by hand moves by its status buttons; a trip of an order is driven from its card (ППП closes it)
   const deliveryAction = (r: any, status: string, label: string) => {
     if (!window.confirm(`${label} ${r.code}?`)) return;
     run(async () => { await api.patch(`/deliveries/${r.id}`, { status, row_version: r.row_version }); reloadAll(); }, `${r.code}: ${label.toLowerCase()}`);
@@ -101,16 +102,16 @@ export function Logistics() {
     {tab === 'suppliers' && <SuppliersTab write={write} />}
 
     {tab === 'deliveries' && <>
-      {write && <div className="row" style={{ marginBottom: 10 }}><button className="primary sm" onClick={() => setModal({ kind: 'delivery' })}>+ Нова доставка</button></div>}
-      <Card pad={false}><Loader state={deliveries}><Table focus={tab === 'deliveries' ? focus : null} rows={deliveries.data || []} empty={<Empty title="Няма доставки">Планирайте доставка на материали до обект.</Empty>} cols={[
+      {write && <div className="row" style={{ marginBottom: 10, gap: 10, alignItems: 'baseline' }}><button className="primary sm" onClick={() => setModal({ kind: 'delivery' })}>+ Нова ръчна доставка</button>
+        <span className="small muted">Стоката по поръчка тръгва сама, когато поръчката е готова и освободена; ръчно — от склад до обект, връщане или друго.</span></div>}
+      <Card pad={false}><Loader state={deliveries}><Table focus={tab === 'deliveries' ? focus : null} rows={deliveries.data || []} empty={<Empty title="Няма доставки">Доставките по поръчки се създават сами при готовност и плащане.</Empty>} cols={[
         ...deliveryCols(true),
-        { key: 'x', title: '', width: 310, render: (r: any) => <span className="row" style={{ flexWrap: 'nowrap' }}>
-          <button className="sm" onClick={() => setModal({ kind: 'delivery_card', row: r })}>Отвори</button>
+        { key: 'x', title: 'Действия', width: 260, render: (r: any) => <span className="row" style={{ flexWrap: 'nowrap' }}>
+          <button className="sm primary" onClick={() => setModal({ kind: 'delivery_card', row: r })}>Картон</button>
           <button className="sm" onClick={() => setModal({ kind: 'letters', row: r })}>Бланки</button>
-          <button className="sm" onClick={() => setModal({ kind: 'documents', row: r })}>Документи</button>
-          {write && !['delivered', 'cancelled'].includes(r.status) && NEXT[r.status] && <button className="sm primary" disabled={busy} onClick={() => deliveryAction(r, NEXT[r.status][0], NEXT[r.status][1])}>{NEXT[r.status][1]}</button>}
-          {write && !['delivered', 'cancelled'].includes(r.status) && <button className="sm ghost" disabled={busy} onClick={() => deliveryAction(r, 'cancelled', 'Отмяна')}>Отказ</button>}
-          {write && <button className="ghost sm" onClick={() => setModal({ kind: 'delivery', row: r })}>✎</button>}</span> },
+          {write && !r.supplier_order_id && !['delivered', 'cancelled'].includes(r.status) && NEXT[r.status] && <button className="sm" disabled={busy} onClick={() => deliveryAction(r, NEXT[r.status][0], NEXT[r.status][1])}>{NEXT[r.status][1]}</button>}
+          {write && !r.supplier_order_id && !['delivered', 'cancelled'].includes(r.status) && <button className="sm ghost" disabled={busy} onClick={() => deliveryAction(r, 'cancelled', 'Отмяна')}>Отказ</button>}
+          {write && !r.supplier_order_id && <button className="ghost sm" title="Редактирай ръчната доставка" onClick={() => setModal({ kind: 'delivery', row: r })}>✎</button>}</span> },
       ]} /></Loader></Card>
     </>}
 
@@ -198,9 +199,8 @@ export function Logistics() {
     {modal?.kind === 'pay_order' && <PaymentForm title={`Плащане по ${modal.row.code} — ${modal.row.supplier}`} url={`/supplier-orders/${modal.row.id}/payments`} report={!can('finance', 'write')} choices={orderChoices(modal.row)} vat={{ last: modal.row.last_vat_pct ?? null }} onClose={() => setModal(null)} onDone={reloadAll} />}
     {modal?.kind === 'order' && <OrderForm projects={projects} pid={pid} row={modal.row} initialItems={modal.initialItems} initialSupplierId={modal.initialSupplierId} onClose={close} onDone={reloadAll} />}
     {modal?.kind === 'delivery' && <DeliveryForm projects={projects} assets={assets.data || []} pid={pid} row={modal.row} onClose={close} onDone={reloadAll} />}
-    {modal?.kind === 'delivery_card' && <DeliveryCard row={modal.row} onClose={close} />}
+    {modal?.kind === 'delivery_card' && <DeliveryCard id={modal.row.id} onClose={close} onChanged={reloadAll} />}
     {modal?.kind === 'letters' && <LettersModal row={modal.row} onClose={close} />}
-    {modal?.kind === 'documents' && <DeliveryDocuments row={modal.row} onClose={close} />}
     {modal?.kind === 'asset' && <AssetForm row={modal.row} onClose={close} onDone={reloadAll} />}
     {modal?.kind === 'allocation' && <AllocationForm projects={projects} assets={assets.data || []} pid={pid} onClose={close} onDone={reloadAll} />}
   </>;
@@ -208,75 +208,9 @@ export function Logistics() {
 
 // ---------------------------------------------------------------- форми
 
-function DeliveryDocuments({ row, onClose }: { row: any; onClose: () => void }) {
-  const docs = useLoad<any[]>(`/projects/${row.project_id}/documents`);
-  const { run, busy } = useAction();
-  const can = useCan();
-  const fileRef = React.useRef<HTMLInputElement>(null);
-  const rows = (docs.data || []).filter((d: any) => (d.entity_type === 'delivery' && d.entity_id === row.id) || (row.supplier_order_id && d.entity_type === 'supplier_order' && d.entity_id === row.supplier_order_id));
-  const attach = (file: File) => {
-    const fd = new FormData();
-    fd.append('file', file); fd.append('title', file.name); fd.append('entity_type', 'delivery'); fd.append('entity_id', String(row.id)); fd.append('category', 'document');
-    return run(async () => {
-      const res = await fetch(`/api/projects/${row.project_id}/documents`, { method: 'POST', credentials: 'same-origin', body: fd });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.error || `Грешка ${res.status}`);
-      await docs.reload();
-    }, 'Документът е качен в папката на доставката');
-  };
-  return <Modal title={`Документи — ${row.code}`} onClose={onClose} wide footer={<><button onClick={onClose}>Затвори</button>
-    {can('documents', 'write') && <button className="primary" disabled={busy} onClick={() => fileRef.current?.click()}>+ Качи ППП / транспортен документ</button>}</>}>
-    <input ref={fileRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.odt,.ods,.txt,.csv,image/*" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) attach(f); e.target.value = ''; }} />
-    <Loader state={docs}><Table rows={rows} empty={<Empty title="Папката е празна">Документите от поръчката се прехвърлят при трансформация; транспортните документи и ППП се качват тук.</Empty>} cols={[
-      { key: 'title', title: 'Документ', render: (d: any) => { const v = d.versions?.[d.versions.length - 1]; return <>{d.title}<div className="small muted">{d.entity_type === 'supplier_order' ? 'от поръчката' : 'доставка'} · {v?.filename} · {v?.created_at?.slice(0, 10)}</div></>; } },
-      { key: 'version', title: 'Версия', width: 70, render: (d: any) => `v${d.current_version}` },
-      { key: 'x', title: '', width: 90, render: (d: any) => { const v = d.versions?.[d.versions.length - 1]; return v ? <a className="btn sm" href={`/api/documents/${v.id}/file`} target="_blank" rel="noreferrer">Отвори</a> : null; } },
-    ]} /></Loader>
-  </Modal>;
-}
 
-function DeliveryCard({ row, onClose }: { row: any; onClose: () => void }) {
-  const cell = (k: string, v: any) => <div><div className="small muted">{k}</div><div>{v || '—'}</div></div>;
-  return <Modal title={`Доставка ${row.code} — ${row.project_code}`} onClose={onClose} wide footer={<button onClick={onClose}>Затвори</button>}>
-    <div className="grid g2">
-      <Card title="А. Товарене и съдържание"><div className="grid g2">
-        {cell('Съдържание', row.items_summary)}{cell('Палети', row.pallets)}{cell('Опаковка', row.packaging)}{cell('Поръчка', row.origin_note)}
-      </div></Card>
-      <Card title="Б. Превоз"><div className="grid g2">
-        {cell('Превозвач / Спедитор', row.carrier)}{cell('Навло', row.freight_eur != null ? `${row.freight_eur} €` : '—')}
-        {cell('Камион / CMR', [row.vehicle_plate_text, row.delivery_note].filter(Boolean).join(' / '))}{cell('Шофьор', [row.driver_name, row.driver_contact].filter(Boolean).join(' — '))}
-        {cell('Тръгване', fmtDate(row.departure_date))}{cell('Очаквано пристигане', fmtDate(row.expected_arrival))}
-      </div></Card>
-      <Card title="В. Обект и разтоварване"><div className="grid g2">
-        {cell('Обект', `${row.project_code} — ${row.project_name}`)}{cell('Адрес', row.address)}
-        {cell('Разтоварване', row.unloading)}{cell('Контакт на обекта', row.unloading_contact)}{cell('Достъп', row.access_notes)}
-      </div></Card>
-      <Card title="Г. Документи и статус"><div className="grid g2">
-        {cell('Статус', <Status value={row.status} />)}{cell('ППП дата', fmtDate(row.delivered_on))}{cell('Бележка', row.note)}{cell('Документи', row.delivery_note)}
-      </div></Card>
-    </div>
-  </Modal>;
-}
 
-function LettersModal({ row, onClose }: { row: any; onClose: () => void }) {
-  const [n, setN] = useState(1);
-  const [lang, setLang] = useState('bg');
-  const letter = useLoad<any>(`/deliveries/${row.id}/letters/${n}${n === 1 ? '?lang=' + lang : ''}`, [n, lang]);
-  return <Modal title={`Бланки — ${row.code}`} onClose={onClose} wide footer={<button onClick={onClose}>Затвори</button>}>
-    <div className="row" style={{ marginBottom: 10 }}>
-      {[1, 2, 3].map(x => <button key={x} className={n === x ? 'sm primary' : 'sm'} onClick={() => setN(x)}>{x === 1 ? 'Шаблон 1: Packing List (BG/EN)' : x === 2 ? 'Шаблон 2: Оферта спедитор' : 'Шаблон 3: Техн.'}</button>)}
-      {n === 1 && <select value={lang} onChange={e => setLang(e.target.value)}><option value="bg">Български</option><option value="en">English</option></select>}
-    </div>
-    <Loader state={letter}>{letter.data && <Card title={letter.data.subject || 'Уведомление'}><pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>{letter.data.body}</pre></Card>}</Loader>
-  </Modal>;
-}
 
-function ProjSelect({ projects, value, onChange }: { projects: any[]; value: string; onChange: (v: string) => void }) {
-  return <Field label="Обект"><select value={value} onChange={e => onChange(e.target.value)} required>
-    <option value="">— изберете —</option>
-    {projects.map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}
-  </select></Field>;
-}
 
 function DeliveryForm({ projects, assets, pid, row, onClose, onDone }: { projects: any[]; assets: any[]; pid: string; row?: any; onClose: () => void; onDone: () => void }) {
   const { run, busy } = useAction();
@@ -306,7 +240,7 @@ function DeliveryForm({ projects, assets, pid, row, onClose, onDone }: { project
     <button className="primary" disabled={busy || !f.v.project_id || (!edit && !items.some(i => i.product_id && Number(i.qty) > 0))} onClick={save}>Запази</button></>}>
     <div className="form c2">
       <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} />
-      <Field label="Вид"><select {...f.bind('kind')}><option value="to_site">До обект</option><option value="return">Връщане</option><option value="other">Друго</option></select></Field>
+      <Field label="Вид"><select {...f.bind('kind')}><option value="to_site">От склад до обект</option><option value="return">Връщане</option><option value="other">Друго</option></select></Field>
       <Field label="Планирана дата"><input type="date" {...f.bind('planned_date')} /></Field>
       <Field label="Превозвач"><input {...f.bind('carrier')} placeholder="Econt, Speedy…" /></Field>
       <Field label="Куриерски офис"><input {...f.bind('courier_office')} /></Field>
@@ -367,27 +301,3 @@ function AssetForm({ row, onClose, onDone }: { row?: any; onClose: () => void; o
   </Modal>;
 }
 
-function AllocationForm({ projects, assets, pid, onClose, onDone }: { projects: any[]; assets: any[]; pid: string; onClose: () => void; onDone: () => void }) {
-  const { run, busy } = useAction();
-  const [assetId, setAssetId] = useState('');
-  const f = useForm({ project_id: pid, date_from: '', date_to: '', status: 'planned', note: '' });
-  const save = () => run(async () => {
-    await api.post('/asset-allocations', { asset_id: Number(assetId), project_id: Number(f.v.project_id), date_from: f.v.date_from, date_to: f.v.date_to,
-      status: f.v.status, note: f.v.note || undefined });
-    onDone(); onClose();
-  }, 'Техниката е разпределена');
-  return <Modal title="Разпредели техника" onClose={onClose} footer={<><button className="ghost" onClick={onClose}>Отказ</button>
-    <button className="primary" disabled={busy || !assetId || !f.v.project_id || !f.v.date_from || !f.v.date_to} onClick={save}>Разпредели</button></>}>
-    <div className="form c2">
-      <Field label="Техника"><select value={assetId} onChange={e => setAssetId(e.target.value)} required>
-        <option value="">— изберете —</option>
-        {assets.filter((a: any) => ['available', 'in_use'].includes(a.status)).map((a: any) => <option key={a.id} value={a.id}>{a.name}{a.plate ? ' (' + a.plate + ')' : ''}{a.allocated_project ? ' — заета: ' + a.allocated_project : ''}</option>)}
-      </select></Field>
-      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} />
-      <Field label="От дата"><input type="date" {...f.bind('date_from')} required /></Field>
-      <Field label="До дата"><input type="date" {...f.bind('date_to')} required /></Field>
-      <Field label="Статус"><select {...f.bind('status')}><option value="planned">Планирано</option><option value="active">Активно</option></select></Field>
-      <Field label="Бележка" full><input {...f.bind('note')} /></Field>
-    </div>
-  </Modal>;
-}

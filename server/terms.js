@@ -14,11 +14,24 @@ export function termsFor(db, c, payments = null, today = localToday()) {
   return contractTerms(c, {
     milestones: payments || milestones(db, c.id),
     proformas: db.prepare('SELECT * FROM proformas WHERE project_id = ?').all(c.project_id),
-    facts: { readiness_date: confirmedFact(db, c.id, 'readiness_date') },
+    facts: { readiness_date: confirmedFact(db, c.id, 'readiness_date'), delivery_ppp: deliveryPppOf(db, c) },
     overrides: activeOverrides(db, 'contract', c.id), today, cal: workCalendar(db), convention: setting(db, 'terms_day0_convention', 'A'),
   });
 }
 export { confirmedFact };
+
+/** Decision 11 (11.12.2026): the real delivery of the contract's goods — the ППП confirmed in Section А, else the latest ППП
+ *  of Logistics once every live order of the КС is on site in full. Null while any of the goods is still on its way. */
+export function deliveryPppOf(db, c) {
+  const a = db.prepare(`SELECT MAX(value) d FROM document_facts WHERE entity_type = 'contract' AND entity_id = ? AND fact = 'ppp_date' AND status = 'confirmed'`).get(c.id)?.d;
+  if (a) return a;
+  const items = db.prepare(`SELECT i.id, i.qty, (SELECT COALESCE(SUM(x.qty), 0) FROM delivery_items x JOIN deliveries d ON d.id = x.delivery_id
+      WHERE x.supplier_order_item_id = i.id AND d.status = 'delivered') AS delivered
+    FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id WHERE o.project_id = ? AND o.status != 'cancelled'`).all(c.project_id);
+  if (!items.length || items.some(i => i.delivered < i.qty - 1e-9)) return null;
+  return db.prepare(`SELECT MAX(d.delivered_on) d FROM deliveries d JOIN supplier_orders o ON o.id = d.supplier_order_id
+    WHERE o.project_id = ? AND d.status = 'delivered'`).get(c.project_id)?.d ?? null;
+}
 
 /** §14.3: a calendar-day contract's computed term — it runs from the day the advance is complete in the ledger (a contract
  *  without an advance, from its signing) and ends after the production/delivery and montage days; empty until both are known.

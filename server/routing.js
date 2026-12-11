@@ -119,6 +119,8 @@ export const ROUTING = {
   // L1-44: the supplier of an order changed — Technical follows the supplier of every position
   'supplier_order.supplier_changed': () => to(['technical', 'logistics']),
   'supplier_order.advance_date_corrected': () => to(['accounting', 'logistics']),
+  // пакет 4: the delivery's own notices are sent by their handlers (routes_logistics.js); the order's pinned arrival is history
+  'supplier_order.road_delayed': FEED, 'delivery.road_delayed': FEED, 'supplier_order.delivered': FEED, 'schedule.shifted_by_delay': FEED,
   'supplier.updated': FEED,
 
   // ---- offers
