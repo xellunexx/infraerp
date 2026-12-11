@@ -184,7 +184,7 @@ export function Settings() {
   const [tab, setTab] = useState('users');
   const users = useLoad<any[]>('/users');
   const [edit, setEdit] = useState<any | null>(null);
-  const f = useForm({ company_name: '', currency: 'EUR', vat_pct: '20', overhead_pct: '3.5', profit_pct: '30', corporate_tax_pct: '10', exceptional_expense_limit: '1000', overconsumption_tolerance_pct: '5', weather_rain_mm: '2', weather_wind_ms: '10', weather_min_temp: '5', weather_refresh_hours: '3', ...state.settings, offer_next_number: '' });
+  const f = useForm({ company_name: '', currency: 'EUR', vat_pct: '20', overhead_pct: '3.5', profit_pct: '30', corporate_tax_pct: '10', exceptional_expense_limit: '1000', overconsumption_tolerance_pct: '5', weather_rain_mm: '2', weather_wind_ms: '10', weather_min_temp: '5', weather_refresh_hours: '3', note_categories: 'Общи,Изпълнение', surface_categories: 'flooring', ...state.settings, offer_next_number: '' });
   const { run, busy } = useAction();
   const write = can('settings', 'write');
   return <>
@@ -212,6 +212,8 @@ export function Settings() {
         <Field label="Време: предупреждение при вятър от (м/с)"><input type="number" step="0.5" {...f.bind('weather_wind_ms')} disabled={!write} /></Field>
         <Field label="Време: предупреждение при минимум под (°C)"><input type="number" step="0.5" {...f.bind('weather_min_temp')} disabled={!write} /></Field>
         <Field label="Време: обновяване на всеки (часа)"><input type="number" min="1" step="1" {...f.bind('weather_refresh_hours')} disabled={!write} /></Field>
+        <Field label="Категории на бележките по обект (със запетая)" full><input {...f.bind('note_categories')} disabled={!write} placeholder="Общи, Изпълнение" /></Field>
+        <Field label="Каталожни категории настилки — влизат в офертата в м² (със запетая)" full><input {...f.bind('surface_categories')} disabled={!write} placeholder="flooring" /></Field>
       </div></Card>}
     {edit && <UserForm initial={edit.id ? edit : undefined} onClose={() => setEdit(null)} onSaved={users.reload} />}
   </>;

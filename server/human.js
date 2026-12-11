@@ -29,7 +29,7 @@ export const EVENT_LABEL = {
   'contract_payment.removed': 'Махнат етап от графика за плащане', 'contract_payment.unmatched_cleared': 'Изчистена непотвърдена дата на плащане',
   'transaction.corrected': 'Поправка на запис в книгата', 'payment.merged': 'Две записани плащания са обединени в едно',
   'accommodation.updated': 'Променено настаняване',
-  'project.site_changed': 'Променени данни на обекта (адрес, достъп, разтоварване)', 'project.on_hold': 'Обектът е на пауза', 'project.resumed': 'Обектът продължава',
+  'project.note_added': 'Бележка по обекта', 'project.site_changed': 'Променени данни на обекта (адрес, достъп, разтоварване)', 'project.on_hold': 'Обектът е на пауза', 'project.resumed': 'Обектът продължава',
   'project.urgency_set': 'Управителят смени спешността на обекта', 'project.archived': 'Обектът е архивиран', 'project.unarchived': 'Обектът е изваден от архива',
   'task.done': 'Задачата е изпълнена', 'task.reopened': 'Задачата е отворена отново', 'task.updated': 'Променена задача',
   'proforma.updated': 'Променена проформа', 'payment_request.updated': 'Променена заявка за плащане', 'stage.updated': 'Променен срок или бележка на етап',
@@ -72,6 +72,8 @@ const FIELD = {
   urgency: 'Спешност', body: 'Текст', install_days: 'Дни за монтаж', prod_delivery_days: 'Дни за производство и доставка', special: 'Специални условия',
   due_on: 'Падеж', due_note: 'Условие за падеж', label: 'Име', assigned_dept: 'Отдел', severity: 'Спешност', vehicle_asset_id: 'Превозно средство',
   date_from: 'От', date_to: 'До', cost_per_night: 'Цена на нощувка', prod_days: 'Дни за производство', transport_days: 'Дни за транспорт',
+  contacts: 'Лица за контакт', alt_address: 'Втори адрес', alt_address_kind: 'Вид на втория адрес', alt_latitude: 'Втори адрес — ширина', alt_longitude: 'Втори адрес — дължина',
+  location: 'Локация', attention_title: 'Длъжност', delivery_total: 'Доставка (обща сума)', place: 'Хотел',
   unloading: 'Разтоварване', address: 'Адрес', courier_pallets: 'Офисът приема палети',
   // the contract's terms (every date a person or an annex sets by hand) and the keys the annex and plan records carry
   advance_due: 'Падеж на аванса', base_date: 'Ден 0', prod_start: 'Начало на производството', prod_end: 'Край на производството',

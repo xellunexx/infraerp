@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS customers (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'company',
   vat_no TEXT, contact_person TEXT, phone TEXT, email TEXT, address TEXT, notes TEXT,
   created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1);
+-- ТЪмния 7 т.9: a client has several contacts, each with a position; customers.contact_person/phone/email stay equal to the first
+CREATE TABLE IF NOT EXISTS customer_contacts (
+  id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL, position TEXT, phone TEXT, email TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'material',
   unit TEXT NOT NULL, unit_cost REAL NOT NULL DEFAULT 0, unit_price REAL NOT NULL DEFAULT 0, description TEXT,
@@ -60,7 +64,7 @@ CREATE TABLE IF NOT EXISTS offer_versions (
   id INTEGER PRIMARY KEY, offer_id INTEGER NOT NULL REFERENCES offers(id), version INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft', valid_until TEXT, discount_pct REAL NOT NULL DEFAULT 0, notes TEXT,
   execution_logic TEXT, prelim_days INTEGER, crew_size INTEGER, locked INTEGER NOT NULL DEFAULT 0,
-  attention_to TEXT, offer_date TEXT, validity_months INTEGER NOT NULL DEFAULT 1, labour_calc TEXT,
+  attention_to TEXT, attention_title TEXT, offer_date TEXT, validity_months INTEGER NOT NULL DEFAULT 1, labour_calc TEXT,
   created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (offer_id, version));
 CREATE TABLE IF NOT EXISTS offer_lines (
   id INTEGER PRIMARY KEY, version_id INTEGER NOT NULL REFERENCES offer_versions(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0,
@@ -69,7 +73,8 @@ CREATE TABLE IF NOT EXISTS offer_lines (
   unit_cost REAL NOT NULL DEFAULT 0, tech_note TEXT, planned_days INTEGER,
   section_id INTEGER REFERENCES offer_sections(id) ON DELETE SET NULL, material_cost REAL NOT NULL DEFAULT 0, delivery_cost REAL NOT NULL DEFAULT 0,
   labour_days REAL NOT NULL DEFAULT 0, day_rate REAL NOT NULL DEFAULT 0, install_cost REAL, overhead_pct REAL NOT NULL DEFAULT 3.5,
-  profit_pct REAL NOT NULL DEFAULT 30, tax_pct REAL NOT NULL DEFAULT 10, manual_price REAL, image_document_id INTEGER REFERENCES documents(id), materials TEXT);
+  profit_pct REAL NOT NULL DEFAULT 30, tax_pct REAL NOT NULL DEFAULT 10, manual_price REAL, image_document_id INTEGER REFERENCES documents(id), materials TEXT,
+  delivery_total REAL);
 CREATE TABLE IF NOT EXISTS offer_sections (
   id INTEGER PRIMARY KEY, version_id INTEGER NOT NULL REFERENCES offer_versions(id) ON DELETE CASCADE, sort INTEGER NOT NULL DEFAULT 0,
   title TEXT NOT NULL, description TEXT, footer TEXT, alternative INTEGER NOT NULL DEFAULT 0, selected INTEGER NOT NULL DEFAULT 0, image_document_id INTEGER REFERENCES documents(id));
@@ -90,7 +95,15 @@ CREATE TABLE IF NOT EXISTS projects (
   payment_urgency TEXT NOT NULL DEFAULT 'normal', site_questionnaire TEXT NOT NULL DEFAULT '{}', customer_questionnaire TEXT NOT NULL DEFAULT '{}',
   latitude REAL, longitude REAL, geo_label TEXT, geo_source TEXT,
   urgency_manual TEXT, urgency_reason TEXT, urgency_by INTEGER REFERENCES users(id), urgency_at TEXT,
-  archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1, execution_notes TEXT);
+  archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), row_version INTEGER NOT NULL DEFAULT 1, execution_notes TEXT,
+  alt_address TEXT, alt_address_kind TEXT, alt_latitude REAL, alt_longitude REAL);
+-- ТЪмния 7 т.1/6/7: notes are appended, never edited — the list is their history. A note on a КС line also keeps the
+-- line's element (СМР / product / code / description), so every later project with the same element sees it.
+CREATE TABLE IF NOT EXISTS project_notes (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), category TEXT NOT NULL, body TEXT NOT NULL,
+  project_line_id INTEGER REFERENCES project_lines(id), element_key TEXT,
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS project_notes_element ON project_notes(element_key);
 CREATE TABLE IF NOT EXISTS project_members (project_id INTEGER NOT NULL REFERENCES projects(id), user_id INTEGER NOT NULL REFERENCES users(id),
   role TEXT, PRIMARY KEY (project_id, user_id));
 CREATE TABLE IF NOT EXISTS project_stages (
@@ -217,7 +230,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
 CREATE TABLE IF NOT EXISTS accommodations (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), place TEXT NOT NULL, address TEXT, date_from TEXT, date_to TEXT,
   beds INTEGER, cost_per_night REAL NOT NULL DEFAULT 0, payment_method TEXT, parking TEXT, workers TEXT, note TEXT,
-  created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1);
+  created_by INTEGER REFERENCES users(id), row_version INTEGER NOT NULL DEFAULT 1, location TEXT, phone TEXT);
 
 -- §14 operator spec: one ledger, filtered views (project / person card / company / cost center).
 CREATE TABLE IF NOT EXISTS cost_centers (

@@ -9,7 +9,7 @@ import JSZip from 'jszip';
 import sharp from 'sharp';
 import { offerDocument } from './print.js';
 import { offerTotals } from './domain.js';
-import { priceLine } from './pricing.js';
+import { priceLine, attentionOf } from './pricing.js';
 import { labourFill } from './offer_xlsx_labour.js';
 
 const TEMPLATE = new URL('./assets/offer_template.xlsx', import.meta.url);
@@ -60,7 +60,7 @@ export async function offerXlsx(db, offerId, versionNo, { internal = false } = {
   // ---- header block (rows 1–9 from the template, values filled in) ----
   const head = sheet.slice(sheet.indexOf('<sheetData>') + 11, sheet.indexOf('</sheetData>'));
   const fields = {
-    attention_to: v.attention_to || o.customer_name,
+    attention_to: attentionOf(v, o),
     object: [o.title, o.site_address].filter(Boolean).join(', '),
     offer_no: `Оферта:            №   ${o.code}`,
     date: serial(v.offer_date || today()),

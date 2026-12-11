@@ -16,6 +16,15 @@ import { termsFor, contractDates, calendarTerm, contractTermEnd } from './terms.
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
 import { registerEditor } from './editors.js';
 import { annexVersion } from './routes_brigade.js';
+import { cleanContacts, mirrorOf, saveContacts, contactsOf } from './contacts.js';
+
+// ТЪмния 7 т.3: what the second address is
+const ALT_KINDS = ['site', 'warehouse', 'other'];
+/** ТЪмния 7 т.6: the element a КС line is — the same element on a later project carries its execution notes forward. */
+export const elementKey = l => l.smr_type_id ? `smr:${l.smr_type_id}` : l.product_id ? `product:${l.product_id}` : l.code ? `code:${String(l.code).trim().toLowerCase()}`
+  : `text:${String(l.description || '').trim().toLowerCase().replace(/\s+/g, ' ')}`;
+const noteCategories = db => [...new Set(String(setting(db, 'note_categories', 'Общи,Изпълнение') || '').split(',').map(x => x.trim()).filter(Boolean))];
+const EXEC_CATEGORY = 'Изпълнение';
 
 /** The internal production is part of the contract production + delivery term, never longer than it — one rule for every
  *  write of the day terms: the contract form, an annex confirmed and an annex approved (review wf_2e7be613, 10.12.2026: the
@@ -135,6 +144,18 @@ export default function mountProjects(app, db) {
     const p = db.prepare('SELECT customer_id FROM projects WHERE id = ?').get(id);
     if (!p) throw new HttpError(404, 'Обектът не е намерен');
     const before = db.prepare('SELECT * FROM customers WHERE id = ?').get(p.customer_id);
+    if (Array.isArray(req.body?.contacts)) {
+      const list = cleanContacts(req.body.contacts), was = contactsOf(db, before.id);
+      const text = l => l.map(c => [c.name, c.position, c.phone, c.email].filter(Boolean).join(', ')).join('; ') || null;
+      const m = mirrorOf(list);
+      updateRow(db, 'customers', before.id, m, req.body?.row_version);
+      saveContacts(db, before.id, list);
+      const after = db.prepare('SELECT * FROM customers WHERE id = ?').get(before.id);
+      reindex(db, 'customer', after.id, after.code, after.name, [after.contact_person, after.address, after.email, after.phone, after.vat_no].filter(Boolean).join(' '));
+      record(db, req.user, { type: 'customer.updated', project_id: id, entity_type: 'customer', entity_id: after.id, action: 'update', module: 'projects',
+        before: { contacts: text(was) }, after: { contacts: text(list) } });
+      return { ...after, contacts: contactsOf(db, after.id) };
+    }
     const keys = ['contact_person', 'phone', 'email'].filter(k => req.body?.[k] !== undefined);
     const f = Object.fromEntries(keys.map(k => [k, String(req.body[k] ?? '').trim() || null]));
     if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) throw bad('Невалиден имейл');
@@ -703,7 +724,7 @@ export default function mountProjects(app, db) {
     if (!p) throw new HttpError(404, 'Обектът не е намерен');
     const s = progressSummary(db, id), money = can(req.user, 'finance');
     p.site_questionnaire = JSON.parse(p.site_questionnaire || '{}'); p.customer_questionnaire = JSON.parse(p.customer_questionnaire || '{}');
-    return { ...p, customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(p.customer_id),
+    return { ...p, customer: { ...db.prepare('SELECT * FROM customers WHERE id = ?').get(p.customer_id), contacts: contactsOf(db, p.customer_id) },
       offer: p.offer_id ? db.prepare('SELECT id, code, title, confirmed_version, current_version FROM offers WHERE id = ?').get(p.offer_id) : null,
       // the project card's contract dates: the engine's for a working-day contract (the same reader as everywhere else)
       contract: (c => c ? { ...pick(c, ['id', 'code', 'status', 'active_version', 'signed_on', 'days_unit']),
@@ -720,13 +741,22 @@ export default function mountProjects(app, db) {
   }));
   // one write path (server/editors.js): this route and an approved change request both edit a project through editProject
   const PROJECT_EDIT = ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office',
-    'courier_pallets', 'payment_urgency', 'site_questionnaire', 'customer_questionnaire', 'latitude', 'longitude', 'status', 'execution_notes'];
+    'courier_pallets', 'payment_urgency', 'site_questionnaire', 'customer_questionnaire', 'latitude', 'longitude', 'status', 'execution_notes',
+    'alt_address', 'alt_address_kind', 'alt_latitude', 'alt_longitude'];
   const editProject = (user, rawId, body) => {
     const id = Number(rawId), before = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
     if (!before) throw new HttpError(404, 'Обектът не е намерен');
     const b = body || {};
-    const f = typed(pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency', 'execution_notes']),
+    const f = typed(pick(b, ['name', 'site_address', 'technical_id', 'brigadier_id', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'payment_urgency', 'execution_notes', 'alt_address', 'alt_address_kind']),
       [['courier_pallets', 'Офисът приема палети', 'bool?']]);
+    // ТЪмния 7 т.3: a second address — site, warehouse or other — with its own coordinates (both or none, in range)
+    for (const k of ['alt_address', 'alt_address_kind']) if (f[k] !== undefined) f[k] = String(f[k] ?? '').trim() || null;
+    if (f.alt_address_kind && !ALT_KINDS.includes(f.alt_address_kind)) throw bad('Видът на втория адрес е обект, склад или друго');
+    if (b.alt_latitude !== undefined || b.alt_longitude !== undefined) {
+      const lat = b.alt_latitude === '' || b.alt_latitude == null ? null : Number(b.alt_latitude), lon = b.alt_longitude === '' || b.alt_longitude == null ? null : Number(b.alt_longitude);
+      if ((lat == null) !== (lon == null) || (lat != null && !(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180))) throw bad('Невалидни координати на втория адрес');
+      Object.assign(f, { alt_latitude: lat, alt_longitude: lon });
+    }
     if (f.payment_urgency !== undefined && !URGENCY.includes(f.payment_urgency)) throw bad('Невалидна стойност за „Спешност на плащане“');
     // typed values, so the change checks below compare a number with a number: "1" against a stored 1 is no change and tells nobody
     for (const [k, label] of [['technical_id', 'Технически ръководител'], ['brigadier_id', 'Бригадир']]) if (f[k] !== undefined) f[k] = refId(db, 'users', f[k], label);
@@ -741,7 +771,7 @@ export default function mountProjects(app, db) {
     updateRow(db, 'projects', id, f, b.row_version);
     audit(db, user, { project_id: id, entity_type: 'project', entity_id: id, action: 'update', before: pick(before, Object.keys(f)), after: f, module: 'projects' });
     if (f.name || f.site_address) { const a = db.prepare('SELECT p.code, p.name, p.site_address, c.name AS cn FROM projects p JOIN customers c ON c.id = p.customer_id WHERE p.id = ?').get(id); reindex(db, 'project', id, a.code, a.name, `${a.cn} ${a.site_address || ''}`); }
-    const SITE_FIELDS = ['site_address', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'site_questionnaire'];
+    const SITE_FIELDS = ['site_address', 'access_notes', 'unloading_notes', 'storage_notes', 'parking_notes', 'courier_office', 'courier_pallets', 'site_questionnaire', 'alt_address', 'alt_address_kind', 'alt_latitude', 'alt_longitude'];
     const siteChanged = SITE_FIELDS.filter(k => f[k] !== undefined && f[k] !== before[k]);
     if (siteChanged.length) emit(db, user, { type: 'project.site_changed', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id,
       prev: pick(before, siteChanged.filter(k => k !== 'site_questionnaire')), next: pick(f, siteChanged.filter(k => k !== 'site_questionnaire')) });
@@ -857,6 +887,46 @@ export default function mountProjects(app, db) {
     if (!['approve', 'reject'].includes(req.params.action)) throw bad('Непозната операция');
     return decideExtraWork(db, req.user, Number(req.params.id), req.params.action, req.body?.note);
   })));
+  // ТЪмния 7 т.1/6/7: the project's notes with their history, by category; a КС line's notes include those its element
+  // carried from earlier projects. Notes are appended, never edited or deleted — the list is the history.
+  app.get('/api/projects/:id/notes', h(req => {
+    need(req.user, 'projects'); const id = Number(req.params.id); needProject(db, req.user, id);
+    const notes = db.prepare(`SELECT n.*, u.full_name AS created_by_name, l.description AS line_description FROM project_notes n
+      LEFT JOIN users u ON u.id = n.created_by LEFT JOIN project_lines l ON l.id = n.project_line_id WHERE n.project_id = ? ORDER BY n.id DESC`).all(id).map(r => ({ ...r }));
+    const lines = db.prepare('SELECT id, smr_type_id, product_id, code, description FROM project_lines WHERE project_id = ? AND removed = 0').all(id);
+    const keys = [...new Set(lines.map(elementKey))];
+    const byKey = new Map();
+    if (keys.length) for (const n of db.prepare(`SELECT n.id, n.body, n.category, n.created_at, n.element_key, n.project_id, p.code AS project_code, p.name AS project_name, u.full_name AS created_by_name
+      FROM project_notes n JOIN projects p ON p.id = n.project_id LEFT JOIN users u ON u.id = n.created_by
+      WHERE n.element_key IN (${keys.map(() => '?').join(',')}) ORDER BY n.id DESC`).all(...keys)) {
+      if (!byKey.has(n.element_key)) byKey.set(n.element_key, []);
+      byKey.get(n.element_key).push({ ...n, here: n.project_id === id });
+    }
+    return { categories: noteCategories(db), notes, line_notes: Object.fromEntries(lines.map(l => [l.id, byKey.get(elementKey(l)) || []])) };
+  }));
+  app.post('/api/projects/:id/notes', h(req => tx(db, () => {
+    // whoever keeps the project, or the brigade reporting progress, writes notes
+    if (!can(req.user, 'projects', 'write') && !can(req.user, 'progress', 'write')) need(req.user, 'projects', 'write');
+    const id = Number(req.params.id); needProject(db, req.user, id);
+    const body = reqStr(String(req.body?.body ?? ''), 'Текст на бележката');
+    const line = req.body?.project_line_id ? db.prepare('SELECT * FROM project_lines WHERE id = ? AND project_id = ?').get(Number(req.body.project_line_id), id) : null;
+    if (req.body?.project_line_id && !line) throw bad('Няма такъв ред от КС на този обект');
+    const cats = noteCategories(db);
+    const category = String(req.body?.category ?? '').trim() || (line ? EXEC_CATEGORY : cats[0]);
+    if (!cats.includes(category) && !(line && category === EXEC_CATEGORY)) throw bad(`Категорията е една от: ${cats.join(', ')}`);
+    const nid = Number(db.prepare('INSERT INTO project_notes(project_id, category, body, project_line_id, element_key, created_by) VALUES (?,?,?,?,?,?)')
+      .run(id, category, body, line?.id ?? null, line ? elementKey(line) : null, req.user.id).lastInsertRowid);
+    emit(db, req.user, { type: 'project.note_added', origin: 'projects', project_id: id, entity_type: 'project', entity_id: id, dedupe_key: `project.note_added:${nid}`,
+      next: { category, body, ...(line ? { line: line.description } : {}) } });
+    return { ...db.prepare('SELECT * FROM project_notes WHERE id = ?').get(nid) };
+  })));
+  // ТЪмния 7 т.2/4: the stays Accounting keeps, on the site card — hotel, address, location, phone; the price only for finance
+  app.get('/api/projects/:id/accommodations', h(req => {
+    need(req.user, 'projects'); const id = Number(req.params.id); needProject(db, req.user, id);
+    const money = can(req.user, 'finance');
+    return db.prepare('SELECT * FROM accommodations WHERE project_id = ? ORDER BY COALESCE(date_from, \'9999\') DESC, id DESC').all(id)
+      .map(a => ({ ...a, cost_per_night: money ? a.cost_per_night : null, payment_method: money ? a.payment_method : null }));
+  }));
   app.get('/api/projects/:id/timeline', h(req => { need(req.user, 'projects'); needProject(db, req.user, req.params.id);
     const mask = canSeeMoney(req.user) ? r => r : redactMoney;
     return mask(db.prepare(`SELECT e.id, e.type, e.origin_module, e.ts, e.status, e.approval_status, e.affected_modules, e.prev_value, e.new_value, e.last_error, u.full_name AS user_name

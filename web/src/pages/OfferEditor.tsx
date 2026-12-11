@@ -22,7 +22,10 @@ const filled = (v: any) => v !== null && v !== undefined && v !== '';
  *  Per unit: O = material + delivery + labour; P = O*реж%; T = O*печ%; V = T*дан%; W = O+P+T+V; цена = ръчна ?? W; стойност = qty*цена. */
 export function calcLine(l: Line) {
   const labour = filled(l.install_cost) ? N(l.install_cost) : N(l.labour_days) * N(l.day_rate);
-  const direct = N(l.material_cost) + N(l.delivery_cost) + labour;
+  // ТЪмния 7 т.10: transport typed as one sum for the line is spread over the quantity (server/pricing.js deliveryPerUnit)
+  const sumMode = filled(l.delivery_total), q = N(l.qty);
+  const delivery = sumMode ? (q > 0 ? N(l.delivery_total) / q : 0) : N(l.delivery_cost);
+  const direct = N(l.material_cost) + delivery + labour;
   const overhead = direct * N(l.overhead_pct) / 100, profit = direct * N(l.profit_pct) / 100, tax = profit * N(l.tax_pct) / 100;
   const calculated = r2(direct + overhead + profit + tax);
   const manual = filled(l.manual_price);
@@ -31,10 +34,13 @@ export function calcLine(l: Line) {
   return {
     labour, direct, overhead, profit, tax, calculated, manual, price,
     total: r2(qty * price), hasBreakdown: direct > 0,
-    delivery_sum: r2(N(l.delivery_cost) * qty), labour_sum: r2(labour * qty), overhead_sum: r2(overhead * qty),
+    delivery_sum: sumMode && qty > 0 ? r2(N(l.delivery_total)) : r2(delivery * qty), delivery_unit: r4(delivery), sumMode, labour_sum: r2(labour * qty), overhead_sum: r2(overhead * qty),
     cost_sum: r2((direct + overhead) * qty), profit_sum: r2(profit * qty), tax_sum: r2(tax * qty),
   };
 }
+
+export const isSquareMetres = (u: any) => /^(м²|м2|m²|m2|кв\.?\s*м\.?)$/i.test(String(u || '').trim());
+const isSurfacing = (l: Line) => /настилк/i.test(String(l.description || ''));
 
 /** What's wrong with a line, in plain words — shown as a marker and in the send preflight. */
 function lineIssues(l: Line, c: ReturnType<typeof calcLine>): string[] {
@@ -44,6 +50,9 @@ function lineIssues(l: Line, c: ReturnType<typeof calcLine>): string[] {
   if (!c.hasBreakdown && !filled(l.manual_price) && c.price <= 0) out.push('без цена — нито калкулация, нито ръчна');
   if (c.manual && c.hasBreakdown && c.calculated > 0 && (N(l.manual_price) < c.calculated * 0.5 || N(l.manual_price) > c.calculated * 2))
     out.push(`ръчната цена е далеч от изчислената (${fmtMoney(c.calculated)})`);
+  // ТЪмния 7 т.11: a surfacing is offered in м²
+  if (isSurfacing(l) && !isSquareMetres(l.unit)) out.push('настилката се оферира в м² — сменете мярката и количеството');
+  if (c.sumMode && !(N(l.qty) > 0)) out.push('транспортът е обща сума, а количеството е 0');
   return out;
 }
 
@@ -153,8 +162,10 @@ function SheetGrid({ rows, editable, money, smr, products, setL, pickL, delL, ad
       <td className="n price">{fmtMoney(c.total)}</td>
       {money && <>
         <td className="n c">{inp(r, i, 'material_cost', 4)}</td>
-        <td className="n c">{inp(r, i, 'delivery_cost', 5)}</td>
-        <td className="n c f">{c.hasBreakdown ? fmtMoney(c.delivery_sum) : '—'}</td>
+        <td className="n c"><input data-g={`${r}:5`} className="num" style={{ width: 72 }} type="number" step="0.01" min="0" disabled={!editable} title="Доставка на единица"
+          value={c.sumMode ? '' : l.delivery_cost ?? ''} placeholder={c.sumMode ? fmtNum(c.delivery_unit, 2) : ''} onChange={e => setL(i, 'delivery_cost', e.target.value)} /></td>
+        <td className="n c"><input data-g={`${r}:6`} className="num" style={{ width: 80 }} type="number" step="0.01" min="0" disabled={!editable} title="Транспорт за целия ред — обща сума"
+          value={c.sumMode ? l.delivery_total : ''} placeholder={c.hasBreakdown && c.delivery_sum ? fmtNum(c.delivery_sum, 2) : 'обща сума'} onChange={e => setL(i, 'delivery_total', e.target.value)} /></td>
         <td className="n c">{inp(r, i, 'labour_days', 7, 66, '0.0001')}</td>
         <td className="n c">{inp(r, i, 'day_rate', 8, 66)}</td>
         <td className="n c">{inp(r, i, 'install_cost', 9, 66)}</td>
@@ -245,8 +256,11 @@ function ExcelReplica({ groups, lines, editable, money, vatPct, cur, smr, produc
               <td className="n price"><b>{fmtMoney(c.price)}</b>{c.manual && <div className="sub">ръчна</div>}</td>
               <td className="n price">{fmtMoney(c.total)}</td>
               {INP && <>
-                <td className="n">{num(i, 'material_cost')}</td><td className="n">{num(i, 'delivery_cost')}</td>
-                <td className="n f">{c.hasBreakdown ? fmtMoney(c.delivery_sum) : '—'}</td>
+                <td className="n">{num(i, 'material_cost')}</td>
+                <td className="n"><input className="num" style={{ width: 64 }} type="number" step="0.01" min="0" disabled={!editable} title="Доставка на единица"
+                  value={c.sumMode ? '' : lines[i].delivery_cost ?? ''} placeholder={c.sumMode ? fmtNum(c.delivery_unit, 2) : ''} onChange={e => setL(i, 'delivery_cost', e.target.value)} /></td>
+                <td className="n"><input className="num" style={{ width: 72 }} type="number" step="0.01" min="0" disabled={!editable} title="Транспорт за целия ред — обща сума"
+                  value={c.sumMode ? lines[i].delivery_total : ''} placeholder={c.hasBreakdown && c.delivery_sum ? fmtNum(c.delivery_sum, 2) : 'обща сума'} onChange={e => setL(i, 'delivery_total', e.target.value)} /></td>
                 <td className="n">{num(i, 'labour_days', 56)}</td><td className="n">{num(i, 'day_rate', 56)}</td>
                 <td className="n f">{c.hasBreakdown ? fmtMoney(c.labour_sum) : '—'}</td>
                 <td className="n f">{c.hasBreakdown ? fmtMoney(c.direct) : '—'}</td>
@@ -308,7 +322,7 @@ export function OfferEditor({ id }: { id: number }) {
 
   useEffect(() => {
     if (!o || !version) return;
-    setHead({ title: o.title, site_address: o.site_address || '', attention_to: version.attention_to || '', offer_date: version.offer_date || '', validity_months: version.validity_months ?? 1,
+    setHead({ title: o.title, site_address: o.site_address || '', attention_to: version.attention_to || '', attention_title: version.attention_title || '', offer_date: version.offer_date || '', validity_months: version.validity_months ?? 1,
       discount_pct: version.discount_pct ?? 0, notes: version.notes || '', execution_logic: version.execution_logic || '', crew_size: version.crew_size ?? '' });
     setSections(version.sections.map((s: any) => ({ key: String(s.id), title: s.title, description: s.description || '', footer: s.footer || '', alternative: !!s.alternative, image_document_id: s.image_document_id ?? null, image_url: s.image_url ?? null })));
     setLines(version.lines.map((l: any) => ({ ...l, section: l.section_id ? String(l.section_id) : '' })));
@@ -329,7 +343,9 @@ export function OfferEditor({ id }: { id: number }) {
 
   if (!o || !version) return <Loader state={offer}><div /></Loader>;
   const touch = () => setDirty(true);
-  const setL = (i: number, k: string, v: any) => { setLines(x => x.map((l, j) => j === i ? { ...l, [k]: v } : l)); touch(); };
+  // ТЪмния 7 т.10: transport is either per unit or one sum for the line — typing one clears the other
+  const setL = (i: number, k: string, v: any) => { setLines(x => x.map((l, j) => j !== i ? l : k === 'delivery_total' ? { ...l, delivery_total: v, delivery_cost: '' }
+    : k === 'delivery_cost' ? { ...l, delivery_cost: v, delivery_total: '' } : { ...l, [k]: v })); touch(); };
   const pickL = (i: number, p: Partial<Line>) => { setLines(x => x.map((l, j) => j === i ? { ...l, ...p } : l)); touch(); };
   const delL = (i: number) => { setLines(x => x.filter((_, j) => j !== i)); touch(); };
   const setH = (k: string, v: any) => { setHead(x => ({ ...x, [k]: v })); touch(); };
@@ -358,7 +374,7 @@ export function OfferEditor({ id }: { id: number }) {
     img.then((r: any) => {
       setSections(x => [...x, { key, title: it.name, description: specsText, footer: '', alternative: false,
         image_document_id: r?.document_id ?? null, image_url: r?.image_url ?? null }]);
-      setLines(x => [...x, { section: key, description: it.name, unit: 'бр.', qty: 1, material_cost: '', delivery_cost: '', labour_days: '', day_rate: '', install_cost: '', manual_price: '', ...defaults }]);
+      setLines(x => [...x, { section: key, description: it.name, unit: it.unit || 'бр.', qty: 1, material_cost: '', delivery_cost: '', labour_days: '', day_rate: '', install_cost: '', manual_price: '', ...defaults }]);
       touch();
     });
   };
@@ -440,7 +456,10 @@ export function OfferEditor({ id }: { id: number }) {
         <div className="doc-letterhead">
           <img className="doc-logo" src="/offer_logo.png" alt="" onError={e => (e.currentTarget.style.display = 'none')} />
           <div className="doc-head">
-            <div className="dh-row"><span className="dh-l">На вниманието на:</span><input disabled={!editable} value={head.attention_to || ''} placeholder={o.customer_name} onChange={e => setH('attention_to', e.target.value)} /></div>
+            <div className="dh-row"><span className="dh-l">На вниманието на:</span><input disabled={!editable} list="offer-head-contacts" value={head.attention_to || ''} placeholder={o.customer_name}
+              onChange={e => { const v = e.target.value; setH('attention_to', v); const c = (o.customer_contacts || []).find((x: any) => x.name === v); if (c?.position) setH('attention_title', c.position); }} />
+              <datalist id="offer-head-contacts">{(o.customer_contacts || []).map((c: any) => <option key={c.id} value={c.name}>{c.position || ''}</option>)}</datalist>
+              <span className="dh-l">Длъжност:</span><input disabled={!editable} value={head.attention_title || ''} placeholder="напр. КМЕТ" aria-label="Длъжност / титла" onChange={e => setH('attention_title', e.target.value)} /></div>
             <div className="dh-row"><span className="dh-l">Обект:</span><input disabled={!editable} value={head.title || ''} onChange={e => setH('title', e.target.value)} />
               <span className="dh-l">Адрес:</span><input disabled={!editable} value={head.site_address || ''} onChange={e => setH('site_address', e.target.value)} /></div>
             <div className="dh-row"><span className="dh-l">Оферта:</span><span className="dh-v">№ <b>{o.code}</b> /</span><input type="date" disabled={!editable} value={head.offer_date || ''} onChange={e => setH('offer_date', e.target.value)} />

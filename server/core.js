@@ -4,6 +4,7 @@ import { tx } from './db.js';
 import { humanEvent } from './human.js';
 import { recordLink } from './links.js';
 import { recipientsOf } from './routing.js';
+import { backfillContacts } from './contacts.js';
 
 export const DEPARTMENTS = [
   ['management', 'Управител', '#7c3aed'], ['offers', 'Оферти', '#2563eb'], ['contracts', 'Договори', '#0891b2'],
@@ -66,14 +67,40 @@ export function bootstrap(db) {
     for (const [k, v] of [['company_name', ''], ['currency', 'EUR'], ['vat_pct', '20'], ['exceptional_expense_limit', '1000'], ['extra_work_limit', '500'], ['overconsumption_tolerance_pct', '5'], ['overhead_pct', '3.5'], ['profit_pct', '30'], ['corporate_tax_pct', '10'],
       ['weather_rain_mm', '2'], ['weather_wind_ms', '10'], ['weather_min_temp', '5'], ['weather_refresh_hours', '3'], ['indirect_per_manday', '150'],
       ['terms_day0_convention', 'A'],
+      // ТЪмния 7: note categories until the operator gives his own (т.7 „ще ги дадем на следващ етап“); catalogue categories that are surfacings, in м² (т.11)
+      ['note_categories', 'Общи,Изпълнение'], ['surface_categories', 'flooring'],
       ['letter_tpl_1_bg', 'Тема: Packing details & Loading readiness – Order № {order_code} / {project_name}\nЗдравейте, във връзка с предстоящото организиране на транспорт по наша Поръчка № {order_code}, моля да ни изпратите актуален Packing List със следните детайли: 1. Брой палети/колети; 2. Точни габаритни размери (Д x Ш x В в см) и бруто тегло (кг) на всяко пале; 3. Точен адрес за товарене, лице за контакт и работно време на склада; 4. Изисквания за товарене (отстрани / отзад / с кран). Списък на позициите: {items}'],
       ['letter_tpl_1_en', 'Subject: Packing details & Loading readiness – Order № {order_code} / {project_name}\nHello, in connection with the upcoming transport under our Order № {order_code}, please send us the current Packing List with: 1. Number of pallets/parcels; 2. Exact dimensions (L x W x H in cm) and gross weight (kg) of each pallet; 3. Exact loading address, contact person and warehouse working hours; 4. Loading requirements (side / rear / crane). Item list: {items}'],
       ['letter_tpl_2_bg', 'Тема: Запитване за транспортна оферта – {loading_place} -> {project_address}\nЗдравейте, моля за оферта и транзитно време за транспорт на следната пратка: Товарно място: {supplier_address}; Разтоварно място: {project_address}; Готовност за товарене: {ready_date}; Описание на товара: {cargo}; Особености при разтоварване: {unloading}.'],
       ['letter_tpl_3_bg', 'Планирана доставка на обект {project_name} на дата {expected_date} за позиции: {items}. Превозвач: {carrier}, камион № {vehicle_plate}, контакт шофьор: {driver_contact}. Изискване за разтоварване: {unloading}.']]) set.run(k, v);   // working-day terms: 'A' Ден 0 not counted, 'B' Ден 0 counts as production day 1
+    backfillContacts(db);
+    padelTurfInSquareMetres(db);
     // schedules signed before rates were stored on them keep the rate they were agreed under; a later setting change must not move them
     db.prepare(`UPDATE contract_payments SET vat_pct = v.rate, gross = ROUND(amount * (1 + v.rate / 100.0), 2) FROM (SELECT CAST(value AS REAL) AS rate FROM settings WHERE key = 'vat_pct') v
       WHERE vat_pct IS NULL AND amount IS NOT NULL AND contract_id IN (SELECT id FROM contracts WHERE status = 'signed')`).run();
   });
+}
+
+/** ADHOC — needs operator approval (ТЪмния 7 т.11, 11.12.2026): the padel templates price the court's turf as „1 бр × 2530“.
+ *  Surfacings are offered in м², so that line becomes the court's 200 м² (10 × 20 m) with every per-unit amount ÷ 200 —
+ *  the line total does not change. Once, behind the settings flag below; a template edited in the app afterwards is left alone.
+ *  To undo: edit the line in „Шаблони“ back to 1 бр. */
+const PADEL_COURT_M2 = 200;
+export function padelTurfInSquareMetres(db) {
+  if (db.prepare("SELECT 1 FROM settings WHERE key = 'migr_padel_turf_m2'").get()) return;
+  const per = ['material_cost', 'delivery_cost', 'install_cost', 'manual_price', 'unit_price', 'unit_cost', 'labour_days'];
+  const r = v => Math.round((v + Number.EPSILON) * 10000) / 10000;
+  for (const t of db.prepare("SELECT id, lines FROM offer_templates WHERE family = 'Padel'").all()) {
+    let lines; try { lines = JSON.parse(t.lines); } catch { continue; }
+    let changed = false;
+    for (const l of lines) if (/тревна настилка/i.test(l.description || '') && /^бр\.?$/.test(String(l.unit || '').trim()) && Number(l.qty) === 1) {
+      l.unit = 'м²'; l.qty = PADEL_COURT_M2;
+      for (const k of per) if (l[k] !== undefined && l[k] !== null && l[k] !== '' && Number.isFinite(Number(l[k]))) l[k] = r(Number(l[k]) / PADEL_COURT_M2);
+      changed = true;
+    }
+    if (changed) db.prepare('UPDATE offer_templates SET lines = ?, row_version = row_version + 1 WHERE id = ?').run(JSON.stringify(lines), t.id);
+  }
+  db.prepare("INSERT INTO settings(key, value) VALUES ('migr_padel_turf_m2', datetime('now'))").run();
 }
 
 export const setting = (db, key, dflt = null) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? dflt;

@@ -5,7 +5,10 @@ import { CustomerForm } from './Customers';
 export { OfferEditor } from './OfferEditor';
 
 function NewOffer({ customers, inquiry, onClose, reloadCustomers }: { customers: any[]; inquiry?: any; onClose: () => void; reloadCustomers: () => void }) {
-  const f = useForm({ customer_id: inquiry?.customer_id || '', title: inquiry?.title || '', site_address: inquiry?.site_address || '', attention_to: '', validity_months: 1, inquiry_id: inquiry?.id || null });
+  const f = useForm({ customer_id: inquiry?.customer_id || '', title: inquiry?.title || '', site_address: inquiry?.site_address || '', attention_to: '', attention_title: '', validity_months: 1, inquiry_id: inquiry?.id || null });
+  // ТЪмния 7 т.8/9: the client's contacts — picking one fills „На вниманието на“ and the position after it
+  const contacts: any[] = customers.find(c => String(c.id) === String(f.v.customer_id))?.contacts || [];
+  const pickContact = (name: string) => { f.set('attention_to', name); const c = contacts.find(x => x.name === name); if (c?.position) f.set('attention_title', c.position); };
   const [newCustomer, setNewCustomer] = useState(false);
   const { run, busy } = useAction();
   const save = () => run(async () => { const o = await api.post('/offers', f.v); onClose(); navigate(`/offers/${o.id}`); });
@@ -17,7 +20,9 @@ function NewOffer({ customers, inquiry, onClose, reloadCustomers }: { customers:
         <button onClick={() => setNewCustomer(true)}>Нов</button></div></Field>
       <Field label="Обект (заглавие)" full><input {...f.bind('title')} /></Field>
       <Field label="Адрес на обекта" full><input {...f.bind('site_address')} /></Field>
-      <Field label="На вниманието на"><input {...f.bind('attention_to')} /></Field>
+      <Field label="На вниманието на"><input list="offer-contacts" value={f.v.attention_to} onChange={e => pickContact(e.target.value)} placeholder={contacts.length ? 'изберете лице или напишете' : ''} />
+        <datalist id="offer-contacts">{contacts.map(c => <option key={c.id} value={c.name}>{c.position || ''}</option>)}</datalist></Field>
+      <Field label="Длъжност / титла"><input {...f.bind('attention_title')} placeholder="напр. КМЕТ" /></Field>
       <Field label="Валидност (месеци)"><input type="number" min="1" step="1" {...f.bind('validity_months')} /></Field>
     </div>
     {newCustomer && <CustomerForm onClose={() => setNewCustomer(false)} onSaved={c => { reloadCustomers(); f.set('customer_id', c.id); }} />}

@@ -166,7 +166,9 @@ export function Accounting() {
       {write && <div className="row" style={{ marginBottom: 10 }}><button className="primary sm" onClick={() => setModal({ kind: 'accommodation' })}>+ Нов запис</button></div>}
       <Card pad={false}><Loader state={accommodations}><Table focus={tab === 'accommodations' ? focus : null} rows={accommodations.data || []} empty={<Empty title="Няма записи">Настаняването на работниците се води по обект.</Empty>} cols={[
         { key: 'pj', title: 'Обект', render: (r: any) => <>{r.project_code} — {r.project_name}</> },
-        { key: 'place', title: 'Място' }, { key: 'address', title: 'Адрес' },
+        { key: 'place', title: 'Хотел' }, { key: 'address', title: 'Адрес' },
+        { key: 'location', title: 'Локация', render: (r: any) => r.location ? (/^https?:/i.test(r.location) ? <a href={r.location} target="_blank" rel="noreferrer">карта ↗</a> : r.location) : '' },
+        { key: 'phone', title: 'Телефон на хотела' },
         { key: 'date_from', title: 'От', render: (r: any) => fmtDate(r.date_from) }, { key: 'date_to', title: 'До', render: (r: any) => fmtDate(r.date_to) },
         { key: 'beds', title: 'Легла', num: true }, { key: 'cost_per_night', title: `Цена/нощ, ${cur}`, num: true, render: (r: any) => money(r.cost_per_night, cur) },
         { key: 'payment_method', title: 'Плащане' }, { key: 'parking', title: 'Паркиране' }, { key: 'workers', title: 'Работници' },
@@ -349,10 +351,10 @@ function RequestForm({ projects, pid, onClose, onDone }: { projects: any[]; pid:
 function AccommodationForm({ projects, pid, row, onClose, onDone }: { projects: any[]; pid: string; row?: any; onClose: () => void; onDone: () => void }) {
   const { run, busy } = useAction();
   const edit = !!row;
-  const f = useForm({ project_id: row ? String(row.project_id) : pid, place: row?.place || '', address: row?.address || '', date_from: row?.date_from || '', date_to: row?.date_to || '',
+  const f = useForm({ project_id: row ? String(row.project_id) : pid, place: row?.place || '', address: row?.address || '', location: row?.location || '', phone: row?.phone || '', date_from: row?.date_from || '', date_to: row?.date_to || '',
     beds: row?.beds != null ? String(row.beds) : '', cost_per_night: row?.cost_per_night != null ? String(row.cost_per_night) : '', payment_method: row?.payment_method || '', parking: row?.parking || '', workers: row?.workers || '', note: row?.note || '' });
   const save = () => run(async () => {
-    const body: any = { place: f.v.place, address: f.v.address || undefined, date_from: f.v.date_from || undefined, date_to: f.v.date_to || undefined,
+    const body: any = { place: f.v.place, address: f.v.address || (edit ? '' : undefined), location: f.v.location || (edit ? '' : undefined), phone: f.v.phone || (edit ? '' : undefined), date_from: f.v.date_from || undefined, date_to: f.v.date_to || undefined,
       beds: f.v.beds === '' ? undefined : Number(f.v.beds), cost_per_night: f.v.cost_per_night === '' ? undefined : Number(f.v.cost_per_night),
       payment_method: f.v.payment_method || undefined, parking: f.v.parking || undefined, workers: f.v.workers || undefined, note: f.v.note || undefined };
     if (edit) await api.patch(`/accommodations/${row.id}`, { ...body, row_version: row.row_version });
@@ -362,8 +364,10 @@ function AccommodationForm({ projects, pid, row, onClose, onDone }: { projects: 
   return <Modal title={edit ? 'Настаняване — редакция' : 'Нов запис за настаняване'} onClose={onClose} footer={<><button className="ghost" onClick={onClose}>Отказ</button><button className="primary" disabled={busy || !f.v.project_id || !f.v.place} onClick={save}>Запази</button></>}>
     <div className="form c2">
       <ProjSelect projects={projects} value={f.v.project_id} onChange={v => f.set('project_id', v)} current={row} />
-      <Field label="Място"><input {...f.bind('place')} required /></Field>
-      <Field label="Адрес"><input {...f.bind('address')} /></Field>
+      <Field label="Хотел (име)"><input {...f.bind('place')} required placeholder="напр. Хотел Рила" /></Field>
+      <Field label="Адрес на хотела"><input {...f.bind('address')} /></Field>
+      <Field label="Локация"><input {...f.bind('location')} placeholder="линк към картата или координати" /></Field>
+      <Field label="Телефон на хотела"><input {...f.bind('phone')} inputMode="tel" /></Field>
       <Field label="Настаняване от"><input type="date" {...f.bind('date_from')} /></Field>
       <Field label="Настаняване до"><input type="date" {...f.bind('date_to')} /></Field>
       <Field label="Легла"><input type="number" min="0" {...f.bind('beds')} /></Field>

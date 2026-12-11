@@ -1,5 +1,58 @@
 # Changelog
 
+## 2026-12-11 — „ТЪмния 7“: бележки с история, нощувки и втори адрес в „Клиент и обект“, клиенти-общини с много лица, длъжност в офертата, транспорт като сума, настилки в м²
+- **Task:** the operator attached „ТЪмния 7“ (11 points) with the contract and logistics specs: „всичко от прикачените файлове да е факт, живо и работещо“, „нищо не ме питай“. Open choices were decided by default and written down in `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`. This entry is package 1 of 4.
+- **т.1/7 — notes with their history, by category:**
+  - New table `project_notes`. Notes are only appended, never edited or deleted, so the list is the history.
+  - A „Бележки“ card in „Клиент и обект“ with a category filter. Each note also goes on the timeline (`project.note_added`, timeline only).
+  - Categories come from the setting `note_categories` („Настройки → Фирма и параметри“). The default is „Общи, Изпълнение“ until the operator gives his own (т.7: „ще ги дадем на следващ етап“).
+- **т.6 — an execution note stays with the element:**
+  - A note on a КС line keeps the line's element: the СМР type, else the product, else the code, else the description (`elementKey`).
+  - Every later project with the same element shows the note on that line, marked „от PRJ-…“.
+  - The brigade (progress write) may add these notes.
+- **т.5 — „Изпълнение“ shows the КС like „КС и рецепти“:** one КС table serves both tabs (number, picture, tech note, offer origin, materials, done and %). In „Изпълнение“ it adds the column „Бележки по изпълнение“.
+- **т.2/4 — stays on the site card:**
+  - `accommodations` gains `location` and `phone`. „Място“ is now „Хотел“ in Счетоводство, Финанси and the change requests.
+  - A new read route `/api/projects/:id/accommodations` uses the project's rights. Price and payment are hidden without „Финанси“.
+  - A „Нощувки“ card in „Клиент и обект“.
+- **т.3 — a second address:**
+  - `projects.alt_address`, `alt_address_kind` (обект/склад/друго), `alt_latitude` and `alt_longitude`.
+  - Coordinates must come both or none, in range. A map link.
+  - A change counts as „Променени данни на обекта“.
+- **т.8 — a title after „На вниманието на“:**
+  - `offer_versions.attention_title`, in the new-offer dialog and in the offer head.
+  - Printed, in the Excel and in the export as „Иван Петров – КМЕТ“ (`attentionOf`, one reader for all three). A new version keeps it.
+  - Picking one of the client's contacts fills the name and the position.
+- **т.9 — clients:**
+  - Kinds `municipality` and `other`, checked on the server.
+  - New table `customer_contacts` (name, position, phone, e-mail), one write path (`server/contacts.js`) used by Клиенти and by the site card.
+  - The old flat fields stay equal to the first contact, so older readers keep working.
+  - Clients saved before this get their one contact copied once (`backfillContacts`).
+- **т.10 — transport as one sum:**
+  - `offer_lines.delivery_total`. When it is typed, per unit = sum ÷ quantity: in `pricing.js` (`deliveryPerUnit`) and in the editor.
+  - The per-unit figure is stored for the Excel. A new version copies the sum.
+  - In the sheet, „Σ дост.“ is now an input. Typing one figure clears the other.
+- **т.11 — surfacings in м²:**
+  - A catalogue item enters the offer with its template's unit. Without a template, the categories in the setting `surface_categories` (default `flooring`) come in м². Everything else comes in pieces (`catalogUnits`). Before this, every catalogue item came in as „бр.“.
+  - A line that says „настилк…“ and is not in м² gets a marker and shows in the check before sending.
+  - **ADHOC — needs operator approval:**
+    - The padel templates priced the court's turf as „1 бр × 2530“. It is now „200 м² × 12,65“ (a court is 10 × 20 m), so the line total is the same.
+    - This ran once, behind the setting `migr_padel_turf_m2` (`padelTurfInSquareMetres`).
+    - To undo: edit the line in the template.
+- **Verified:**
+  - `test/tumnia7.test.mjs`: 8 tests. All 8 failed on the old code and pass now.
+  - The full suite, tsc and the build pass.
+  - Browser at 1440 px on a temp server:
+    - Notes added and filtered.
+    - An execution note from project 1 shows on project 2's line.
+    - Stays with hotel, location and phone.
+    - The second address with a map link.
+    - The client form with 3 contacts saved.
+    - The offer head shows „Длъжност: КМЕТ“. Print: „Иван Петров – КМЕТ“.
+    - Transport sum 120 at quantity 10 gives 12 per unit.
+    - A surfacing in „бр.“ is flagged. A catalogue surfacing is in м².
+    - No console errors.
+
 ## 2026-12-11 — Договорът в екрана: четецът на анекси — само отворени числа (решение); Word се чете в отделна нишка
 - **Cause:** the reader of 12-10 still gave a number the term of the words near it. The second review found 18 wrong readings in both directions (wrong proposals and real terms lost), and three rounds of word lists did not converge. Operator choice „А — познати форми“ (`ДИЗАЙН-ЧЕТЕЦ-ПОЗНАТИ-ФОРМИ-2026-12-10.md`), with the one extra form „се удължава / се намалява до N“.
 - **Fix — the reader proposes only from known forms (`routes_brigade.js annexTerms`, `partsOf`):**

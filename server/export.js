@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import sharp from 'sharp';
 import { need, can } from './core.js';
 import { offerDocument } from './print.js';
-import { priceLine } from './pricing.js';
+import { priceLine, attentionOf } from './pricing.js';
 
 const money = '#,##0.00';
 /** data:URI -> PNG buffer + natural size. xlsx can't embed webp, so everything is re-encoded once per offer. */
@@ -39,7 +39,7 @@ export async function offerWorkbook(db, offerId, versionNo, withCosts) {
   };
   ws.addRow([]); ws.addRow([]); ws.addRow([]);
   const date = s => s ? s.slice(0, 10).split('-').reverse().join('.') : '';
-  for (const [k, val] of [['На вниманието на:', v.attention_to || o.customer_name], ['Обект:', o.title + (o.site_address ? ', ' + o.site_address : '')], ['Оферта:', `№ ${o.code} / ${date(v.offer_date)}`],
+  for (const [k, val] of [['На вниманието на:', attentionOf(v, o)], ['Обект:', o.title + (o.site_address ? ', ' + o.site_address : '')], ['Оферта:', `№ ${o.code} / ${date(v.offer_date)}`],
     ['Валидна до:', date(d.totals.valid_until)], ['Съставил:', d.owner?.full_name || ''], ['Тел. за връзка:', d.owner?.phone || '']]) {
     const r = ws.addRow([k, '', val]); ws.mergeCells(r.number, 1, r.number, 2); ws.mergeCells(r.number, 3, r.number, 6); r.getCell(1).font = { bold: true };
   }

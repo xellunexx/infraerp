@@ -10,6 +10,7 @@ import { deliveryCols } from './Logistics';
 import { Gantt } from '../Gantt';
 import { ContractCalendar } from '../Calendar';
 import { MaterialsEditor, cleanMats, type Mat } from './Materials';
+import { ContactsEditor, contactRows, cleanRows, CUSTOMER_KIND, type Contact } from './Customers';
 import { Card, DeptBadge, Empty, Field, Kpi, Link, Loader, Modal, NewVersionButton, Progress, Status, Table, Tabs, navigate, useAction, useCan, useCurrency, useForm, useLoad, useMessages, usePath, VersionLinks, useFocus } from '../ui';
 
 const PLANNED = ['Технически спецификации', 'Склад'];
@@ -235,7 +236,9 @@ export function ProjectCard({ id }: { id: number }) {
 
     {/* Тъмния 3 т.7: the client is one horizontal strip; the space below goes to the site's own fields, full width */}
     {tab === 'customer' && <div className="grid">
-      <ClientCard d={d} write={write} busy={busy} onSave={b => run(async () => { await api.patch(`/projects/${id}/customer-contact`, { ...b, row_version: d.customer.row_version }); await p.reload(); }, 'Данните за контакт са записани')} />
+      <ClientCard d={d} write={write} busy={busy} onSave={b => run(async () => { await api.patch(`/projects/${id}/customer-contact`, { ...b, row_version: d.customer.row_version }); await p.reload(); }, 'Лицата за контакт са записани')} />
+      <NotesCard pid={id} write={write || can('progress', 'write')} />
+      <StaysCard pid={id} />
       <SiteForm d={d} write={write} busy={busy} onSave={b => patch(b, 'Данните за обекта са записани')} />
     </div>}
 
@@ -254,7 +257,7 @@ export function ProjectCard({ id }: { id: number }) {
       { key: 'sentence', title: 'Какво', render: r => <><b>{r.sentence}</b>{(r.changes || []).length ? <ul className="small changes">{r.changes.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul> : null}</> }]} /></Loader></Card>}
 
     {tab === 'schedule' && <ScheduleTab sched={sched} pid={id} />}
-    {tab === 'progress' && <ProgressTab prog={prog} pid={id} />}
+    {tab === 'progress' && <ProgressTab prog={prog} pid={id} d={d} onSaved={() => p.reload()} />}
     {tab === 'logistics' && <LogisticsTab logi={logi} pid={id} />}
     {tab === 'tasks' && <TasksTab tasks={tasks} pid={id} />}
     {tab === 'docs' && <DocsTab docs={docs} pid={id} write={can('documents', 'write')} />}
@@ -269,26 +272,71 @@ export function ProjectCard({ id }: { id: number }) {
 function ClientCard({ d, write, busy, onSave }: { d: any; write: boolean; busy: boolean; onSave: (b: any) => void }) {
   const c = d.customer;
   const [edit, setEdit] = useState(false);
-  const f = useForm({ contact_person: c.contact_person || '', phone: c.phone || '', email: c.email || '' });
-  useEffect(() => { f.setV({ contact_person: c.contact_person || '', phone: c.phone || '', email: c.email || '' }); setEdit(false); }, [c.contact_person, c.phone, c.email]);
+  const [rows, setRows] = useState<Contact[]>(() => contactRows(c));
+  useEffect(() => { setRows(contactRows(c)); setEdit(false); }, [c.row_version, JSON.stringify(c.contacts || [])]);
+  const list = contactRows(c);
   return <Card title={`Клиент ${c.code}`} actions={write && (edit
-    ? <><button className="ghost sm" disabled={busy} onClick={() => setEdit(false)}>Отказ</button><button className="primary sm" disabled={busy} onClick={() => onSave(f.v)}>Запис</button></>
-    : <button className="sm" onClick={() => setEdit(true)}>✎ Контакти</button>)}>
+    ? <><button className="ghost sm" disabled={busy} onClick={() => { setRows(contactRows(c)); setEdit(false); }}>Отказ</button><button className="primary sm" disabled={busy} onClick={() => onSave({ contacts: cleanRows(rows) })}>Запис</button></>
+    : <button className="sm" onClick={() => { if (!rows.length) setRows([{ name: '', position: '', phone: '', email: '' }]); setEdit(true); }}>✎ Лица за контакт</button>)}>
     <div className="kv-strip">
-      <div><div className="k">Име</div><div className="v">{c.name}</div></div>
-      <div><div className="k">ЕИК / ДДС №</div><div className="v">{c.vat_no || '—'}</div></div>
+      <div><div className="k">{CUSTOMER_KIND[c.kind] || 'Клиент'}</div><div className="v">{c.name}</div></div>
+      <div><div className="k">{c.kind === 'municipality' ? 'БУЛСТАТ' : 'ЕИК / ДДС №'}</div><div className="v">{c.vat_no || '—'}</div></div>
       <div><div className="k">Адрес</div><div className="v">{c.address || '—'}</div></div>
-      {edit ? <>
-        <Field label="Лице за контакт"><input {...f.bind('contact_person')} autoFocus /></Field>
-        <Field label="Телефон"><input {...f.bind('phone')} /></Field>
-        <Field label="Имейл"><input type="email" {...f.bind('email')} /></Field>
-      </> : <>
-        <div><div className="k">Лице за контакт</div><div className="v">{c.contact_person || '—'}</div></div>
-        <div><div className="k">Телефон</div><div className="v">{c.phone || '—'}</div></div>
-        <div><div className="k">Имейл</div><div className="v">{c.email || '—'}</div></div>
-      </>}
+      {!edit && (list.length ? list.map((x, i) => <div key={i}><div className="k">{x.position || (i === 0 ? 'Лице за контакт' : 'Друго лице')}</div>
+        <div className="v">{x.name}{x.phone ? <> · <a href={`tel:${x.phone}`}>{x.phone}</a></> : null}{x.email ? <> · <a href={`mailto:${x.email}`}>{x.email}</a></> : null}</div></div>)
+        : <div><div className="k">Лице за контакт</div><div className="v">—</div></div>)}
     </div>
-    <p className="muted small" style={{ marginBottom: 0 }}>{edit ? 'Промяната важи за всички обекти на този клиент и се записва в историята. Име, ЕИК и адрес се променят в „Клиенти“.' : 'Данните се поддържат в „Клиенти“ и се виждат еднакво във всички модули.'}</p>
+    {edit && <div style={{ marginTop: 10 }}><ContactsEditor rows={rows} onChange={setRows} disabled={busy} /></div>}
+    <p className="muted small" style={{ marginBottom: 0 }}>{edit ? 'Промяната важи за всички обекти на този клиент и се записва в историята. Първото лице е основното. Име, ЕИК и адрес се променят в „Клиенти“.' : 'Данните се поддържат в „Клиенти“ и се виждат еднакво във всички модули.'}</p>
+  </Card>;
+}
+
+// ТЪмния 7 т.1/7: free notes on the project, kept as their history (never edited or deleted), filtered by category
+function NotesCard({ pid, write }: { pid: number; write: boolean }) {
+  const n = useLoad<any>(`/projects/${pid}/notes`);
+  const { run, busy } = useAction();
+  const [cat, setCat] = useState('');
+  const [draft, setDraft] = useState({ category: '', body: '' });
+  const cats: string[] = n.data?.categories || [];
+  const all: any[] = n.data?.notes || [];
+  const shown = all.filter(x => !cat || x.category === cat);
+  const used = [...new Set([...cats, ...all.map(x => x.category)])];
+  const add = () => run(async () => { await api.post(`/projects/${pid}/notes`, { category: draft.category || cats[0], body: draft.body }); setDraft(x => ({ ...x, body: '' })); await n.reload(); }, 'Бележката е записана');
+  return <Card title="Бележки" actions={<span className="muted small">историята не се трие — всяка бележка остава с дата и автор</span>}>
+    <Loader state={n}><>
+      {write && <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap', gap: 8, marginBottom: 10 }}>
+        <select aria-label="Категория на бележката" value={draft.category || cats[0] || ''} onChange={e => setDraft(x => ({ ...x, category: e.target.value }))} style={{ maxWidth: 180 }}>
+          {cats.map(c => <option key={c} value={c}>{c}</option>)}</select>
+        <textarea aria-label="Текст на бележката" placeholder="Свободна бележка за обекта…" value={draft.body} onChange={e => setDraft(x => ({ ...x, body: e.target.value }))} style={{ minHeight: 38 }} />
+        <button className="primary" disabled={busy || !draft.body.trim()} onClick={add}>Добави</button></div>}
+      <div className="row" style={{ gap: 6, marginBottom: 8 }} role="group" aria-label="Филтър по категория">
+        <button className={'sm' + (cat ? ' ghost' : '')} aria-pressed={!cat} onClick={() => setCat('')}>Всички ({all.length})</button>
+        {used.map(c => <button key={c} className={'sm' + (cat === c ? '' : ' ghost')} aria-pressed={cat === c} onClick={() => setCat(c)}>{c} ({all.filter(x => x.category === c).length})</button>)}
+      </div>
+      {shown.length === 0 ? <Empty title="Няма бележки">{write ? 'Напишете първата бележка по-горе.' : ''}</Empty> : <ul className="timeline">{shown.map(x => <li key={x.id}>
+        <div className="muted small">{fmtDateTime(x.created_at)} · {x.created_by_name || '—'}</div>
+        <div><span className="badge">{x.category}</span>{x.line_description ? <span className="muted small"> към ред „{x.line_description}“</span> : null}
+          <div style={{ whiteSpace: 'pre-wrap', marginTop: 2 }}>{x.body}</div></div></li>)}</ul>}
+    </></Loader>
+  </Card>;
+}
+
+// ТЪмния 7 т.2/4: the stays Accounting keeps, on the site card — hotel, address, location, phone (the price only for finance)
+function StaysCard({ pid }: { pid: number }) {
+  const a = useLoad<any[]>(`/projects/${pid}/accommodations`);
+  const can = useCan();
+  const cur = useCurrency();
+  const rows = a.data || [];
+  const money = rows.some(r => r.cost_per_night != null);
+  return <Card title="Нощувки" pad={false} actions={can('finance', 'write') && <a onClick={() => navigate(`/accounting?tab=accommodations&pid=${pid}`)}>Въвежда се в „Счетоводство“ →</a>}>
+    <Loader state={a}><Table rows={rows} empty={<Empty title="Няма нощувки">Счетоводството въвежда настаняването по обекта.</Empty>} cols={[
+      { key: 'place', title: 'Хотел', render: (r: any) => <b>{r.place}</b> }, { key: 'address', title: 'Адрес' },
+      { key: 'location', title: 'Локация', render: (r: any) => r.location ? (/^https?:/i.test(r.location) ? <a href={r.location} target="_blank" rel="noreferrer">карта ↗</a> : r.location) : '—' },
+      { key: 'phone', title: 'Телефон', render: (r: any) => r.phone ? <a href={`tel:${r.phone}`}>{r.phone}</a> : '—' },
+      { key: 'date_from', title: 'От – до', render: (r: any) => `${fmtDate(r.date_from)} – ${fmtDate(r.date_to)}` },
+      { key: 'beds', title: 'Легла', num: true }, { key: 'workers', title: 'Работници' }, { key: 'parking', title: 'Паркиране' },
+      ...(money ? [{ key: 'cost_per_night', title: `Цена/нощ, ${cur}`, num: true, render: (r: any) => fmtMoney(r.cost_per_night) }] : []),
+    ]} /></Loader>
   </Card>;
 }
 
@@ -297,9 +345,12 @@ function SiteForm({ d, write, busy, onSave }: { d: any; write: boolean; busy: bo
   const f = useForm({ site_address: d.site_address || '', access_notes: d.access_notes || '', unloading_notes: d.unloading_notes || '', storage_notes: d.storage_notes || '', parking_notes: d.parking_notes || '',
     courier_office: d.courier_office || '', courier_pallets: d.courier_pallets ? 1 : 0,
     q_gps: q.gps_link || '', q_phones: q.phones || '', q_machinery: q.machinery || '', q_electricity: q.electricity || '', q_el_distance: q.electricity_distance || '', q_el_verified: q.electricity_verified ? 1 : 0,
-    q_water: q.water || '', q_water_distance: q.water_distance || '', q_waste: q.waste_container || '', q_pallet_addr: q.pallet_office_address || '', q_pallet_loc: q.pallet_office_location || '' });
+    q_water: q.water || '', q_water_distance: q.water_distance || '', q_waste: q.waste_container || '', q_pallet_addr: q.pallet_office_address || '', q_pallet_loc: q.pallet_office_location || '',
+    alt_address: d.alt_address || '', alt_address_kind: d.alt_address_kind || '', alt_latitude: d.alt_latitude ?? '', alt_longitude: d.alt_longitude ?? '' });
+  const altMap = f.v.alt_latitude !== '' && f.v.alt_longitude !== '' ? `https://www.google.com/maps?q=${f.v.alt_latitude},${f.v.alt_longitude}` : '';
   const save = () => onSave({ site_address: f.v.site_address, access_notes: f.v.access_notes, unloading_notes: f.v.unloading_notes, storage_notes: f.v.storage_notes,
     parking_notes: f.v.parking_notes, courier_office: f.v.courier_office, courier_pallets: Number(f.v.courier_pallets),
+    alt_address: f.v.alt_address, alt_address_kind: f.v.alt_address_kind, alt_latitude: f.v.alt_latitude, alt_longitude: f.v.alt_longitude,
     site_questionnaire: { ...q, gps_link: f.v.q_gps || null, phones: f.v.q_phones || null, machinery: f.v.q_machinery || null,
       electricity: f.v.q_electricity || null, electricity_distance: f.v.q_el_distance || null, electricity_verified: Number(f.v.q_el_verified) === 1 || null,
       water: f.v.q_water || null, water_distance: f.v.q_water_distance || null, waste_container: f.v.q_waste || null,
@@ -308,6 +359,11 @@ function SiteForm({ d, write, busy, onSave }: { d: any; write: boolean; busy: bo
     <Field label="Адрес на обекта" full><input {...f.bind('site_address')} disabled={!write} /></Field>
     <Field label="GPS локация (линк)"><input {...f.bind('q_gps')} disabled={!write} placeholder="https://maps…" /></Field>
     <Field label="Телефони на обекта"><input {...f.bind('q_phones')} disabled={!write} placeholder="няколко, със запетая" /></Field>
+    <Field label="Втори адрес" full><input {...f.bind('alt_address')} disabled={!write} placeholder="втори обект, склад или друго място" /></Field>
+    <Field label="Какво е вторият адрес"><select {...f.bind('alt_address_kind')} disabled={!write}><option value="">— изберете —</option><option value="site">Обект</option><option value="warehouse">Склад</option><option value="other">Друго</option></select></Field>
+    <Field label="Втори адрес — ширина"><input {...f.bind('alt_latitude')} disabled={!write} inputMode="decimal" placeholder="напр. 42.6977" /></Field>
+    <Field label="Втори адрес — дължина"><input {...f.bind('alt_longitude')} disabled={!write} inputMode="decimal" placeholder="напр. 23.3219" />
+      {altMap && <a className="small" href={altMap} target="_blank" rel="noreferrer">отвори на картата ↗</a>}</Field>
     <Field label="Достъп до обекта" full><textarea {...f.bind('access_notes')} disabled={!write} /></Field>
     <Field label="Разтоварване"><textarea {...f.bind('unloading_notes')} disabled={!write} /></Field>
     <Field label="Съхранение на материали"><textarea {...f.bind('storage_notes')} disabled={!write} /></Field>
@@ -386,7 +442,7 @@ function FinanceTab({ pid }: { pid: number }) {
         { key: 'code', title: '№' }, { key: 'payee', title: 'Получател' }, { key: 'category', title: 'Категория' },
         { key: 'amount', title: 'Сума', num: true, render: (r: any) => m(r.amount) }, { key: 'status', title: '', render: (r: any) => <Status value={r.status} /> }]} /></Card>
       <Card title="Настаняване" pad={false}><Table rows={d.accommodations} empty={<Empty title="Няма записи" />} cols={[
-        { key: 'place', title: 'Място' }, { key: 'date_from', title: 'От–до', render: (r: any) => `${fmtDate(r.date_from)} – ${fmtDate(r.date_to)}` },
+        { key: 'place', title: 'Хотел' }, { key: 'date_from', title: 'От–до', render: (r: any) => `${fmtDate(r.date_from)} – ${fmtDate(r.date_to)}` },
         { key: 'beds', title: 'Легла', num: true }, { key: 'cost_per_night', title: 'Цена/нощ', num: true, render: (r: any) => m(r.cost_per_night) }]} /></Card>
     </div>
     <div className="row" style={{ marginTop: 14 }}><Link to={`/accounting?pid=${pid}`}>Отвори в Счетоводство →</Link></div>
@@ -407,16 +463,10 @@ function ScheduleTab({ sched, pid }: { sched: any; pid: number }) {
     </Card></Loader>;
 }
 
-function ProgressTab({ prog, pid }: { prog: any; pid: number }) {
-  const lines: any[] = prog.data?.lines || [];
+function ProgressTab({ prog, pid, d, onSaved }: { prog: any; pid: number; d: any; onSaved: () => void }) {
   const entries: any[] = prog.data?.entries || [];
   return <Loader state={prog}>
-    <Card title="Изпълнение по редове" pad={false} actions={<span className="muted small">ред → отчет в Технически</span>}><Table rows={lines} onRow={() => navigate(`/technical/${pid}?tab=progress`)} empty={<Empty title="Няма редове" />} cols={[
-      { key: 'description', title: 'Ред' }, { key: 'unit', title: 'Мярка', width: 60 },
-      { key: 'qty', title: 'Договорено', num: true, render: (r: any) => fmtNum(r.qty) },
-      { key: 'done_qty', title: 'Извършено', num: true, render: (r: any) => <>{fmtNum(r.done_qty)}{r.qty > 0 && r.done_qty > r.qty ? <div><span className="badge bad">над договора +{fmtNum(r.done_qty - r.qty, 3)}</span></div> : null}</> },
-      { key: 'pct', title: '%', width: 130, render: (r: any) => r.pct != null ? <div className="row" style={{ flexWrap: 'nowrap' }}><Progress pct={r.pct} /><span className="small num" style={{ width: 40 }}>{r.pct}%</span></div> : '—' },
-    ]} /></Card>
+    <LinesTab d={d} onSaved={onSaved} progress />
     <Card title="Дневни отчети" pad={false} actions={<Link to={`/technical/${pid}`}>Въведи отчет →</Link>}><Table rows={entries} onRow={(r: any) => navigate(`/technical/${pid}?tab=progress&focus=${r.id}`)} empty={<Empty title="Няма отчети" />} cols={[
       { key: 'work_date', title: 'Дата', render: (r: any) => fmtDate(r.work_date) }, { key: 'line_description', title: 'Ред' },
       { key: 'qty', title: 'Кол-во', num: true, render: (r: any) => <span className={r.voided ? 'muted' : ''} style={r.voided ? { textDecoration: 'line-through' } : {}}>{fmtNum(r.qty)} {r.unit}</span> },
@@ -541,11 +591,19 @@ function UrgencyCard({ pid, u, onSaved }: { pid: number; u: any; onSaved: () => 
 }
 
 /** КС: every line as in the offer (picture, description, instruction), its quantities and the materials it needs (т.21, 23). */
-function LinesTab({ d, onSaved }: { d: any; onSaved: () => void }) {
+function LinesTab({ d, onSaved, progress = false }: { d: any; onSaved: () => void; progress?: boolean }) {
   const can = useCan();
   const write = can('technical', 'write') || can('contracts', 'write');
+  const noteWrite = can('projects', 'write') || can('progress', 'write');
   const [edit, setEdit] = useState<any>(null);
-  return <Card title="Количествено-стойностна сметка (КС) — договорни количества и материали" pad={false} actions={<a onClick={() => navigate(`/projects/${d.id}?tab=schedule`)}>Линеен график →</a>}>
+  const [noteFor, setNoteFor] = useState<any>(null);
+  const notes = useLoad<any>(progress ? `/projects/${d.id}/notes` : null);
+  const lineNotes = (id: number): any[] => notes.data?.line_notes?.[id] || [];
+  const noteCol = progress ? [{ key: 'notes', title: 'Бележки по изпълнение', render: (r: any) => <>{lineNotes(r.id).length ? <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>{lineNotes(r.id).map((n: any) =>
+    <li key={n.id} style={{ whiteSpace: 'pre-wrap' }}>{n.body} <span className="muted">— {fmtDate(n.created_at)}{n.created_by_name ? ', ' + n.created_by_name : ''}{n.here ? '' : ` · от ${n.project_code}`}</span></li>)}</ul>
+    : <span className="muted small">няма</span>}{noteWrite && <div><button className="ghost sm" onClick={e => { e.stopPropagation(); setNoteFor(r); }}>+ бележка</button></div>}</> }] : [];
+  return <Card title={progress ? 'Изпълнение по КС — договорни количества, извършено и бележки' : 'Количествено-стойностна сметка (КС) — договорни количества и материали'} pad={false}
+    actions={progress ? <Link to={`/technical/${d.id}?tab=progress`}>Въведи отчет →</Link> : <a onClick={() => navigate(`/projects/${d.id}?tab=schedule`)}>Линеен график →</a>}>
     <Table rows={d.lines} empty={<Empty title="Няма редове" />} cols={[{ key: 'sort', title: '№', width: 40 },
       { key: 'img', title: '', width: 56, render: (r: any) => r.image_version_id ? <a href={`/api/documents/${r.image_version_id}/file`} target="_blank" rel="noreferrer" title="Снимка / спецификация от офертата"><img src={`/api/documents/${r.image_version_id}/file`} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 6, display: 'block' }} /></a> : null },
       { key: 'description', title: 'Ред от офертата', render: (r: any) => {
@@ -562,9 +620,23 @@ function LinesTab({ d, onSaved }: { d: any; onSaved: () => void }) {
         <li key={m.product_id}>{m.name}: <b>{fmtNum(r.qty * m.norm_per_unit * (1 + (m.waste_pct || 0) / 100), 3)} {m.unit}</b> <span className="muted">({fmtNum(m.norm_per_unit, 3)}/{r.unit}{m.waste_pct ? ` + ${fmtNum(m.waste_pct)}%` : ''}{m.note ? ` · ${m.note}` : ''})</span></li>)}</ul>
         : <span className="muted small">не са зададени</span>}
         {write && <div><button className="ghost sm" onClick={() => setEdit(r)}>✎ материали</button></div>}</> },
+      ...noteCol,
     ]} />
     {edit && <LineMaterialsModal line={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); onSaved(); }} />}
+    {noteFor && <LineNoteModal pid={d.id} line={noteFor} onClose={() => setNoteFor(null)} onSaved={() => { setNoteFor(null); notes.reload(); }} />}
   </Card>;
+}
+
+// ТЪмния 7 т.6: a note on a КС line stays with its element — every later project with the same СМР / product shows it
+function LineNoteModal({ pid, line, onClose, onSaved }: { pid: number; line: any; onClose: () => void; onSaved: () => void }) {
+  const { run, busy } = useAction();
+  const [body, setBody] = useState('');
+  const save = () => run(async () => { await api.post(`/projects/${pid}/notes`, { project_line_id: line.id, body }); onSaved(); }, 'Бележката е записана към елемента');
+  return <Modal title={`Бележка по изпълнение — ${line.description}`} onClose={onClose}
+    footer={<><button className="ghost" onClick={onClose}>Отказ</button><button className="primary" disabled={busy || !body.trim()} onClick={save}>Запази</button></>}>
+    <p className="muted small" style={{ marginTop: 0 }}>Бележката остава към този елемент (вид СМР / продукт) и ще се вижда и на бъдещите обекти със същия елемент.</p>
+    <textarea autoFocus aria-label="Текст на бележката" value={body} onChange={e => setBody(e.target.value)} style={{ width: '100%', minHeight: 90 }} />
+  </Modal>;
 }
 function LineMaterialsModal({ line, onClose, onSaved }: { line: any; onClose: () => void; onSaved: () => void }) {
   const products = useLoad<any[]>('/products');

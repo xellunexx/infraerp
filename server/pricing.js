@@ -8,8 +8,13 @@ const n = v => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
 
 export const PRICING_DEFAULTS = { overhead_pct: 3.5, profit_pct: 30, tax_pct: 10 };
 
+/** ТЪмния 7 т.10: transport is typed as one sum for the line (delivery_total) or per unit (delivery_cost, the old way).
+ *  A sum is spread over the quantity; with no quantity there is nothing to spread it over. */
+export const hasDeliveryTotal = l => l.delivery_total !== null && l.delivery_total !== undefined && l.delivery_total !== '';
+export const deliveryPerUnit = l => hasDeliveryTotal(l) ? (n(l.qty) > 0 ? n(l.delivery_total) / n(l.qty) : 0) : n(l.delivery_cost);
+
 export function priceLine(l, defaults = PRICING_DEFAULTS) {
-  const material = n(l.material_cost), delivery = n(l.delivery_cost);
+  const material = n(l.material_cost), delivery = deliveryPerUnit(l);
   const hasInstall = l.install_cost !== null && l.install_cost !== undefined && l.install_cost !== '';
   const labour = hasInstall ? n(l.install_cost) : n(l.labour_days) * n(l.day_rate);
   const overheadPct = l.overhead_pct ?? defaults.overhead_pct, profitPct = l.profit_pct ?? defaults.profit_pct, taxPct = l.tax_pct ?? defaults.tax_pct;
@@ -25,7 +30,8 @@ export function priceLine(l, defaults = PRICING_DEFAULTS) {
     labour: r4(labour), direct: r4(direct), overhead: r4(overhead), profit: r4(profit), tax: r4(tax), calculated_price: calculated, unit_price, manual,
     unit_cost: r4(direct + overhead),                       // Себест-ст per unit (O + P)
     total: r2(qty * unit_price),                            // H = F x G
-    delivery_total: r2(delivery * qty), labour_total: r2(labour * qty), overhead_total: r2(overhead * qty),
+    delivery_total: hasDeliveryTotal(l) && qty > 0 ? r2(n(l.delivery_total)) : r2(delivery * qty), labour_total: r2(labour * qty), overhead_total: r2(overhead * qty),
+    delivery_unit: r4(delivery),
     cost_total: r2((direct + overhead) * qty),              // R = O x F + Q
     profit_total: r2(profit * qty), tax_total: r2(tax * qty),
   };
@@ -40,6 +46,9 @@ export function summarize(lines, sections, vatPct, discountPct = 0) {
   const bySection = sections.map(s => ({ section_id: s.id, alternative: !!s.alternative, ...wrap(sum(lines.filter(l => l.section_id === s.id))) }));
   return { ...wrap(sum(lines.filter(l => !alt.has(l.section_id)))), sections: bySection };
 }
+
+/** ТЪмния 7 т.8: „На вниманието на“ on the printed offer, the Excel and the export — the person (or the client) and the title after it. */
+export const attentionOf = (v, o) => [String(v.attention_to || '').trim() || o.customer_name, String(v.attention_title || '').trim()].filter(Boolean).join(' – ');
 
 /** Валидна до = offer date + N months (Excel EDATE). */
 export function validUntil(offerDate, months) {

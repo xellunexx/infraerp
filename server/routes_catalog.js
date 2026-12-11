@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { FILES_DIR } from './db.js';
-import { HttpError, need, audit, record } from './core.js';
+import { HttpError, need, audit, record, setting } from './core.js';
 import { h } from './app.js';
 
 const MIME = { '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml' };
@@ -12,8 +12,16 @@ const item = (db, ref) => /^\d+$/.test(String(ref))
   ? db.prepare('SELECT * FROM catalog_items WHERE id = ?').get(Number(ref))
   : db.prepare('SELECT * FROM catalog_items WHERE slug = ?').get(String(ref));
 const imagesOf = it => { try { return JSON.parse(it.images || '[]'); } catch { return []; } };
-const view = it => it && { id: it.id, slug: it.slug, name: it.name, brand: it.brand, cat: it.cat, specs: it.specs ? JSON.parse(it.specs) : null,
-  source: it.source, image_count: imagesOf(it).length, img_url: imagesOf(it).length ? `/api/catalog/items/${it.id}/img/0` : null };
+const view = (it, unit = null) => it && { id: it.id, slug: it.slug, name: it.name, brand: it.brand, cat: it.cat, specs: it.specs ? JSON.parse(it.specs) : null,
+  source: it.source, image_count: imagesOf(it).length, img_url: imagesOf(it).length ? `/api/catalog/items/${it.id}/img/0` : null, unit };
+/** ТЪмния 7 т.11: the unit an item enters an offer with — its offer template's (the company's own line), else м² for a
+ *  surfacing category (setting surface_categories), else pieces. One reader for the list and the single item. */
+export function catalogUnits(db, rows) {
+  const tpl = new Map(db.prepare("SELECT catalog_slug, lines FROM offer_templates WHERE active = 1 AND catalog_slug IS NOT NULL").all()
+    .map(t => { try { return [t.catalog_slug, JSON.parse(t.lines)[0]?.unit]; } catch { return [t.catalog_slug, null]; } }));
+  const surface = new Set(String(setting(db, 'surface_categories', '') || '').split(',').map(x => x.trim()).filter(Boolean));
+  return rows.map(it => tpl.get(it.slug) || (surface.has(it.cat) ? 'м²' : 'бр.'));
+}
 
 export default function mountCatalog(app, db) {
   app.get('/api/catalog/items', h(req => {
@@ -26,7 +34,8 @@ export default function mountCatalog(app, db) {
       ${cat ? 'AND cat = ?' : ''} ${brand ? 'AND brand = ?' : ''}
       ORDER BY source = 'excel' DESC, brand, name LIMIT 120`).all(
       ...(q ? [like, like, like, like] : []), ...(cat ? [cat] : []), ...(brand ? [brand] : []));
-    return rows.map(view);
+    const units = catalogUnits(db, rows);
+    return rows.map((r, i) => view(r, units[i]));
   }));
 
   app.get('/api/catalog/items/:ref', h(req => {
@@ -34,7 +43,7 @@ export default function mountCatalog(app, db) {
     const it = item(db, req.params.ref);
     if (!it) throw new HttpError(404, 'Няма такъв артикул');
     const images = imagesOf(it);
-    return { ...view(it), images: images.map((_, i) => `/api/catalog/items/${it.id}/img/${i}`) };
+    return { ...view(it, catalogUnits(db, [it])[0]), images: images.map((_, i) => `/api/catalog/items/${it.id}/img/${i}`) };
   }));
 
   app.get('/api/catalog/items/:ref/img/:idx', h((req, res) => {

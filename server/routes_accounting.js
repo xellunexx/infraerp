@@ -434,8 +434,9 @@ export default function mountAccounting(app, db) {
   }));
   const accoFields = b => {
     const f = {};
-    if (b.place !== undefined) f.place = reqStr(b.place, 'Място');
-    for (const k of ['address', 'payment_method', 'parking', 'workers', 'note']) if (b[k] !== undefined) f[k] = b[k] || null;
+    if (b.place !== undefined) f.place = reqStr(b.place, 'Хотел');
+    // ТЪмния 7 т.4: the hotel's name (place), address, location (map link or coordinates) and phone
+    for (const k of ['address', 'location', 'phone', 'payment_method', 'parking', 'workers', 'note']) if (b[k] !== undefined) f[k] = String(b[k] ?? '').trim() || null;
     for (const k of ['date_from', 'date_to']) if (b[k] !== undefined) f[k] = reqDate(b[k], k === 'date_from' ? 'Настаняване от' : 'Настаняване до', { required: false });
     if (b.beds !== undefined && b.beds !== '') f.beds = num(b.beds, 'Легла', { min: 0 });
     if (b.cost_per_night !== undefined && b.cost_per_night !== '') f.cost_per_night = num(b.cost_per_night, 'Цена за нощувка', { min: 0 });
@@ -447,16 +448,16 @@ export default function mountAccounting(app, db) {
     const pid = optProject(req, b.project_id);
     if (pid == null) throw bad('Обектът е задължителен');
     const f = accoFields(b);
-    if (!f.place) throw bad('Полето „Място“ е задължително');
-    const id = Number(db.prepare('INSERT INTO accommodations(project_id, place, address, date_from, date_to, beds, cost_per_night, payment_method, parking, workers, note, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(pid, f.place, f.address ?? null, f.date_from ?? null, f.date_to ?? null, f.beds ?? null, f.cost_per_night ?? 0, f.payment_method ?? null, f.parking ?? null, f.workers ?? null, f.note ?? null, req.user.id).lastInsertRowid);
+    if (!f.place) throw bad('Полето „Хотел“ е задължително');
+    const id = Number(db.prepare('INSERT INTO accommodations(project_id, place, address, location, phone, date_from, date_to, beds, cost_per_night, payment_method, parking, workers, note, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(pid, f.place, f.address ?? null, f.location ?? null, f.phone ?? null, f.date_from ?? null, f.date_to ?? null, f.beds ?? null, f.cost_per_night ?? 0, f.payment_method ?? null, f.parking ?? null, f.workers ?? null, f.note ?? null, req.user.id).lastInsertRowid);
     audit(db, req.user, { project_id: pid, entity_type: 'accommodation', entity_id: id, action: 'create', after: f, module: 'accounting' });
     emit(db, req.user, { type: 'accommodation.recorded', origin: 'accounting', project_id: pid, entity_type: 'accommodation', entity_id: id,
       dedupe_key: `accommodation.recorded:${id}`, next: { place: f.place }, affected: ['accounting'] });
     return db.prepare(`${accoView} WHERE a.id = ?`).get(id);
   })));
   // one write path (server/editors.js): this route and an approved change request both edit an accommodation through editAccommodation
-  const ACCO_EDIT = ['place', 'address', 'payment_method', 'parking', 'workers', 'note', 'date_from', 'date_to', 'beds', 'cost_per_night'];
+  const ACCO_EDIT = ['place', 'address', 'location', 'phone', 'payment_method', 'parking', 'workers', 'note', 'date_from', 'date_to', 'beds', 'cost_per_night'];
   const editAccommodation = (user, id, body, { guard } = {}) => {
     const a = db.prepare('SELECT * FROM accommodations WHERE id = ?').get(Number(id));
     if (!a) throw new HttpError(404, 'Няма такъв запис');

@@ -6,6 +6,7 @@ import { HttpError, need, setting } from './core.js';
 import { offerTotals } from './domain.js';
 import { FILES_DIR } from './db.js';
 import { h } from './app.js';
+import { attentionOf } from './pricing.js';
 
 export const DEFAULT_CLAUSES = [
   'Настоящата оферта има информативен характер и не представлява обвързващ договор.',
@@ -75,7 +76,7 @@ export function renderOfferHtml(d) {
   <table class="sheet"><tfoot><tr><td class="spacer"></td></tr></tfoot><tbody><tr><td><div class="page">
     ${logo ? `<img class="logo" src="${logo}" alt="">` : ''}
     <div class="head">
-      <b>На вниманието на:</b><span>${esc(v.attention_to || o.customer_name)}</span>
+      <b>На вниманието на:</b><span>${esc(attentionOf(v, o))}</span>
       <b>Обект:</b><span>${esc(o.title)}${o.site_address ? ', ' + esc(o.site_address) : ''}</span>
       <b>Оферта:</b><span>№ ${esc(o.code)} / ${date(v.offer_date)}</span>
       <b>Валидна до:</b><span>${date(d.totals.valid_until)}</span>

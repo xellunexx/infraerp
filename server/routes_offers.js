@@ -6,8 +6,9 @@ import { h, pick, reqStr, num, reqDate, typed, refId } from './app.js';
 import { priceLine } from './pricing.js';
 import { cleanMaterials, parseMaterials } from './materials.js';
 import { registerEditor } from './editors.js';
+import { contactsOf } from './contacts.js';
 
-const BREAKDOWN = ['material_cost', 'delivery_cost', 'labour_days', 'day_rate', 'install_cost'];
+const BREAKDOWN = ['material_cost', 'delivery_cost', 'delivery_total', 'labour_days', 'day_rate', 'install_cost'];
 const optNum = (v, label) => v === undefined || v === null || v === '' ? null : num(v, label);
 
 export default function mountOffers(app, db) {
@@ -90,6 +91,7 @@ export default function mountOffers(app, db) {
         return { ...v, labour_calc: v.labour_calc ? JSON.parse(v.labour_calc) : null, totals: offerTotals(db, v.id), sections: sections.map(withImg), lines: lines.map(withImg) };
       });
     o.owner = o.owner_id ? db.prepare('SELECT id, full_name, phone, offer_letter, office FROM users WHERE id = ?').get(o.owner_id) : null;
+    o.customer_contacts = contactsOf(db, o.customer_id);   // ТЪмния 7 т.8/9: „На вниманието на“ picks one, with the position
     return o;
   };
   app.get('/api/offers', h(req => { need(req.user, 'offers'); return db.prepare(`SELECT o.*, c.name AS customer_name, p.code AS project_code,
@@ -111,8 +113,8 @@ export default function mountOffers(app, db) {
     const validity = b.validity_months == null || b.validity_months === '' ? 1 : Math.round(num(b.validity_months, 'Валидност (месеци)', { min: 1 }));
     const id = Number(db.prepare('INSERT INTO offers(code, inquiry_id, customer_id, title, site_address, owner_id) VALUES (?,?,?,?,?,?)')
       .run(code, inquiryId, Number(b.customer_id), reqStr(b.title, 'Заглавие'), b.site_address || null, req.user.id).lastInsertRowid);
-    db.prepare('INSERT INTO offer_versions(offer_id, version, created_by, attention_to, offer_date, validity_months) VALUES (?, 1, ?, ?, ?, ?)')
-      .run(id, req.user.id, b.attention_to || null, new Date().toISOString().slice(0, 10), validity);
+    db.prepare('INSERT INTO offer_versions(offer_id, version, created_by, attention_to, attention_title, offer_date, validity_months) VALUES (?, 1, ?, ?, ?, ?, ?)')
+      .run(id, req.user.id, String(b.attention_to ?? '').trim() || null, String(b.attention_title ?? '').trim() || null, new Date().toISOString().slice(0, 10), validity);
     if (inquiryId) db.prepare("UPDATE inquiries SET status = 'offered' WHERE id = ?").run(inquiryId);
     reindex(db, 'offer', id, code, b.title, b.site_address || '');
     record(db, req.user, { type: 'offer.created', entity_type: 'offer', entity_id: id, action: 'create', after: b, module: 'offers' });
@@ -122,7 +124,7 @@ export default function mountOffers(app, db) {
   /** Save header + current version. Sent/confirmed versions are locked: create a revision instead. */
   // one write path (server/editors.js): this route and an approved change request both edit an offer through editOffer
   const OFFER_EDIT = ['title', 'site_address', 'readiness_note', 'questionnaire', 'notes', 'execution_logic', 'prelim_days', 'crew_size', 'discount_pct',
-    'attention_to', 'offer_date', 'validity_months', 'labour_calc', 'lines', 'sections'];
+    'attention_to', 'attention_title', 'offer_date', 'validity_months', 'labour_calc', 'lines', 'sections'];
   const editOffer = (user, rawId, body) => {
     const id = Number(rawId), b = body || {};
     const o = db.prepare('SELECT * FROM offers WHERE id = ?').get(id);
@@ -130,11 +132,12 @@ export default function mountOffers(app, db) {
     const v = db.prepare('SELECT * FROM offer_versions WHERE offer_id = ? AND version = ?').get(id, o.current_version);
     const head = pick(b, ['title', 'site_address', 'readiness_note']);
     if (b.questionnaire) head.questionnaire = JSON.stringify(b.questionnaire);
-    const touchesVersion = Array.isArray(b.lines) || Array.isArray(b.sections) || b.labour_calc !== undefined || ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'discount_pct', 'attention_to', 'offer_date', 'validity_months'].some(k => b[k] !== undefined);
+    const touchesVersion = Array.isArray(b.lines) || Array.isArray(b.sections) || b.labour_calc !== undefined || ['notes', 'execution_logic', 'prelim_days', 'crew_size', 'discount_pct', 'attention_to', 'attention_title', 'offer_date', 'validity_months'].some(k => b[k] !== undefined);
     if (v.locked && touchesVersion) throw bad('Тази версия е заключена. Създайте нова ревизия.');
     reqDate(b.offer_date, 'Дата на офертата', { required: false });
     updateRow(db, 'offers', id, { ...head, title: head.title ?? o.title }, b.row_version);
-    const vf = typed(pick(b, ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'offer_date']), [['prelim_days', 'Предварителни дни', 'int?']]);
+    const vf = typed(pick(b, ['notes', 'execution_logic', 'prelim_days', 'attention_to', 'attention_title', 'offer_date']), [['prelim_days', 'Предварителни дни', 'int?']]);
+    if (vf.attention_title !== undefined) vf.attention_title = String(vf.attention_title ?? '').trim() || null;
     if (b.labour_calc !== undefined) vf.labour_calc = b.labour_calc ? JSON.stringify(b.labour_calc) : null;
     // Тъмния 3 т.9: the offer counts man-days; the brigade size is typed by hand in „Бележки и логика“
     if (b.crew_size !== undefined) vf.crew_size = b.crew_size === '' || b.crew_size == null ? null : Math.round(num(b.crew_size, 'Брой работници в бригадата', { min: 1 }));
@@ -152,22 +155,26 @@ export default function mountOffers(app, db) {
         b.sections.forEach((s, i) => sectionIds.set(String(s.key ?? s.id ?? i), Number(insS.run(v.id, i + 1, reqStr(s.title, 'Заглавие на раздел'), s.description || null, s.footer || null, s.alternative ? 1 : 0, refId(db, 'documents', s.image_document_id, `Раздел ${i + 1}: снимка`)).lastInsertRowid)));
       } else for (const s of db.prepare('SELECT id FROM offer_sections WHERE version_id = ?').all(v.id)) sectionIds.set(String(s.id), s.id);
       const ins = db.prepare(`INSERT INTO offer_lines(version_id, sort, section_id, smr_type_id, product_id, code, description, unit, qty, unit_price, unit_cost, tech_note, planned_days,
-        material_cost, delivery_cost, labour_days, day_rate, install_cost, overhead_pct, profit_pct, tax_pct, manual_price, image_document_id, materials) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        material_cost, delivery_cost, labour_days, day_rate, install_cost, overhead_pct, profit_pct, tax_pct, manual_price, image_document_id, materials, delivery_total) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
       b.lines.forEach((l, i) => {
         const sec = l.section === undefined || l.section === null || l.section === '' ? null : sectionIds.get(String(l.section));
         if (l.section !== undefined && l.section !== null && l.section !== '' && !sec) throw bad(`Ред ${i + 1}: няма такъв раздел`);
         const hasBreakdown = BREAKDOWN.some(k => l[k] !== undefined && l[k] !== null && l[k] !== '' && Number(l[k]) !== 0);
-        const row = { qty: num(l.qty, 'Количество', { min: 0 }), material_cost: optNum(l.material_cost, 'Материал') ?? 0, delivery_cost: optNum(l.delivery_cost, 'Доставка') ?? 0,
+        // ТЪмния 7 т.10: transport typed as one sum for the line stays that sum; per unit it is the sum ÷ quantity
+        const deliveryTotal = optNum(l.delivery_total, 'Доставка (обща сума)');
+        if (deliveryTotal != null && deliveryTotal < 0) throw bad(`Ред ${i + 1}: доставката не може да е отрицателна`);
+        const row = { qty: num(l.qty, 'Количество', { min: 0 }), material_cost: optNum(l.material_cost, 'Материал') ?? 0, delivery_total: deliveryTotal, delivery_cost: optNum(l.delivery_cost, 'Доставка') ?? 0,
           labour_days: optNum(l.labour_days, 'Надници') ?? 0, day_rate: optNum(l.day_rate, 'Стойност на надник') ?? 0, install_cost: optNum(l.install_cost, 'Монтаж'),
           overhead_pct: optNum(l.overhead_pct, 'Режийни %') ?? Number(setting(db, 'overhead_pct', '3.5')), profit_pct: optNum(l.profit_pct, 'Печалба %') ?? Number(setting(db, 'profit_pct', '30')),
           tax_pct: optNum(l.tax_pct, 'Корпоративен данък %') ?? Number(setting(db, 'corporate_tax_pct', '10')),
           // a line without a cost breakdown is a plain priced line: the typed unit price is kept as a manual price
           manual_price: optNum(l.manual_price, 'Ед. цена') ?? (hasBreakdown ? null : num(l.unit_price ?? 0, 'Ед. цена')) };
         const c = priceLine(row);
+        if (row.delivery_total != null) row.delivery_cost = c.delivery_unit;   // the per-unit figure the Excel and older readers read
         const unitCost = hasBreakdown ? c.unit_cost : num(l.unit_cost ?? 0, 'Себестойност');
         ins.run(v.id, i + 1, sec, refId(db, 'smr_types', l.smr_type_id, `Ред ${i + 1}: вид СМР`), refId(db, 'products', l.product_id, `Ред ${i + 1}: материал`), l.code || null, reqStr(l.description, 'Описание'), reqStr(l.unit, 'Мярка'), row.qty, c.unit_price, unitCost,
           l.tech_note || null, l.planned_days ? Math.round(num(l.planned_days, 'Дни')) : null, row.material_cost, row.delivery_cost, row.labour_days, row.day_rate, row.install_cost,
-          row.overhead_pct, row.profit_pct, row.tax_pct, row.manual_price, refId(db, 'documents', l.image_document_id, `Ред ${i + 1}: снимка`), JSON.stringify(cleanMaterials(db, l.materials, `Ред ${i + 1}: `)));
+          row.overhead_pct, row.profit_pct, row.tax_pct, row.manual_price, refId(db, 'documents', l.image_document_id, `Ред ${i + 1}: снимка`), JSON.stringify(cleanMaterials(db, l.materials, `Ред ${i + 1}: `)), row.delivery_total);
       });
       record(db, user, { type: 'offer.updated', entity_type: 'offer', entity_id: id, action: 'save_lines', before: { lines: before }, after: { version: v.version, lines: b.lines.length }, module: 'offers' });
     }
@@ -218,12 +225,12 @@ export default function mountOffers(app, db) {
     const nv = o.current_version + 1;
     const vid = Number(db.prepare('INSERT INTO offer_versions(offer_id, version, valid_until, discount_pct, notes, execution_logic, prelim_days, created_by) VALUES (?,?,?,?,?,?,?,?)')
       .run(o.id, nv, prev.valid_until, prev.discount_pct, req.body?.reason || null, prev.execution_logic, prev.prelim_days, req.user.id).lastInsertRowid);
-    db.prepare('UPDATE offer_versions SET attention_to = ?, offer_date = ?, validity_months = ?, labour_calc = ?, crew_size = ? WHERE id = ?').run(prev.attention_to, new Date().toISOString().slice(0, 10), prev.validity_months, prev.labour_calc, prev.crew_size, vid);
+    db.prepare('UPDATE offer_versions SET attention_to = ?, attention_title = ?, offer_date = ?, validity_months = ?, labour_calc = ?, crew_size = ? WHERE id = ?').run(prev.attention_to, prev.attention_title, new Date().toISOString().slice(0, 10), prev.validity_months, prev.labour_calc, prev.crew_size, vid);
     const secMap = new Map();
     for (const s of db.prepare('SELECT * FROM offer_sections WHERE version_id = ? ORDER BY sort, id').all(prev.id))
       secMap.set(s.id, Number(db.prepare('INSERT INTO offer_sections(version_id, sort, title, description, footer, alternative, image_document_id) VALUES (?,?,?,?,?,?,?)')
         .run(vid, s.sort, s.title, s.description, s.footer, s.alternative, s.image_document_id).lastInsertRowid));
-    const cols = 'sort, smr_type_id, product_id, code, description, unit, qty, unit_price, unit_cost, tech_note, planned_days, material_cost, delivery_cost, labour_days, day_rate, install_cost, overhead_pct, profit_pct, tax_pct, manual_price, image_document_id, materials';
+    const cols = 'sort, smr_type_id, product_id, code, description, unit, qty, unit_price, unit_cost, tech_note, planned_days, material_cost, delivery_cost, labour_days, day_rate, install_cost, overhead_pct, profit_pct, tax_pct, manual_price, image_document_id, materials, delivery_total';
     for (const l of db.prepare(`SELECT section_id, ${cols} FROM offer_lines WHERE version_id = ? ORDER BY sort, id`).all(prev.id)) {
       const { section_id, ...rest } = l;
       db.prepare(`INSERT INTO offer_lines(version_id, section_id, ${cols}) VALUES (?,?,${Object.keys(rest).map(() => '?').join(',')})`).run(vid, section_id ? secMap.get(section_id) : null, ...Object.values(rest));

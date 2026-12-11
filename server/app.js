@@ -8,6 +8,7 @@ import { bootstrap, HttpError, bad, hashPassword, verifyPassword, createSession,
 import './domain.js';
 import { calendarDay, isWorkday as calendarWorkday } from './calc.js';
 import { registerEditor } from './editors.js';
+import { CUSTOMER_KINDS, cleanContacts, mirrorOf, saveContacts, contactsOf, withContacts } from './contacts.js';
 
 export const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k] === '' ? null : o[k]]));
 export const reqStr = (v, label) => { if (typeof v !== 'string' || !v.trim()) throw bad(`Полето „${label}“ е задължително`); return v.trim(); };
@@ -228,12 +229,16 @@ export function createApp(db, routeModules = []) {
   })));
 
   // ---- generic catalogue CRUD (customers, products, СМР types)
-  function crud(route, table, resource, kind, cols, required, codePrefix, { codeEditable = false, types = [] } = {}) {
+  // `prepare(f, body)` checks and completes the fields before a write; `after(id, body)` writes what lives in other tables;
+  // `view(rows)` adds what the screens read with the row (customers: their contacts)
+  function crud(route, table, resource, kind, cols, required, codePrefix, { codeEditable = false, types = [], prepare = () => {}, after: afterWrite = () => ({}), view = rows => rows } = {}) {
     const text = r => [r.contact_person, r.address, r.description, r.email, r.phone, r.vat_no].filter(Boolean).join(' ');
-    app.get(`/api/${route}`, h(req => { need(req.user, resource); return db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all(); }));
+    const one = id => view([db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id)])[0];
+    app.get(`/api/${route}`, h(req => { need(req.user, resource); return view(db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all()); }));
     app.post(`/api/${route}`, h(req => tx(db, () => {
       need(req.user, resource, 'write');
       const f = typed(pick(req.body || {}, cols), types);
+      prepare(f, req.body || {});
       for (const [k, label] of required) reqStr(String(f[k] ?? ''), label);
       if (codePrefix) f.code = nextCode(db, codePrefix);
       else if (db.prepare(`SELECT 1 FROM ${table} WHERE code = ?`).get(f.code)) throw bad(`Код ${f.code} вече съществува`);
@@ -241,24 +246,27 @@ export function createApp(db, routeModules = []) {
       const keys = Object.keys(f);
       const id = Number(db.prepare(`INSERT INTO ${table}(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map(k => f[k])).lastInsertRowid);
       reindex(db, kind, id, f.code, f.name, text(f));
-      record(db, req.user, { type: `${kind}.created`, entity_type: kind, entity_id: id, action: 'create', after: f, module: resource });
-      return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
+      record(db, req.user, { type: `${kind}.created`, entity_type: kind, entity_id: id, action: 'create', after: { ...f, ...afterWrite(id, req.body || {}) }, module: resource });
+      return one(id);
     })));
     // one write path (server/editors.js): this route and an approved change request both edit the record through edit()
     const edit = (user, rawId, body) => {
       const id = Number(rawId), before = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       if (!before) throw new HttpError(404, 'Записът не е намерен');
       const f = typed(pick(body || {}, cols.filter(c => c !== 'code')), types);
+      prepare(f, body || {});
       // Тъмния 3 т.12: the code is a label — every link is by id, so a new code shows everywhere; documents keep their own copy
       if (codeEditable && body?.code !== undefined && String(body.code).trim() !== before.code) {
         f.code = reqStr(String(body.code), 'Код');
         if (db.prepare(`SELECT 1 FROM ${table} WHERE code = ? AND id != ?`).get(f.code, id)) throw bad(`Код ${f.code} вече съществува`);
       }
+      const beforeExtra = afterWrite.before?.(id) || {};
       updateRow(db, table, id, f, body?.row_version);
+      const extra = afterWrite(id, body || {});
       const after = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id);
       reindex(db, kind, id, after.code, after.name, text(after));
-      record(db, user, { type: `${kind}.updated`, entity_type: kind, entity_id: id, action: 'update', before, after, module: resource });
-      return after;
+      record(db, user, { type: `${kind}.updated`, entity_type: kind, entity_id: id, action: 'update', before: { ...before, ...beforeExtra }, after: { ...after, ...extra }, module: resource });
+      return one(id);
     };
     registerEditor(db, kind, codeEditable ? cols : cols.filter(c => c !== 'code'), edit);
     app.patch(`/api/${route}/:id`, h(req => tx(db, () => {
@@ -266,7 +274,20 @@ export function createApp(db, routeModules = []) {
       return edit(req.user, req.params.id, req.body);
     })));
   }
-  crud('customers', 'customers', 'customers', 'customer', ['name', 'kind', 'vat_no', 'contact_person', 'phone', 'email', 'address', 'notes'], [['name', 'Име']], 'CUS');
+  // ТЪмния 7 т.9: four kinds of client; a list of contacts with positions, the first one mirrored into the flat fields
+  const contactText = list => list.map(c => [c.name, c.position, c.phone, c.email].filter(Boolean).join(', ')).join('; ') || null;
+  const customerContacts = Object.assign((id, body) => {
+    if (!Array.isArray(body.contacts)) return {};
+    const list = cleanContacts(body.contacts);
+    saveContacts(db, id, list);
+    return { contacts: contactText(list) };
+  }, { before: id => ({ contacts: contactText(contactsOf(db, id)) }) });
+  crud('customers', 'customers', 'customers', 'customer', ['name', 'kind', 'vat_no', 'contact_person', 'phone', 'email', 'address', 'notes'], [['name', 'Име']], 'CUS', {
+    prepare: (f, body) => {
+      if (f.kind !== undefined && !CUSTOMER_KINDS.includes(f.kind)) throw bad('Невалиден вид клиент — фирма, физическо лице, община или друго');
+      if (Array.isArray(body.contacts)) Object.assign(f, mirrorOf(cleanContacts(body.contacts)));
+    },
+    after: customerContacts, view: rows => withContacts(db, rows) });
   crud('products', 'products', 'catalog', 'product', ['code', 'name', 'kind', 'unit', 'unit_cost', 'unit_price', 'description', 'min_stock', 'pallet_qty', 'active',
     'supplier', 'origin_city', 'origin_country', 'origin_address'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined, { codeEditable: true,
     types: [['unit_cost', 'Себестойност', 'num'], ['unit_price', 'Цена', 'num'], ['min_stock', 'Мин. наличност', 'num'], ['pallet_qty', 'Количество на палет', 'num?'], ['active', 'Активен', 'bool']] });
