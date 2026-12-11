@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api, fmtDate, fmtDateTime, fmtMoney } from '../../api';
 import { Card, Field, Modal, useAction, useCan } from '../../ui';
-import { stageRows, withPct, withAmount, planError, settleFinal, type RowEdit } from './schedulePlan';
+import { stageRows, withPct, withAmount, planError, settleFinal, previewPlan, overText, overPctText, type RowEdit } from './schedulePlan';
 
 type Edit = RowEdit & { note: string; label: string; due_on: string; due_note: string };
 const KIND_LABEL: Record<string, string> = { advance: 'Аванс', interim: 'Междинно плащане', final: 'Окончателно плащане' };
@@ -11,7 +11,9 @@ const KIND_LABEL: Record<string, string> = { advance: 'Аванс', interim: 'М
 // through PUT /api/projects/:pid/contract/payments and the stage-pin API. 1.3/1.4/1.6 (10.12.2026):
 // the three stages show before signing, „Аванс %“ is typed only here (it is the contract's advance),
 // the amount follows the percent until typed, and a calendar-day contract keeps its typed due date.
-// The plan rules live in schedulePlan.ts, which the node tests load directly.
+// Before signing (дизайн „График до подписа“, 10.12.2026) a row holds a decision, not an amount: the advance %, an interim's
+// % or amount (whichever was typed last; the other is worked out), the final is the rest — shown while typing by the
+// server's own rule (previewPlan) and written by signing. The plan rules live in schedulePlan.ts, which the node tests load.
 
 const STAGE_STATUS: Record<string, [string, string]> = {
   paid: ['Платено', 'ok'], partial: ['Частично платено', 'warn'], upcoming: ['Предстои', ''], overdue: ['Просрочено', 'bad'],
@@ -38,7 +40,7 @@ function StageTrace({ o }: { o: any }) {
   return <div className="small muted">по формула {fmtDate(o.formula_value)} · ръчно от {o.by_name || '—'} на {fmtDateTime(o.at)}{o.reason ? ` · ${o.reason}` : ''}</div>;
 }
 
-export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cur: string; write: boolean; pinable: boolean; reload: () => Promise<void> }) {
+export function PaymentSchedule({ d, cur, write, pinable, reload, onDirty }: { d: any; cur: string; write: boolean; pinable: boolean; reload: () => Promise<void>; onDirty?: (dirty: boolean) => void }) {
   const { run, busy } = useAction();
   const can = useCan();
   const finance = can('finance', 'write');
@@ -55,31 +57,50 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
   const advanceClause = (m: any) => m.kind === 'advance' && !signed && (!write || d.status === 'review' || d.status === 'approved');
   const moneyLocked = (m: any) => (signed && !finance) || advanceClause(m);
   const dirty = Object.keys(edit).length > 0;
+  // the contract's actions wait for typed-but-unsaved stages: a plan sent, approved or signed is the one the server holds
+  // (review wf_2e7be613, 10.12.2026: the preview showed a plan signing never saw)
+  useEffect(() => { onDirty?.(dirty); }, [dirty]);
+  useEffect(() => () => onDirty?.(false), []);
+  // Q2 (operator, 10.12.2026): after signing the dates and the stage names are Договори/Управител's, the amounts Счетоводство's
+  const datesEditable = signed ? write : editable;
 
   const keyOf = (m: any) => m.id != null ? String(m.id) : `v-${m.kind}`;
-  const init = (m: any): Edit => ({ pct: m.pct == null ? '' : String(m.pct), amount: m.net == null ? '' : String(m.net), touched: false, note: m.note || '',
+  const init = (m: any): Edit => ({ pct: m.pct == null ? '' : String(m.pct), amount: m.net == null ? '' : String(m.net), touched: false,
+    by: m.typed_by === 'pct' || m.typed_by === 'amount' ? m.typed_by : null, note: m.note || '',
     label: m.custom_label || '', due_on: m.due_on || '', due_note: m.due_note || '' });
   const rowEdit = (m: any) => edit[keyOf(m)] || init(m);
   const setRow = (m: any, e: Edit) => { setEdit({ ...edit, [keyOf(m)]: e }); setErr(null); };
-  const totalPct = Math.round(rows.reduce((s, m) => s + (Number(rowEdit(m).pct) || 0), 0) * 100) / 100;
+  // before signing: the plan as it is being typed, worked out by the server's rule; each stage carries its row's index
+  const preview = signed ? null : previewPlan(rows, m => edit[keyOf(m)], d);
+  const shown = (i: number) => preview?.stages.find((s: any) => s.key === i) ?? null;
+  const totalPct = Math.round((preview ? preview.stages.reduce((s: number, p: any) => s + (p.pct ?? 0), 0)
+    : rows.reduce((s, m) => s + (Number(rowEdit(m).pct) || 0), 0)) * 100) / 100;
 
   const savePlan = () => {
     let list = rows.map(m => ({ m, e: rowEdit(m) }));
-    const moneyChanged = (x: { m: any; e: Edit }) => x.e.pct !== init(x.m).pct || x.e.amount !== init(x.m).amount;
-    if (list.some(moneyChanged)) {
+    const moneyChanged = (x: { m: any; e: Edit }) => x.e.pct !== init(x.m).pct || x.e.amount !== init(x.m).amount || (x.e.by ?? null) !== (init(x.m).by ?? null);
+    if (signed && list.some(moneyChanged)) {
       const problem = planError(list.map(x => ({ pct: x.e.pct })), signed);
       if (problem) { setErr(problem); return; }
       const settled = settleFinal(list.map(x => ({ ...x.e, kind: x.m.kind })), d.plan_total);   // the value the plan adds up to
       list = list.map((x, i) => ({ m: x.m, e: { ...x.e, amount: settled[i].amount } }));
     }
+    // stages over the value are a warning while planning (a note or a due date must still save when the value fell);
+    // signing refuses them with the same words
+    const num = (s: string) => s === '' ? null : Number(s);
     // т.5: the plan is saved in one request — every stage or none, so a refused row never leaves half a plan behind
     const stages: any[] = [];
     for (const { m, e } of list) {
         const i = init(m);
         if (!edit[keyOf(m)] && !moneyChanged({ m, e })) continue;
         const body: any = m.id != null ? { id: m.id } : { kind: m.kind };
-        if (e.pct !== i.pct) body.pct = e.pct === '' ? null : Number(e.pct);
-        if (e.amount !== i.amount) body.amount = e.amount === '' ? null : Number(e.amount);
+        if (signed) {
+          if (e.pct !== i.pct) body.pct = num(e.pct);
+          if (e.amount !== i.amount) body.amount = num(e.amount);
+        } else if (m.kind === 'advance') { if (e.pct !== i.pct) body.pct = num(e.pct); }   // the contract's advance %
+        // an interim sends the one decision typed last — its % or its amount; the final is the rest and sends no money
+        else if (m.kind === 'interim' && e.by && (e.by !== i.by || (e.by === 'pct' ? e.pct !== i.pct : e.amount !== i.amount)))
+          body[e.by] = num(e.by === 'pct' ? e.pct : e.amount);
         if (e.note !== i.note) body.note = e.note || null;
         if (m.kind === 'interim' && e.label !== i.label) body.label = e.label.trim() || null;
         // 1.6: a contract in calendar days keeps its typed due date and condition; a working-day one gets them from the terms
@@ -110,6 +131,8 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
       <button className="ghost sm" disabled={busy} onClick={() => { setEdit({}); setErr(null); }}>Откажи</button></span>
     : undefined}>
     {err && <div className="alert bad">{err}</div>}
+    {!err && preview && preview.over > 0 && <div className="alert bad">{overText(preview.over, cur)}</div>}
+    {!err && preview && preview.overPct > 0 && <div className="alert bad">{overPctText(preview.overPct)}</div>}
     {d.schedule_gap != null && Math.abs(d.schedule_gap) > 0.005 && <div className="alert warn">Графикът се разминава с договорената стойност с {fmtMoney(d.schedule_gap, cur)} — проверете етапите.</div>}
     <div className="table-wrap">
       <table className="t pay-sched">
@@ -119,24 +142,31 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
           <th>Дата последно плащане</th><th>Статус на плащане (Остатък)</th><th>Бележка</th>{write && !signed && <th />}
         </tr></thead>
         <tbody>
-          {rows.map(m => {
+          {rows.map((m, idx) => {
             const e = rowEdit(m), st = STAGE_STATUS[m.status] || null, locked = !editable || moneyLocked(m) || busy;
+            // before signing: what the row shows is the plan worked out from the decisions (p); only an interim types money
+            const p = shown(idx), typesMoney = !p || m.kind === 'interim';
+            const pctValue = p && m.kind === 'interim' && e.by !== 'pct' ? (p.pct == null ? '' : String(p.pct)) : e.pct;
+            const amountValue = p && e.by !== 'amount' ? (p.net == null ? '' : String(p.net)) : e.amount;
             const plain = m.kind === 'interim' ? `Междинно плащане${interims > 1 || (m.seq ?? 1) > 1 ? ` №${m.seq ?? 1}` : ''}` : (m.label || KIND_LABEL[m.kind]);
             return <tr key={keyOf(m)}>
-              <td>{m.kind === 'interim' && editable
+              <td>{m.kind === 'interim' && datesEditable
                 ? <input className="cell-input" style={{ fontWeight: 600, minWidth: 150 }} value={e.label} placeholder={plain} disabled={busy}
                     title="Име на етапа — празно оставя името по подразбиране" onChange={ev => setRow(m, { ...e, label: ev.target.value })} />
                 : <b>{m.custom_label || m.label || plain}</b>}
-                {m.virtual && <div className="small muted">още не е записан</div>}</td>
-              <td className="num">{editable
-                ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={e.pct} disabled={locked}
+                {m.virtual && <div className="small muted">още не е записан</div>}
+                {p?.by === 'default' && <div className="small muted">по подразбиране — въведете % или сума, за да го промените</div>}
+                {p?.by === 'rest' && <div className="small muted">остатъкът до договорната стойност</div>}</td>
+              <td className="num">{editable && (!p || m.kind !== 'final')
+                ? <input className="cell-input" type="number" min="0" max="100" step="0.01" value={pctValue} disabled={locked}
                     title={advanceClause(m) ? (write ? 'Авансът е част от изпратения договор' : 'Авансът е договорна клауза — задава се от Договори') : undefined}
-                    onChange={ev => setRow(m, withPct(e, ev.target.value, d.plan_total))} />
-                : (m.pct ?? '—')}</td>
-              <td className="num">{editable
-                ? <input className="cell-input" type="number" min="0" step="0.01" value={e.amount} disabled={locked} onChange={ev => setRow(m, withAmount(e, ev.target.value))} />
-                : fmtMoney(m.net, cur)}</td>
-              <td className="num">{m.gross != null ? fmtMoney(m.gross, cur) : <span className="muted">—</span>}</td>
+                    onChange={ev => setRow(m, p ? { ...e, pct: ev.target.value, by: m.kind === 'interim' ? 'pct' : e.by } : withPct(e, ev.target.value, d.plan_total))} />
+                : ((p ? p.pct : m.pct) ?? '—')}</td>
+              <td className="num">{editable && typesMoney
+                ? <input className="cell-input" type="number" min="0" step="0.01" value={amountValue} disabled={locked}
+                    onChange={ev => setRow(m, p ? { ...e, amount: ev.target.value, by: 'amount' } : withAmount(e, ev.target.value))} />
+                : <span className={p && (p.net ?? 0) < 0 ? 'bad' : undefined}>{fmtMoney(p ? p.net : m.net, cur)}</span>}</td>
+              <td className="num">{(p ? p.gross : m.gross) != null ? fmtMoney(p ? p.gross : m.gross, cur) : <span className="muted">—</span>}</td>
               <td>{m.virtual ? <span className="muted">—</span> : <span className={m.document ? undefined : 'muted'}>{documentText(m.document)}</span>}</td>
               <td>{m.virtual ? <span className="muted">—</span> : m.sent_at ? `Да (${dmy2(m.sent_at)})` : <>Не
                 {/* 2.2: the day the proforma went to the client starts the advance term and the interim grace — Accounting records it once */}
@@ -144,7 +174,7 @@ export function PaymentSchedule({ d, cur, write, pinable, reload }: { d: any; cu
                   onClick={() => { const v = window.prompt('Дата на изпращане на проформата (ГГГГ-ММ-ДД):', new Date().toISOString().slice(0, 10));
                     if (v) run(async () => { await api.post(`/proformas/${m.proforma_id}/sent`, { sent_at: v }); await reload(); }, 'Записано е изпращането'); }}>Изпратена…</button>}</>}</td>
               <td>
-                {calendar && editable
+                {calendar && datesEditable
                   ? <>
                     <input className="cell-input" type="date" value={e.due_on} disabled={busy} onChange={ev => setRow(m, { ...e, due_on: ev.target.value })} />
                     <input className="cell-input" style={{ marginTop: 4 }} value={e.due_note} disabled={busy} placeholder="или условие, напр. след основата" onChange={ev => setRow(m, { ...e, due_note: ev.target.value })} />

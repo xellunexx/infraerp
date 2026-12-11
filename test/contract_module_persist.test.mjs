@@ -69,10 +69,11 @@ test('zone 2 overrides and facts persist with their trace; zone 3 stage notes an
     // a working-day contract, signed, advance booked — the state the screen normally edits
     const p = await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'working', subject_kind: 'supply_install', prod_delivery_days: 20, internal_prod_days: 17, install_days: 19, final_payment_days: 14 });
     assert.equal(p.status, 200, JSON.stringify(p.data));
-    // zone 3: the stage split and the free-text notes are planned before signing (post-signing a new stage needs an annex)
+    // zone 3: the stage split and the free-text notes are planned before signing (post-signing a new stage needs an annex);
+    // the final is the rest of the plan, so it takes a note, not a percent (дизайн „График до подписа“, 10.12.2026)
     assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50, note: 'По банка' })).status, 200);
     assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'interim', pct: 30, note: '2 транша' })).status, 200);
-    assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'final', pct: 20, note: 'След ППП монтаж' })).status, 200);
+    assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'final', note: 'След ППП монтаж' })).status, 200);
     for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, { advance_pct: 50 })).status, 200);
     assert.equal((await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-28', install_start: '2027-01-06', install_deadline: '2027-02-01' })).status, 200);
     t.sync();

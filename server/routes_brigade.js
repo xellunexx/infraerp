@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
-import { readDocumentText } from './docread.js';
+import { readDocumentText, SOFT_BREAK, ANCHOR } from './docread.js';
 import { tx, nextCode, FILES_DIR } from './db.js';
 import { HttpError, bad, need, canSeeProject, audit, record, updateRow, emit, notify, onNotify } from './core.js';
 import { progressSummary } from './calc.js';
@@ -39,80 +39,523 @@ function firstDate(text) {
   return { iso: `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`,
     snippet: text.slice(Math.max(0, m.index - 80), m.index + m[0].length + 80).replace(/\s+/g, ' ').trim() };
 }
-// which business date the document carries, by its own words (§8.2 R1 heuristics): an act mentions the
-// приемо-предавателен протокол, a readiness letter opens with писмо … готовност, a contract opens with договор
-function factKindOf(text) {
-  const low = text.toLowerCase(), head = low.slice(0, 600);
+// which business date the document carries, by its own words (§8.2 R1 heuristics): an act is a приемо-предавателен протокол,
+// a readiness letter tells of готовност (a letter, a notice), a contract is a договор. Its words are read whatever stands
+// between them — a space, a tab (a cell), a line break inside a cell (sixth review wf_7e15bec2: a title split by a break in
+// its cell was not found). The head of the document decides, by the kind it names first: a contract that speaks of the act in
+// a clause is a contract, a letter that cites its contract is a letter (seventh review wf_5f362733: a contract whose body said
+// „приемо-предавателен⏎протокол“ was read as an act); the body counts only when the head names no kind.
+// Kept as the seventh round left it (ninth check wf_91008e5a-12b): the eighth round's title-line rule read a contract that
+// speaks of „готовност“, a „РАМКОВ ДОГОВОР“ and a „ДВУСТРАНЕН ПРИЕМО-ПРЕДАВАТЕЛЕН ПРОТОКОЛ“ as other kinds, and offered more
+// letters' first dates as readiness dates. A letter read as a contract is harmless (a contract's date is confirmed only from
+// a file of the kind „Договор“ — signingEvidence). The illness stays: the date offered is the FIRST date of the text
+// (firstDate), whatever it dates — a letter headed „ОТНОСНО: Уведомление за готовност по Договор …“ offers its outgoing
+// number's date as its readiness date, even when its kind is chosen at upload (tenth check wf_c42ccd55-de3, K1; pinned todo
+// in annex_reader_review10). Reading a date from a known form is an operator decision (CHANGELOG 2026-12-11).
+export function factKindOf(text) {
+  const low = text.toLowerCase().replace(/\s+/g, ' '), head = low.slice(0, 600);
+  const at = (word, within = 600) => { const i = head.indexOf(word); return i < 0 || i >= within ? Infinity : i; };
+  const ready = head.includes('готовност') ? Math.min(at('готовност'), at('писмо'), at('уведомление')) : Infinity;
+  const [kind, first] = [['ppp_date', at('приемо-предавателен протокол')], ['readiness_date', ready], ['signed_date', at('договор', 300)]]
+    .reduce((a, b) => b[1] < a[1] ? b : a);
+  if (first < Infinity) return kind;
   if (low.includes('приемо-предавателен протокол')) return 'ppp_date';
-  if (head.includes('писмо') && head.includes('готовност')) return 'readiness_date';
-  if (low.slice(0, 300).includes('договор')) return 'signed_date';
   if (low.includes('готовност')) return 'readiness_date';
   return null;
 }
-// §8.3: an annex carries terms, not one date — every „N работни дни" (also „25 (двадесет и пет) работни дни“ and „двадесет и
-// пет (25) работни дни“) takes the term its own clause names: монтаж → install_days, производство (и доставка) →
-// prod_delivery_days, доставка → internal_delivery_days; and every amount in евро near „стойност" → total_net. Bulgarian
-// numbers (27 910,02) parse with the space thousands and comma decimals. A reading only proposes: a person confirms it.
-const bgNum = s => { const n = Number(String(s).replace(/[ \s]/g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
-// A sentence ends at „;“ „!“ „?“ or „. “ — not after a clause reference or a name that follows its abbreviation („т. 4“,
-// „чл. 3, ал. 1“, „гр. София“); „г.“ after a year ends one only when a new sentence starts („2027 г. Страните“, not „2026 г.
-// за доставка“). A line break ends one when the next line starts a sentence (a capital letter) and the line before does not
-// stop on a word that needs its continuation („по\nДоговора“): headings and paragraphs end, wrapped table and scan lines do not.
-// Dates like 01.12.2026 have no space after their dots, so they never end one.
-const REF_ABBR = new Set(['т', 'чл', 'ал', 'гр', 'бр', 'ул', 'вкл', 'напр', 'пр', 'др', 'стр', 'т.е', 'т.н', 'р', 'изр']);
-const CONTINUES = /(?:^|\s)(?:по|за|на|и|от|в|във|с|със|към|до|при|след|че|а|или|като|който|която|което|които)$/;
-function sentenceEnds(text, low) {
-  const ends = [];
-  for (const b of text.matchAll(/[.;!?](?=\s)|\n/g)) {
-    const capital = /^\s*[А-ЯЁA-Z]/.test(text.slice(b.index + 1));
-    if (b[0] === '\n') { if (capital && !CONTINUES.test(low.slice(Math.max(0, b.index - 20), b.index).trimEnd())) ends.push(b.index); continue; }
-    if (b[0] === '.') {
-      const word = low.slice(Math.max(0, b.index - 12), b.index).match(/[^\s(„"“]*$/)[0];
-      if (word === 'г' ? !capital : REF_ABBR.has(word)) continue;
-    }
-    ends.push(b.index);
-  }
-  return ends;
+// §8.3 / дизайн „Четецът на анекси — познати форми“ (Вариант А, одобрен 10.12.2026). Three rewrites of the reader listed the
+// words that make a number unsure („удължава“, „плаща“, „досега“, „с ДДС“…) and each review found new wordings read wrong or
+// lost (29, then 9, then 18): Bulgarian never lets that list close. Now the reader proposes a term or the contract value only
+// when the part it stands in is one of a few known forms (below, as data); every other „N работни дни“ and every amount in евро
+// comes open with its words, and a person picks its term in the annex window or removes it with ✕ — nothing guessed, nothing
+// lost. A reading only proposes: a person confirms it, the Manager approves it. Every pattern reads in linear time: a number
+// is read from where it starts over at most six groups of digits, and the gaps of a loose reading stay on their line (fifth
+// and sixth reviews wf_33b7c541, wf_7e15bec2: one paragraph of cents in words, of numbers in a list, froze the server).
+const round2n = n => Math.round(n * 100) / 100;
+// A space inside a line, of any width — no-break, narrow, thin, figure (Word, the bg-BG number format — reviews wf_13b28655,
+// wf_1fdb3f77). A tab (a table cell), a line end and a SOFT_BREAK (a tab in a paragraph, a cell's own paragraphs —
+// docread.js) are none: no number is split by them.
+const HS = ' ' + String.fromCharCode(0xa0, 0x1680, 0x2000) + '-' + String.fromCharCode(0x200a, 0x202f, 0x205f, 0x3000);
+const BREAK = new RegExp(`[\\n\\t${SOFT_BREAK}]`);
+// A form's marks — a box, a tick, an arrow bullet („☑ EUR ☐ BGN“, „➢ Срокът …“) — are read as a space: never a letter of a
+// word, never glue (seventh review: a ticked box between an amount and its currency lost the amount).
+const SYMBOLS = '←-⇿⌀-⏿■-➿⬀-⯿', SYMBOL_MARK = new RegExp(`[${SYMBOLS}]`);
+// A number of a clause, an alinea or a list is no count: „по т. 4 (работни дни): 25“, „съгласно т. 4 работни дни са …“,
+// „(1) Работни дни по смисъла …“ (seventh review: these read 4 and 1 working days).
+const NOT_REF = `(?<!(?:(?<![а-яёa-z])(?:т|чл|ал|п|точка|член|алинея|раздел)\\.?|№)[${HS}]*)`;
+const ITEM_NO = /^\s*\(?(\d{1,4})[.)]\s+[А-ЯЁA-Z]/d;   // a part that starts with its list number before a capital
+// „N работни дни“ (also „25 (двадесет и пет)“, „25 /двадесет и пет/“, „двадесет и пет (25)“, „раб. дни“); the words in
+// brackets are group 2
+const DAYS = new RegExp(`(?<![\\d.,])\\(?${NOT_REF}(\\d{1,4})\\)?\\s*(?:[(/]([^()/\\d]{1,40})[)/]\\s*)?(?:работни\\s+|раб\\.\\s*)дни`, 'g');
+// An amount: „27 910,02 евро“, „8 700,- евро“, „8 700,– евро“, „1 750,00 €“, „8 700,00 EUR / EURO“, „8 700,00 (осем хиляди и
+// седемстотин) евро“, „8 700 /осем хиляди и седемстотин/ евро“ (the amount in words before the currency, group 5: no known
+// form — open, the operator decides). „евро“ ends a word: „50 евроцента“ is the cents in words, „Еврострой“ a name. Thousands
+// are split by a space or a dot (27 910,02 / 27.910,02), at most six groups — so a number is read from where it starts in
+// constant time (fifth review: a long run of groups was read again from every group; sixth review: forbidding a start after
+// „digit + space“ instead glued „Вноска 1“ into „2 610,00 евро“ as 12 610). A number never starts inside another one's digits
+// or after its dot or comma, nor inside a word or a code („м3 875,00“, „C25 120,00“, „C25/30 120,00“ — seventh review: read as
+// 3 875 and 25 120). After a letter it starts only when that is a times sign between two numbers („24х12,00“, „24м2х1 200,00“),
+// and after „/“ unless the slash ends a code — „/2 760,00 евро с ДДС/“, „без ДДС/2 760,00“, „12,00/288,00“ start there (eighth
+// review wf_3c220bf8: a start refused there was read from the number's next group, „/2 760,00“ as 760).
+const CUR = '(?:евро(?![а-яё])|euro?(?![a-zа-яё])|€)';
+const NUM = sep => `\\d{1,3}(?:[${sep}]\\d{3}){1,5}|\\d+`;
+const BRACKET_WORDS = `[(/]([а-яё,.\\d\\n${HS}${SOFT_BREAK}-]{1,160})[)/]`;
+const START = `(?:(?<![а-яёa-z])|(?<=\\d[хx]))(?<![а-яёa-z]\\d{1,3}/)`;
+const MONEY = new RegExp(`(?<![\\d.,])${START}(${NUM(HS + '.')})(?:,(\\d{1,2})|[,.]([-–—])|\\.(\\d{2})(?!\\d))?\\s*(?:${BRACKET_WORDS}\\s*)?${CUR}`, 'gi');
+const amountOf = (num, cents) => round2n(Number(`${num.replace(/\D/g, '')}.${cents ?? '0'}`));
+// A currency sign between two numbers, where the number after it has no sign of its own, is that number's when the sign
+// starts its line or cell („Плащане 1⇥€ 2 610,00“, „350,00⏎€ 1 750,00 е…“), or when the number before is a bare count — no
+// thousands, no cents — and the one after an amount with cents or thousands („Плащане 1 € 2 610,00“; sixth review: the
+// number before took the sign, and the amount after it was lost). Otherwise the sign is the number's before it („350,00 €
+// 1 750,00 общо“, „1 € 2 бр.“, „2 610 евро 15.01.2027 г.“ — a date's day and month are no cents: seventh review, the sign
+// went to the date and the amount was lost).
+const NEXT_NUM = new RegExp(`[${HS}]*(${NUM(HS + ".,'")})([.,]\\d{1,2}(?![.,]?\\d))?[${HS}]*`, 'y'), OWN_CUR = new RegExp(CUR, 'iy');
+function takesCurrency(low, m, cents) {
+  NEXT_NUM.lastIndex = m.index + m[0].length;
+  const next = NEXT_NUM.exec(low);
+  if (!next) return true;
+  OWN_CUR.lastIndex = NEXT_NUM.lastIndex;
+  if (OWN_CUR.test(low)) return true;
+  if (BREAK.test(m[0])) return false;
+  return cents != null || /\D/.test(m[1]) || !(next[2] || /\D/.test(next[1]));
 }
-const TERM_WORD = /производств[а-я]*(?:\s+и\s+доставк[а-я]*)?|монтаж[а-я]*|доставк[а-я]*/g;
-const termOf = w => w.startsWith('монтаж') ? 'install_days' : w.startsWith('производств') ? 'prod_delivery_days' : 'internal_delivery_days';
-// a term word right after „от/след/при/преди“ is a reference point („считано от доставката“, „след доставката“), not the term
-const isReference = (low, at) => /(?:^|\s)(?:от|след|при|преди)\s+(?:\S+\s+)?$/.test(low.slice(Math.max(0, at - 30), at));
-const CLAUSE_BREAK = /[,;:–—]|\s-\s/;
-/** Which term each number belongs to (second review 10.12.2026, C8/C9: the nearest word before the number lost to side
- *  mentions and to the previous sentence). In order: the subject of its clause („Срокът за монтаж[, считано от доставката,]
- *  се променя на 25“ — the first term word after the nearest „срок…“ before the number); the term right after the number in
- *  its clause („18 работни дни е новият срок за монтаж“, „24 работни дни за производство и доставка и 25 …“); the nearest
- *  term before it in its span; else the sentence's (a later number of the same clause, „от 20 … на 25 работни дни“). A number's
- *  span ends where the next number's begins. */
+// What no form reads but is plainly an amount comes open with its value read loosely — never proposed, never lost: the
+// currency first („€ 8 700,00“, „EUR 8 700,00“), other spellings („8,700.00“, a scan's „8 700 ,00“ and „8 700,00 евробез“),
+// a scale („2,5 хил. евро“, „1,2 млн. евро“). Thousands by a space, a dot, a comma or „'“, at most six groups.
+const LNUM = `(${NUM(HS + ".,'")})(?:[${HS}]?[.,](\\d{1,2})(?!\\d)|[${HS}]?[,.]([-–—]))?`;   // the number, its cents, a dash
+const MONEY_PRE = new RegExp(`(?<![а-яёa-z])(?:€|eur(?:o)?(?![a-zа-яё]))[${HS}]{0,3}${LNUM}`, 'gi');
+const MONEY_LOOSE = new RegExp(`(?<![\\d.,'])${START}${LNUM}\\s*(?:(хил\\.|хиляди|хиляда|млн\\.|милиона|милион)\\s*)?(?:${BRACKET_WORDS}\\s*)?(?:${CUR}|евро(?=без(?![а-яё])))`, 'gi');
+const SCALE = { 'хил.': 1e3, хиляди: 1e3, хиляда: 1e3, 'млн.': 1e6, милиона: 1e6, милион: 1e6 };
+// Working days in words no form reads — „1 работен ден“, „10 допълнителни работни дни“, „25 (двадесет и пет) допълнителни
+// работни дни“, „двадесет и пет /25/ работни дни“, „25 (двадесет и пет работни дни)“, „25 р.д.“, „25-те работни дни“, a scan's
+// „работ-⏎ни дни“: open, never proposed, never lost. Between the number and the days, on its line or the line its sentence
+// runs on to (seventh review: „10 допълнителни⏎работни дни“ was lost): its words in brackets, then at most three words of three
+// letters or more (or „и“) — „по т. 4 е в работни дни“ is no number of days; a bracket closes after the number only when one
+// opens before it („(25) работни дни“, not a list item „2) … всеки работен ден“). „работен ден“ is one day: only a number that
+// ends in 1 (not 11) counts it, and not when a word between them names a unit or a frequency of its own — „21 часа всеки
+// работен ден“, „1 бригада всеки работен ден“, „120 лева/работен ден“, „8-часов работен ден“ count none (sixth and seventh
+// reviews); any other word tells of the day: „1 допълнителен / следващ / цял работен ден“ (eighth review wf_3c220bf8: only
+// words in -ен/-ин were let through, „1 следващ работен ден“ was lost — and that test split a crafted word at every „ен“ and
+// held the server for seconds). Groups: 1 the number, 2 the words between, 3 days, 4 one day.
+const DAY_PLURAL = 'работни[\\s-]+(?:дни|дена)(?![а-яё])|работ-\\s*ни\\s+дни|раб\\.\\s*(?:дни|д\\.)|(?<![а-яё])р\\.\\s?д\\.?(?![а-яё])';
+const DAY_ONE = 'работен[\\s-]+ден(?![а-яё])';
+const DAYS_LOOSE = new RegExp(`(?<![\\d.,])${NOT_REF}(\\d{1,4})(?!\\d|[.,]\\d)(?:-т[еа](?![а-яё]))?(?:(?<=[(/]\\d{1,4})[)/])?(?:[${HS}]*[(/][а-яё,${HS}-]{1,60}[)/])?((?:[${HS}]+\\(?(?:[а-яё]{3,}|и)(?![а-яё-])){0,3})[${HS}]*\\(?(?:(${DAY_PLURAL})|(${DAY_ONE}))`, 'g');
+const NOT_DAY = /(?<![а-яё])(?:всек[иа]|всяк[аоия]|час[а-яё]*|бригад[а-яё]*|лев[аи]?|евро|душ[аи]|човек[а]?|работни[кц][а-яё]*|смян[аи]|смени|пъти?)(?![а-яё])/;
+// A unit written before its number: a label „Срок за монтаж (работни дни): 25“, „…, работни дни – 30“, „Стойност (евро без
+// ДДС): 8 700,00“, „…, EUR: 8 700,00“ — open, never lost (sixth review). The value is the number right after the label, read
+// whole — its thousands, its cents (eighth review wf_3c220bf8: „2 300,50 – 10 %“ lost its cents) — and refused only for what
+// it is: a leading zero (a phone „0888 123 456“), a group after it (a phone), the start of clock hours („8 – 17 часа“, „8:00“
+// — seventh review); a range of days after it („25 – 30“) comes open with its words (eighth review: it was dropped).
+// (each word is taken whole — a word never splits into two, so a long word is read once)
+const UNIT_AT = unit => `[(,](?:[${HS}]*[а-яё]+(?![а-яё])){0,2}[${HS}]*(?:${unit})(?:[${HS}]+[а-яё]+(?![а-яё])){0,3}\\)?[${HS}]*[:–—-][${HS}]*`;
+// (clock hours in any spelling — „8 – 17 ч“, „8 – 17:30 ч.“, „8 – 17 h“ — and a phone in dashed groups „981-23-45“ are no
+// count: ninth check wf_91008e5a-12b, only „ч.“ and „час“ were known)
+const HOURS_AFTER = `(?![${HS}]*(?:[–—-][${HS}]*\\d{1,4}(?::\\d{2})?[${HS}]*)?(?:ч(?![а-яё])|час|h(?![a-z])|:\\d))(?![${HS}]*[–—-][${HS}]*\\d+[${HS}]*[–—-][${HS}]*\\d)`;
+const LABEL_DAYS = new RegExp(`${UNIT_AT(`${DAY_PLURAL}|${DAY_ONE}`)}([1-9]\\d{0,3})(?!\\d|[.,:]\\d|[${HS}]\\d)${HOURS_AFTER}`, 'g');
+const LABEL_MONEY = new RegExp(`${UNIT_AT(CUR)}(?!0\\d)${LNUM}(?!\\d|[${HS}.,']\\d)(?![${HS}]*%)`, 'gi');
+const UNIT_DAYS = new RegExp(`${DAY_PLURAL}|${DAY_ONE}`), UNIT_MONEY = new RegExp(CUR, 'i');
+const UNITS_DAYS = new RegExp(`${DAY_PLURAL}|${DAY_ONE}`, 'g'), UNITS_MONEY = new RegExp(CUR, 'gi');
+// a bare number under a title: „25“, „(25)“, „25 дни“, „до 30“, „25 (двадесет и пет)“; „8 700,00“ — after a count only its
+// days, never another unit („3 седмици“, „5 години“, „2 бригади“ — eighth review wf_3c220bf8: read as working days)
+const BARE_DAYS = new RegExp(`^(?:[а-яё.]+\\s+){0,4}\\(?([1-9]\\d{0,3})\\)?(?:\\s*[(/][а-яё\\s,-]{1,60}[)/])?(?:\\s*(?:${DAY_PLURAL}|дни|дена))?$`);
+const BARE_MONEY = new RegExp(`^${LNUM}$`);
+// A value cell: one with a number that is no part of a title. A title's numbers are a date, a year, a percent, a unit's
+// exponent or a code glued to its letters, a reference to a clause or another document („Срок по Договора от 01.10.2026 г.“,
+// „Удължение за 2027 г.“, „ДДС 20%“, „К-во (м2)“, „по т. 4“, „Приложение 1“ — eighth review: one such digit made the whole
+// header a data row); any other number makes the cell a value wherever it stands („максимум 30“, „не повече от 30“, „общо 25“,
+// „+5“ — ninth check wf_91008e5a-12b: a value had to start the cell, and such a row became a header with every count below
+// lost). A number read with its unit makes a value too. Known gap (tenth check wf_c42ccd55-de3, T3, todo in
+// annex_reader_review10): a data cell that holds only a date, a percent or a year („01.02.2027“, „30%“) is no value, so its row
+// of words can replace the header and the counts below it are lost.
+// (each tried only where its number starts, and with no two runs of spaces in a row: linear in the cell)
+const TITLE_NUMBERS = new RegExp([
+  '(?<!\\d)\\d{1,2}[./]\\d{1,2}[./]\\d{2,4}',
+  `(?<!\\d)\\d{4}[${HS}]*г\\.?(?![а-яё])`,
+  `(?<![\\d.,])\\d+(?:[.,]\\d+)?[${HS}]*%`,
+  '(?<=[а-яёa-z])\\d+',
+  `(?<![а-яёa-z])(?:т|чл|ал|п|№|точка|член|алинея|раздел|приложение|анекс)\\.?[${HS}]*(?:№[${HS}]*)?\\d+(?:[./]\\d+)*\\.?`,
+].join('|'), 'g');
+const NUMW = '(?:и|нула|един|една|едно|два|две|три|четири|пет|шест|седем|осем|девет|десет|[а-я]+надесет|[а-я]+найсет|[а-я]+десет|[а-я]+йсет|сто|двеста|триста|[а-я]+стотин|хиляд[аи]|[а-я]+хиляди)';
+const NUM_SAID = `((?:${NUMW}\\s+){0,6})`;   // the number in words before its digits, „двадесет и пет (25)“: the last group
+
+// A number said twice — in digits and in words — is a known form only when both say the same (seventh review: „25 (тридесет и
+// пет) работни дни“ was proposed as 25). Words that are no number at all („25 (календарни) дни“) say something else too.
+const SAID = {
+  нула: 0, един: 1, една: 1, едно: 1, два: 2, две: 2, три: 3, четири: 4, пет: 5, шест: 6, седем: 7, осем: 8, девет: 9, десет: 10,
+  единадесет: 11, единайсет: 11, дванадесет: 12, дванайсет: 12, тринадесет: 13, тринайсет: 13, четиринадесет: 14, четиринайсет: 14,
+  петнадесет: 15, петнайсет: 15, шестнадесет: 16, шестнайсет: 16, седемнадесет: 17, седемнайсет: 17, осемнадесет: 18, осемнайсет: 18,
+  деветнадесет: 19, деветнайсет: 19, двадесет: 20, двайсет: 20, тридесет: 30, трийсет: 30, четиридесет: 40, четирийсет: 40,
+  петдесет: 50, шестдесет: 60, седемдесет: 70, осемдесет: 80, деветдесет: 90, сто: 100, двеста: 200, триста: 300,
+  четиристотин: 400, петстотин: 500, шестстотин: 600, седемстотин: 700, осемстотин: 800, деветстотин: 900,
+};
+function wordsValue(s) {
+  let total = 0, cur = 0, any = false;
+  for (const w of s.toLowerCase().split(/[\s,.;:()/–—-]+/).filter(Boolean)) {
+    if (w === 'и') continue;
+    if (Object.hasOwn(SAID, w)) { cur += SAID[w]; any = true; }
+    else if (w === 'хиляда' || w === 'милион') { total += (cur || 1) * (w === 'хиляда' ? 1e3 : 1e6); cur = 0; any = true; }
+    else if ((w === 'хиляди' || w === 'милиона') && cur) { total += cur * (w === 'хиляди' ? 1e3 : 1e6); cur = 0; }
+    else return null;
+  }
+  return any ? total + cur : null;
+}
+// an amount in words: „осем хиляди и седемстотин евро“, „хиляда и петстотин евро и 50 евроцента“
+function moneySaid(s) {
+  const t = s.toLowerCase().split(/[\s,.;:()/–—-]+/).filter(Boolean), cur = t.indexOf('евро');
+  const euros = wordsValue((cur < 0 ? t : t.slice(0, cur)).join(' '));
+  const rest = cur < 0 ? [] : t.slice(cur + 1);
+  if (euros == null || !rest.length) return euros;
+  if (!/^(?:евро)?цент(?:а)?$/.test(rest.at(-1))) return null;
+  const c = rest.slice(0, -1).filter(w => w !== 'и');
+  const cents = c.length === 1 && /^\d{1,2}$/.test(c[0]) ? Number(c[0]) : wordsValue(c.join(' '));
+  return cents == null || cents > 99 ? null : round2n(euros + cents / 100);
+}
+const agrees = (value, ...said) => said.every(s => !s?.trim() || wordsValue(s) === value);
+
+// ---- The known forms (operator 10.12.2026) ----
+// The terms a form names: one kind each. „Доставка“ or „производство“ alone is none — which contract field it is waits on the
+// operator — so a number of it comes open.
+const TERM_FORMS = [
+  ['install_days', 'монтаж(?:а)?'],
+  ['prod_delivery_days', '(?:производство(?:то)?|изработка(?:та)?)\\s+и\\s+доставка(?:та)?'],
+];
+const TERM = TERM_FORMS.map(([, re]) => `(${re})`).join('|');
+const fieldOf = m => TERM_FORMS[m.slice(1, 1 + TERM_FORMS.length).findIndex(g => g !== undefined)][0];
+const TERM_IN = new RegExp(`(?<![а-яё])(?:${TERM})(?![а-яё])`);   // a cell that names a term
+// a clause of the contract: „по т. 4“, „по чл. 3, ал. 1 от Договора“, „по т. 4.2. от Договора“, „съгласно чл. 4“
+const REF = '(?:по|съгласно)\\s+(?:чл|т)\\.\\s*\\d+(?:\\.\\d+)*\\.?(?:,?\\s*(?:ал|т)\\.\\s*\\d+(?:\\.\\d+)*\\.?)*(?:\\s+от\\s+(?:основния\\s+)?договора?)?';
+const SUBJECT = `срок(?:ът|а)?\\s+за\\s+(?:${TERM})(?:\\s+${REF})?\\s+`;
+// The words of a whole sentence before its one number, the number last (nothing after it but the full stop):
+//  - „Срокът за ‹term› [по …] се променя / се изменя [и става] / става / е [на / до] N работни дни“;
+//  - „… се удължава / се намалява до N работни дни“.
+const DAY_FORMS = [
+  new RegExp(`^${SUBJECT}(?:се\\s+(?:променя|изменя)(?:\\s+и\\s+става)?|става|е)\\s+(?:(?:на|до)\\s+)?${NUM_SAID}$`),
+  new RegExp(`^${SUBJECT}се\\s+(?:удължава|намалява)\\s+до\\s+${NUM_SAID}$`),
+];
+// „… се променя / се изменя от N1 работни дни на N2 работни дни“ → N2; N1 is the old value of the same form
+const DAY_FROM = new RegExp(`^${SUBJECT}се\\s+(?:променя|изменя)\\s+от\\s+${NUM_SAID}$`), DAY_TO = new RegExp(`^\\s+на\\s+${NUM_SAID}$`);
+// a table row: one cell names one kind of term („Монтаж“, „Срок за монтаж“), one cell holds the number and nothing else; a
+// row-number cell may stand first (only first: a bare number in another column is a value of its own — fifth review). Under a
+// header, the number's column is headed as the term itself — „Срок“, „Нов срок (работни дни)“ — or not at all: a column of
+// the extension, of the old term, of anything else is no known form (seventh review: „Удължение (работни дни)“ over „10
+// работни дни“ was proposed as the new term).
+const ROW_TERM = new RegExp(`^(?:срок(?:ът|а)?\\s+за\\s+)?(?:${TERM})$`), ROW_NO = /^\d{1,3}\.?$/, ROW_NUM = new RegExp(`^${NUM_SAID}$`);
+const TERM_HEAD = /^(?:нов(?:ият|ия)?\s+)?срок(?:ът|а)?(?:\s+за\s+изпълнение)?(?:\s*[(,]\s*(?:в\s+)?работни\s+дни\)?)?$/;
+// „(Общата) стойност(та) на / по договора става / се променя на / се изменя на / е X евро [(the amount in words)] без ДДС“
+const MONEY_FORM = /^(?:общата\s+)?стойност(?:та)?\s+(?:на|по)\s+договора\s+(?:става|се\s+(?:променя|изменя)\s+на|е)\s+$/;
+// (each character of the words in brackets is read one way only — a letter after „цент“ is a letter, not more of „цент“)
+const MONEY_TAIL = /^\s*(?:\(((?:[а-яё,\s-]|\d{1,2}\s+(?:евро)?цент)*)\)\s*)?без\s+ддс\s*(?:[.;!?]\s*)?$/;
+// a list item before the sentence: „1.“ „2)“ „а)“ „§ 1.“ „Чл. 1.“ „•“ „–“, and every mark the Word reader gives a symbol font
+// („➢“ „■“ „✓“ — eighth review wf_3c220bf8: „• при …“ ran on, „➢ при …“ did not)
+const LIST_MARK = new RegExp(`^(?:(?:§\\s*\\d+\\.?|чл\\.\\s*\\d+\\.?|\\d{1,2}(?:\\.\\d{1,2})*[.)]|[а-яa-z]\\)|[•▪◦*–—${SYMBOLS}-])\\s*)+`);
+const BULLET = new RegExp(`^[•▪◦*–—${SYMBOLS}-]`);
+const RUN_ON = /^[а-яё(]/;   // what cannot start a sentence of its own, after its mark: a small letter, a bracket
+const END = /^\s*(?:[.;!?]\s*)?$/;   // what may stand after the number: the end of the sentence
+const FORM_MAX = 400;                // a known form is one short sentence (or cell): a longer one is read as open, never matched
+const CELL_CUT = new RegExp(`[\\t${SOFT_BREAK}]`);   // how the words show a cell or a break inside a line: „ | “
+const ROW_CUT = new RegExp(`[\\t\\n${SOFT_BREAK}]`); // … and in a table, a row's end too
+
+// The parts a form is read in. A line is a paragraph of the file. A tab splits a line into cells (a Word table row —
+// server/docread.js). A sentence ends at „. ! ?“ — not before a small letter („т. 4.2. от Договора“), not after a clause
+// reference, a title or a name that follows its abbreviation („т. 4“, „чл. 3, ал. 1“, „гр. София“, „раб. дни“); „г.“ after a
+// year ends one only when a new sentence starts („2027 г. Срокът“). „;“ ends none: what follows it („; при лошо време – 30
+// работни дни“) belongs to the sentence. Dates (01.12.2026) have no space after their dots.
+// Lines that run on (fifth review wf_33b7c541; sixth review wf_7e15bec2): a scan keeps the lines of its page, so a sentence
+// may go on on the next line. A line that ends in „,“ goes on; one that ends a clause („:“ „;“) or a whole sentence („. ! ?“,
+// not a dot after an abbreviation) does not — the next line is a part of its own even with a small letter (a Word list item);
+// an unfinished one goes on into what cannot start a sentence of its own: a small letter, a number, a bracket, a quote, also
+// after a dash, a bullet or a list mark („– при лошо време“, „а) при неблагоприятни условия;“ — seventh review: a lettered
+// condition under an unfinished term was read as a part of its own) — never into a capital (a title above its text, „•
+// Срокът …“, „а) Срокът …“). A numbered item is an item of its own under a heading in capitals or after a finished line; after
+// an open line of words it runs on — a title in words („Срокове за изпълнение“) cannot be told from a condition („В случай на
+// неблагоприятни условия“), nor a dated line from a dated condition: its items come open (ninth check wf_91008e5a-12b: the
+// eighth round took any line with no digit, or one ending in a year's „г.“, for a title and proposed a list under a condition;
+// the cost is an open row, a wrong proposal is worse). A line that holds a known form and ends
+// with no stop at all is no finished sentence when a line of text follows it that is no heading and no new intro („…:“):
+// its form comes open whatever that line's case or mark (eighth review: Word numbers a list by itself and capitalises its
+// items — „Срокът … до 40 работни дни⏎При неблагоприятни условия;“ was proposed). A table row whose term cell runs on into
+// the next row is one term with more rows, when that row reaches past the term's column (a row of fewer cells is another
+// table's) and its cell under the term names no term: a merged (empty) term cell or a qualifier that runs on („при лошо
+// време“) joins whatever the row holds — a count in digits or in words, an amount, words only, nothing after it (seventh
+// review); a cell in capitals („При неблагоприятни условия“ — Word capitalises a cell by itself) joins when the row holds a
+// count, in the term's own column too (a full-width condition row: eighth review). The ninth check (wf_91008e5a-12b) found
+// the eighth round had replaced the first reason with the second instead of adding it: a merged condition in words left the
+// term proposed. A row of another activity („Доставка | 10 работни дни“) cannot be told from a qualifier by its words: it too
+// keeps the term above open, never proposed (the cost is an open row, a wrong proposal is worse); only a row that names
+// another term stands on its own. The term cell is the cell that names a term — an empty first column (Word's automatic
+// numbering) or a group column is none. Known gap (tenth check wf_c42ccd55-de3, T2, todo in annex_reader_review10): a
+// lettered row in capitals with no digit („а) При лошо време | срокът спира да тече“) is read from its capital and does not join. A table's last row runs on into a paragraph that cannot start a sentence of its own („при условие
+// че …“, „– при …“; not „а) Срокът …“ — its mark is read first: eighth review). Their numbers come open, with the words of
+// all the lines.
+const REF_ABBR = new Set(['т', 'чл', 'ал', 'гр', 'бр', 'ул', 'вкл', 'напр', 'пр', 'др', 'стр', 'т.е', 'т.н', 'р', 'изр', 'раб', 'инж', 'арх', 'д-р']);
+// a heading: a line in capitals that names no unit („АНЕКС № 1“, „II. СРОКОВЕ“) — a list under it is items of their own
+const isHeading = t => /[А-ЯЁA-Z]/.test(t) && !/[а-яёa-z]/.test(t) && !UNIT_DAYS.test(t.toLowerCase()) && !UNIT_MONEY.test(t);
+function lineEnd(t) {
+  const m = t.match(/([.!?:;,])[\s"'“”»)\]–—-]*$/);
+  if (!m) return 'open';
+  if (m[1] === ',') return 'comma';
+  if (m[1] !== '.') return m[1] === ':' || m[1] === ';' ? 'clause' : 'sentence';
+  const word = t.slice(Math.max(0, m.index - 12), m.index).toLowerCase().match(/[^\s(„"“]*$/)[0];
+  if (word === 'г') return 'year';   // a year's „г.“: the line runs on like an open one, but is no unfinished form
+  return REF_ABBR.has(word) || /^[а-яёa-z]$/.test(word) ? 'open' : 'sentence';
+}
+const markOf = t => LIST_MARK.exec(t.slice(0, 40).toLowerCase())?.[0] ?? '';
+function partsOf(text, low) {
+  const units = [], lines = [];
+  const unit = (s, e, line) => { const u = { s, e, line }; units.push(u); line.units.push(u); };
+  let ls = 0;
+  for (const lineText of text.split('\n')) {
+    const line = { s: ls, e: ls + lineText.length, tabbed: lineText.includes('\t'), marked: lineText.includes(ANCHOR), cells: [], units: [] };
+    lines.push(line);
+    let cs = ls;
+    for (const cellText of lineText.split('\t')) {
+      const ce = cs + cellText.length;
+      line.cells.push({ s: cs, e: ce });
+      let us = cs;
+      for (const b of low.slice(cs, ce).matchAll(/[.!?](?=\s)/g)) {
+        const at = cs + b.index;
+        if (b[0] === '.') {
+          const next = text.slice(at + 1, ce).match(/^\s*(\S)/)?.[1] ?? '';
+          if (/[а-яёa-z]/.test(next)) continue;
+          const word = low.slice(Math.max(cs, at - 12), at).match(/[^\s(„"“]*$/)[0];
+          if (word === 'г' ? !/[А-ЯЁA-Z]/.test(next) : REF_ABBR.has(word)) continue;
+        }
+        unit(us, at + 1, line);
+        us = at + 1;
+      }
+      unit(us, ce, line);
+      cs = ce + 1;
+    }
+    ls = line.e + 1;
+  }
+  const val = c => low.slice(c.s, c.e).trim(), join = (a, b) => { a.joinNext = b; b.joinPrev = a; };
+  for (let i = 1; i < lines.length; i++) {
+    const a = lines[i - 1], b = lines[i];
+    if (a.tabbed && b.tabbed) {
+      const t = a.termCol = a.joinPrev ? a.joinPrev.termCol : a.cells.findIndex(c => TERM_IN.test(val(c)));
+      if (t < 0 || b.cells.length <= t + 1 || !b.cells.some(c => val(c))) continue;
+      if (TERM_IN.test(val(b.cells[t]))) continue;
+      const tc = text.slice(b.cells[t].s, b.cells[t].e).trim(), qualifier = !tc || RUN_ON.test(tc.slice(markOf(tc).length));
+      if (qualifier || b.cells.slice(t).some(c => { const v = val(c); return /\d/.test(v) && !UNIT_MONEY.test(v); })) join(a, b);
+    } else if (a.tabbed) {
+      const bt = text.slice(b.s, b.e).trim();
+      if (RUN_ON.test(bt.slice(markOf(bt).length))) join(a, b);
+    } else if (!b.tabbed) {
+      const at = text.slice(a.s, a.e).trim(), bt = text.slice(b.s, b.e).trim();
+      if (!at || !bt) continue;
+      const mark = markOf(bt);
+      // after a bullet, a dash or a list mark, what follows decides: „– при лошо време“ goes on, „• Срокът за монтаж…“ is an
+      // item; a numbered item after a finished line or under a heading („АНЕКС №1⏎а) срокът за … се изменя на 24 работни
+      // дни;“) is a part of its own — a heading's other next lines still run on, its words with them; after a year's „г.“ an
+      // item runs on as after any open line
+      const end = lineEnd(at), rest = bt.slice(mark.length);
+      a.unfinished = end === 'open' && !isHeading(at) && !isHeading(bt) && !/:\s*$/.test(bt);
+      if (mark && !BULLET.test(mark) && ((end !== 'open' && end !== 'year') || isHeading(at))) continue;
+      if (end === 'comma' || ((end === 'open' || end === 'year') && /^[а-яёa-z\d(„"«“'/[]/.test(rest))) join(a, b);
+    }
+  }
+  return { units, lines };
+}
+
 /** The version an annex file is applied from: the newest version that carries a reading of its terms (a signed scan saved as
  *  the next version reads nothing and must not hide the reading before it — second review 10.12.2026, C6), else the current. */
 export const annexVersion = (db, doc) => db.prepare("SELECT MAX(version) v FROM document_facts WHERE document_id = ? AND fact = 'annex_terms'").get(doc.id)?.v ?? doc.current_version;
+/** The terms an annex text proposes: `{ install_days: 25, …, total_net, _src: { install_days: 'the words it was read from' },
+ *  _open: [{ days | money, text }] }` — the open numbers have no term yet; null when the text has no number of days and no
+ *  amount. A term is proposed only from a known form; one term read with two values comes open (a person decides).
+ *  Решение 11.12.2026 „Само отворени числа“: no term named here reaches a person as a choice — the review window
+ *  (web/src/pages/contract/annexReview.ts reviewRows) starts every row with no field; a known form only fills in the value. */
 export function annexTerms(text) {
-  const low = [...text].map(ch => { const l = ch.toLowerCase(); return l.length === 1 ? l : ch; }).join(''), out = {};
-  const ends = sentenceEnds(text, low);
-  const nums = [...low.matchAll(/\(?(\d{1,3})\)?\s*(?:\([^)\d]{1,40}\)\s*)?работни\s+дни/g)];
-  nums.forEach((m, i) => {
-    const at = m.index, to = at + m[0].length;
-    const sStart = ends.filter(e => e < at).reduce((x, e) => e + 1, 0), sEnd = ends.find(e => e >= to) ?? low.length;
-    const from = Math.max(sStart, i ? nums[i - 1].index + nums[i - 1][0].length : 0), till = Math.min(sEnd, nums[i + 1]?.index ?? low.length);
-    const words = (x, y) => [...low.slice(x, y).matchAll(TERM_WORD)].map(w => ({ w: w[0], at: x + w.index }));
-    const own = list => list.filter(w => !isReference(low, w.at));
-    const span = words(from, till), before = own(span.filter(w => w.at < at));
-    const srok = [...low.slice(from, at).matchAll(/(?:^|[^а-я])срок[а-я]*/g)].pop();
-    const subject = srok ? before.find(w => w.at > from + srok.index) : undefined;
-    const brk = low.slice(to, till).search(CLAUSE_BREAK), clauseEnd = brk < 0 ? till : to + brk;
-    const after = own(span.filter(w => w.at >= to && w.at < clauseEnd))[0];
-    const sentence = words(sStart, at);
-    const word = subject ?? after ?? before.at(-1) ?? own(sentence).at(-1) ?? sentence.at(-1);
-    if (word) out[termOf(word.w)] = Number(m[1]);
-  });
-  for (const m of text.matchAll(/(\d[\d\s ]*\d[.,]\d{2})\s*(?:евро|EUR|€)/gi)) {
-    const near = low.slice(Math.max(0, m.index - 120), m.index + m[0].length + 60);
-    const v = bgNum(m[1]);
-    if (v != null && near.includes('стойност')) { out.total_net = v; break; }
+  const low = [...text].map(ch => { if (SYMBOL_MARK.test(ch)) return ' '; const l = ch.toLowerCase(); return l.length === 1 ? l : ch; }).join('');
+  const { units, lines } = partsOf(text, low);
+  const unitOf = at => { let lo = 0, hi = units.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (units[mid].s <= at) lo = mid; else hi = mid - 1; } return units[lo]; };
+  const read = (re, kind, loose = false, src = low) => [...src.matchAll(re)].map(m => ({ kind, m, loose, at: m.index, to: m.index + m[0].length, unit: unitOf(m.index) }));
+  const val = c => low.slice(c.s, c.e).trim();
+  const isItem = (u, num) => { const m = ITEM_NO.exec(text.slice(u.s, Math.min(u.e, u.s + 24))); return !!m && u.s + m.indices[1][0] === num; };
+  // The words a number was read from — its sentence, or its table row with the cells (and in a table the rows) shown „ | “ —
+  // at most `max` characters, whole words at both ends of a cut (seventh review: a word was cut in half). The text is shown
+  // once, in one pass — a run of spaces is a space, one that holds a cut „ | “ (empty cells between are none) — and each
+  // number takes its piece of it (seventh review: every open row read and rewrote its own window).
+  const shown = {};
+  const shownOf = table => shown[table] ??= (() => {
+    const cut = table ? ROW_CUT : CELL_CUT, pos = new Int32Array(text.length + 1), out = [];
+    let len = 0;
+    for (const m of text.matchAll(/\s+|\S+/g)) {
+      const space = /\s/.test(m[0][0]), piece = space ? (cut.test(m[0]) ? ' | ' : ' ') : m[0];
+      for (let i = 0; i < m[0].length; i++) pos[m.index + i] = space ? len : len + i;
+      out.push(piece);
+      len += piece.length;
+    }
+    pos[text.length] = len;
+    return { str: out.join(''), pos };
+  })();
+  const words = (x, y, at, max = 300, table = false) => {
+    const { str, pos } = shownOf(table), A = pos[at];
+    let X = pos[x], Y = pos[y];
+    if (Y - X > max) {
+      const lo = X, hi = Y;
+      X = Math.max(lo, A - Math.floor(max * 2 / 3)); Y = Math.min(hi, X + max);
+      // a space is looked for inside the window only (eighth review wf_3c220bf8: a search to the text's end for every open row
+      // of a text with no spaces read in quadratic time)
+      if (X > lo && str[X - 1] !== ' ') { const k = str.slice(X, A).indexOf(' '); if (k >= 0) X += k + 1; }
+      if (Y < hi && str[Y] !== ' ') { const k = str.slice(A + 1, Y).lastIndexOf(' '); if (k >= 0) Y = A + 1 + k; }
+    }
+    while (X < Y && (str[X] === ' ' || str[X] === '|')) X++;
+    while (Y > X && (str[Y - 1] === ' ' || str[Y - 1] === '|')) Y--;
+    return str.slice(X, Y);
+  };
+  // a title's words, once and short
+  const clip = (c, max = 80) => {
+    const s = text.slice(c.s, Math.min(c.e, c.s + 4 * max)).replace(/\s+/g, ' ').trim();
+    if (s.length <= max) return s;
+    const cut = s.slice(0, max - 1), sp = cut.lastIndexOf(' ');
+    return (sp > max / 2 ? cut.slice(0, sp) : cut) + '…';
+  };
+  const days = read(DAYS, 'days').filter(d => !isItem(d.unit, d.at + d.m[0].indexOf(d.m[1]))), amounts = read(MONEY, 'money').filter(n => takesCurrency(low, n.m, n.m[2] ?? n.m[3] ?? n.m[4]));
+  for (const d of days) d.value = Number(d.m[1]);
+  for (const a of amounts) a.value = amountOf(a.m[1], a.m[2] ?? a.m[4]);
+  // the loose readings, only where no form-ready one stands and no loose one before it; working days are read across the
+  // line a sentence runs on to and the breaks inside a line (same length: the positions stay the text's)
+  const covered = new Uint8Array(low.length), loose = [];
+  for (const n of [...days, ...amounts]) covered.fill(1, n.at, n.to);
+  const keep = (n, value) => { if (covered.subarray(n.at, n.to).includes(1)) return; n.value = value; covered.fill(1, n.at, n.to); loose.push(n); };
+  const runOn = [];
+  let from0 = 0;
+  for (const L of lines) if (L.joinNext && !L.tabbed && !L.joinNext.tabbed) { runOn.push(low.slice(from0, L.e), ' '); from0 = L.e + 1; }
+  runOn.push(low.slice(from0));
+  const lowRunOn = runOn.join('').replaceAll(SOFT_BREAK, ' ');
+  for (const n of read(DAYS_LOOSE, 'days', true, lowRunOn)) {
+    const v = Number(n.m[1]);
+    if (isItem(n.unit, n.at) || (n.m[4] && !(v % 10 === 1 && v % 100 !== 11 && !NOT_DAY.test(n.m[2])))) continue;
+    keep(n, v);
   }
-  return Object.keys(out).length ? out : null;
+  for (const n of read(LABEL_DAYS, 'days', true)) keep(n, Number(n.m[1]));
+  for (const n of read(MONEY_PRE, 'money', true)) keep(n, amountOf(n.m[1], n.m[2]));
+  for (const n of read(MONEY_LOOSE, 'money', true)) if (takesCurrency(low, n.m, n.m[2] ?? n.m[3])) keep(n, round2n(amountOf(n.m[1], n.m[2]) * (SCALE[n.m[4]] ?? 1)));
+  for (const n of read(LABEL_MONEY, 'money', true)) keep(n, amountOf(n.m[1], n.m[2]));
+  // A unit written in a title cell reads the bare numbers it stands over (a header row) or beside (a row's own label cell):
+  // „Срок (работни дни)“ over „25“, „Срок за монтаж (работни дни) | 25“ — open, never lost (sixth and seventh reviews). Each
+  // cell is decided by itself (eighth review wf_3c220bf8: „no digit in the whole row“ made a header with „м2“, „20%“, a year, a
+  // date or „Приложение 1“ a data row — its column titles were lost, the extension column proposed as the new term). A value
+  // cell holds a number that is no title's (TITLE_NUMBERS) or one read with its unit; a row with one is a data row. A merged
+  // title (Word's gridSpan leaves its other columns empty) titles every column it spans: an empty header cell takes the title
+  // on its left (ninth check: the second column under „Срок (работни дни)“ — the annex's new term — was no row; a number
+  // read under an empty column it does not title comes open, never proposed). A title is no value: its
+  // unit closes it — at its end („Срок за монтаж, работни дни“), in its last brackets („Стойност (евро без ДДС)“, „Ед. цена
+  // (евро/м2)“) or after its last comma („…, евро без ДДС“) — and the last unit decides its kind; a unit inside a description
+  // („Доставка на PVC евро прозорци“) labels nothing, a bare unit („евро“) titles nothing (seventh review: „Валута | евро“); in a
+  // header row a unit titles its column wherever it stands („Срок (работни дни) съгласно графика“). A column the header titles
+  // keeps its title; a row's own label reads only the columns the header leaves untitled. A row of words only is a new header
+  // when a unit closes one of its titles, or it names two columns or more from its first one and no term („Позиция |
+  // Количество“); any other („Производство и доставка | без промяна“, „Етап II – изпълнение“, a sub-header under a merged
+  // title) keeps the header above it (eighth review: it replaced it, and the counts below were lost). The columns' numbers („1
+  // 2 3 4 5 6“) are no row. Each row is read over its own cells only, and a title's words are cut short once (seventh review: a
+  // wide header was walked for every row, a long one copied into every row).
+  const isValue = (c, v) => /\d/.test(v.replace(TITLE_NUMBERS, ' ')) || covered.subarray(c.s, c.e).includes(1);
+  const titleOf = (c, v) => {
+    if (isValue(c, v)) return null;
+    let last = null;
+    for (const [kind, re] of [['days', UNITS_DAYS], ['money', UNITS_MONEY]]) {
+      for (const m of v.matchAll(re)) if (!last || m.index > last.at) last = { kind, at: m.index, end: m.index + m[0].length };
+    }
+    if (!last || !/[а-яёa-z]/.test(v.replace(UNITS_DAYS, ' ').replace(UNITS_MONEY, ' '))) return null;
+    const open = v.lastIndexOf('('), comma = v.lastIndexOf(',');
+    const closes = /^[\s).:]*$/.test(v.slice(last.end)) ||
+      (open >= 0 && open < last.at && /^\([^()]*\)[\s.:]*$/.test(v.slice(open))) ||
+      (comma >= 0 && comma < last.at && !/[()]/.test(v.slice(comma)) && v.slice(comma + 1).trim().split(/\s+/).length <= 3);
+    return { kind: last.kind, text: clip(c), closes };
+  };
+  let heads = null, headLine = null;
+  for (const line of lines) {
+    if (!line.tabbed) { heads = headLine = null; continue; }
+    const vals = line.cells.map(val);
+    if (!vals.some((v, k) => v && isValue(line.cells[k], v))) {
+      const titles = new Map();
+      vals.forEach((v, k) => { const t = v && titleOf(line.cells[k], v); if (t) titles.set(k, t); });
+      if (!heads || [...titles.values()].some(t => t.closes) || (vals.filter(Boolean).length >= 2 && vals[0] && !vals.some(v => TERM_IN.test(v)))) {
+        let left = null;
+        vals.forEach((v, k) => { if (v) left = titles.get(k) ?? null; else if (left) titles.set(k, left); });
+        headLine = line; heads = titles;
+      }
+      continue;
+    }
+    line.head = headLine;
+    const nums = vals.filter(Boolean);
+    if (nums.length >= 3 && nums.every((v, k) => v === String(k + 1))) continue;
+    let label = null;
+    vals.forEach((v, k) => {
+      if (!v) return;
+      const head = heads?.get(k), t = !head && titleOf(line.cells[k], v);
+      if (t) { if (t.closes) label = t; return; }
+      const h = head ?? label, m = h && v.match(h.kind === 'days' ? BARE_DAYS : BARE_MONEY);
+      if (!m) return;
+      const c = line.cells[k], at = c.s + low.slice(c.s, c.e).indexOf(v), n = { kind: h.kind, m, loose: true, at, to: at + v.length, unit: unitOf(at) };
+      if (head) n.prefix = head.text;
+      keep(n, h.kind === 'days' ? Number(m[1]) : amountOf(m[1], m[2]));
+    });
+  }
+  // a number's words reach as far as its sentence (or merged cell) runs on — back and forth over the lines, within the bound
+  // and at most a dozen lines each way (seventh review: a chain of short lines was walked for every number on it)
+  const from = v => v.line.tabbed ? v.line.s : v.s, till = v => v.line.tabbed ? v.line.e : v.e;
+  // A number read under a header shows the header's title before its words (eighth review: only its own row was shown — the
+  // rows run on with it were not).
+  const wordsOf = n => {
+    let b = n.unit, e = unitOf(Math.max(n.at, n.to - 1));
+    for (let k = 0; k < 12 && b.line.joinPrev && (b.line.tabbed || b === b.line.units[0]) && from(b) > n.at - 300; k++) b = b.line.joinPrev.units.at(-1);
+    for (let k = 0; k < 12 && e.line.joinNext && (e.line.tabbed || e === e.line.units.at(-1)) && till(e) < n.at + 300; k++) e = e.line.joinNext.units[0];
+    const table = b.line.tabbed || e.line.tabbed;
+    return n.prefix ? `${n.prefix}: ${words(from(b), till(e), n.at, 298 - n.prefix.length, table)}` : words(from(b), till(e), n.at, 300, table);
+  };
+  const runsOn = u => { const L = u.line; return L.tabbed ? !!(L.joinPrev || L.joinNext) : (L.joinPrev && u === L.units[0]) || (L.joinNext && u === L.units.at(-1)); };
+  const props = [], done = new Set();
+  const propose = (n, key) => { props.push({ key, value: n.value, text: wordsOf(n), at: n.at }); done.add(n); };
+  // a table row of one term and one number, under no header or under the term's own — a header of the row's own columns,
+  // the number's titled as the term itself (eighth review wf_3c220bf8: under a header of other columns the title above the
+  // number was another column's); a line that anchors a text box is no known form — the box may qualify it (eighth review)
+  const marked = L => L.marked;   // once per line, in partsOf (a line of many cells is looked at once, not once a cell)
+  const dayLine = new Map(), busyLine = new Set([...amounts, ...loose].map(n => n.unit.line));
+  for (const d of days) (dayLine.get(d.unit.line) || dayLine.set(d.unit.line, []).get(d.unit.line)).push(d);
+  for (const line of lines) {
+    const inLine = dayLine.get(line);
+    if (!line.tabbed || inLine?.length !== 1 || busyLine.has(line) || line.joinPrev || line.joinNext || marked(line)) continue;
+    const d = inLine[0], cells = line.cells.filter((c, k) => val(c) && !(k === 0 && ROW_NO.test(val(c))));
+    if (cells.length !== 2 || !(cells[1].s <= d.at && d.to <= cells[1].e) || cells[1].e - cells[1].s > FORM_MAX) continue;
+    if (line.head && (line.head.cells.length !== line.cells.length || !TERM_HEAD.test(val(line.head.cells[line.cells.indexOf(cells[1])])))) continue;
+    const term = val(cells[0]).match(ROW_TERM), said = low.slice(cells[1].s, d.at).trimStart().match(ROW_NUM);
+    if (term && said && END.test(low.slice(d.to, cells[1].e)) && agrees(d.value, said[1], d.m[2])) propose(d, fieldOf(term));
+  }
+  // a sentence in a known form — never one with a number read loosely, a number running past its line, a line running on, a
+  // line that anchors a text box, or the last sentence of a line left unfinished before a line of text (eighth review)
+  const byUnit = new Map();
+  for (const n of [...days, ...amounts, ...loose]) if (!done.has(n)) (byUnit.get(n.unit) || byUnit.set(n.unit, []).get(n.unit)).push(n);
+  for (const [u, ns] of byUnit) {
+    if (u.e - u.s > FORM_MAX || ns.some(n => n.to > u.e || n.loose) || runsOn(u) || marked(u.line) || (u.line.unfinished && u === u.line.units.at(-1))) continue;
+    ns.sort((p, q) => p.at - q.at);
+    const head = n => low.slice(u.s, n.at).trimStart().replace(LIST_MARK, ''), last = ns.at(-1), tail = low.slice(last.to, u.e);
+    if (ns.length === 1 && last.kind === 'days' && END.test(tail)) {
+      const f = DAY_FORMS.map(re => head(last).match(re)).find(Boolean);
+      if (f && agrees(last.value, f.at(-1), last.m[2])) propose(last, fieldOf(f));
+    } else if (ns.length === 2 && ns.every(n => n.kind === 'days') && END.test(tail)) {
+      const f = head(ns[0]).match(DAY_FROM), to = low.slice(ns[0].to, last.at).match(DAY_TO);
+      if (f && to && agrees(ns[0].value, f.at(-1), ns[0].m[2]) && agrees(last.value, to[1], last.m[2])) { propose(last, fieldOf(f)); done.add(ns[0]); }   // N1: the old value
+    } else if (ns.length === 1 && last.kind === 'money' && !last.m[5] && MONEY_FORM.test(head(last))) {
+      const t = tail.match(MONEY_TAIL);
+      if (t && (!t[1]?.trim() || moneySaid(t[1]) === last.value)) propose(last, 'total_net');
+    }
+  }
+  const out = {}, src = {}, open = [];
+  const byKey = {};
+  for (const p of props) (byKey[p.key] ||= []).push(p);
+  for (const [k, list] of Object.entries(byKey)) {
+    if (new Set(list.map(p => p.value)).size === 1) { out[k] = list[0].value; src[k] = list[0].text; }
+    else for (const p of list) open.push({ [k === 'total_net' ? 'money' : 'days']: p.value, text: p.text, at: p.at });   // one term, two values
+  }
+  for (const n of [...days, ...amounts, ...loose]) if (!done.has(n)) open.push({ [n.kind]: n.value, text: wordsOf(n), at: n.at });
+  if (!Object.keys(out).length && !open.length) return null;
+  const res = { ...out };
+  if (Object.keys(src).length) res._src = src;
+  if (open.length) res._open = open.sort((p, q) => p.at - q.at).map(({ at, ...o }) => o);
+  return res;
 }
 /** Section А .docx reading: at most one primary fact per file — its kind by content, the first date in it;
  *  an annex instead yields one annex_terms fact with the JSON of the terms it carries.
@@ -121,6 +564,11 @@ export function annexTerms(text) {
 // signing evidence already go by it): a contract its signing date, a ППП its date, a readiness letter its date, an annex its
 // terms; an appendix carries none. A file of no Section А kind (older uploads, „Документ“) is read by its own words.
 const KIND_FACT = { contract: 'signed_date', act: 'ppp_date', readiness_letter: 'readiness_date', annex: 'annex_terms', appendix: null };
+// A reading runs on the server's own thread, inside the upload. An annex longer than any annex (READ_MAX characters), or a
+// reading with more open numbers than a person goes through (OPEN_MAX), is read by a person — never held, never cut short
+// (seventh review wf_5f362733: tens of thousands of open rows held the server and, stored, filled its heap). Any other kind
+// is read for its kind and its first date from its head.
+const READ_MAX = 200000, OPEN_MAX = 1000;
 function readProposal(db, user, doc, versionNo, text, method) {
   if (doc.section !== 'A') return undefined;
   const stated = Object.hasOwn(KIND_FACT, doc.category) ? KIND_FACT[doc.category] : undefined;
@@ -133,14 +581,15 @@ function readProposal(db, user, doc, versionNo, text, method) {
       .run(doc.id, versionNo, 'contract', doc.entity_id, fact, value, scanned + snippet);
     audit(db, user, { project_id: doc.project_id, entity_type: 'document', entity_id: doc.id, action: 'fact_proposed', after: { fact, value }, module: 'contracts' });
   };
-  const isAnnex = stated ? stated === 'annex_terms' : text.toLowerCase().slice(0, 400).includes('анекс');
+  // an annex by any of its words in its head (as the seventh round: ninth check wf_91008e5a-12b — see factKindOf)
+  const isAnnex = stated ? stated === 'annex_terms' : text.slice(0, 400).toLowerCase().includes('анекс');
   if (isAnnex) {
-    const terms = annexTerms(text);
-    if (!terms) return 'manual';
-    ins('annex_terms', JSON.stringify(terms), text.replace(/\s+/g, ' ').slice(0, 200));
+    const terms = text.length > READ_MAX ? null : annexTerms(text);
+    if (!terms || (terms._open?.length ?? 0) > OPEN_MAX) return 'manual';
+    ins('annex_terms', JSON.stringify(terms), text.slice(0, 1000).replace(/\s+/g, ' ').slice(0, 200));
     return 'proposed';
   }
-  const kind = stated ?? factKindOf(text), date = firstDate(text);
+  const head = text.slice(0, READ_MAX), kind = stated ?? factKindOf(head), date = firstDate(head);
   if (!kind || !date) return 'manual';
   ins(kind, date.iso, date.snippet);
   return 'proposed';

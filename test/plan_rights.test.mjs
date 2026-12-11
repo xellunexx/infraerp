@@ -85,28 +85,34 @@ test('the advance amount is the advance clause; submit moves the advance stage w
     const { pid, c } = await draft(t), acc = await t.mkUser('acc1', 'accounting'), dog = await t.mkUser('dog1', 'contracts');
     assert.equal((await t.admin.patch(`/api/projects/${pid}/contract`, { advance_pct: 50, row_version: c().row_version })).status, 200);
     assert.equal((await dog.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50 })).status, 200);
-    const adv = () => t.db.prepare("SELECT pct, amount FROM contract_payments WHERE contract_id = ? AND kind = 'advance'").get(c().id);
-    const was = { ...adv() };
-    assert.equal((await acc.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 1000 })).status, 403, 'Accounting: not in draft');
-    assert.deepEqual({ ...adv() }, was);
-    // submit with a new advance: the stage follows the contract
+    // the advance row as the plan reads it (before signing its money is worked out from the clause)
+    const adv = async () => { const m = (await t.admin.get(`/api/projects/${pid}/contract`)).data.payments.find(x => x.kind === 'advance'); return { pct: m.pct, net: m.net }; };
+    const was = await adv();
+    assert.equal((await acc.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 30 })).status, 403, 'Accounting: not in draft');
+    assert.equal((await acc.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 1000 })).status, 400, 'an advance amount is no decision at all');
+    assert.deepEqual(await adv(), was);
+    // submit with a new advance: the stage is the contract's advance
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/submit`, { advance_pct: 40 })).status, 200);
-    assert.equal(adv().pct, 40, 'the stage follows the submitted advance');
-    assert.equal((await dog.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 1000 })).status, 400, 'a sent clause');
-    assert.equal(adv().pct, 40);
+    assert.equal((await adv()).pct, 40, 'the stage reads the submitted advance');
+    const sent = await dog.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 30 });
+    assert.equal(sent.status, 400, 'a sent clause'); assert.match(sent.data.error, /изпратен/);
+    assert.equal((await adv()).pct, 40);
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/approve`, {})).status, 200);
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20' })).status, 200, 'signing finds one advance');
   } finally { await t.stop(); }
 });
 
-test('sending sets the advance stage to the contract advance, whatever amount the draft typed', async () => {
+// дизайн „График до подписа“ (10.12.2026): a draft no longer holds an advance amount apart from its % — there is nothing for
+// sending to correct and nothing left for signing to refuse
+test('a draft holds the advance as its % only; the plan reads its amount from the value', async () => {
   const t = await start();
   try {
-    const { pid, c } = await draft(t);
-    assert.equal((await t.admin.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50, amount: 1000 })).status, 200, 'a draft may hold a typed amount');
+    const { pid } = await draft(t);
+    assert.equal((await t.admin.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50, amount: 1000 })).status, 400, 'no typed amount beside the %');
+    assert.equal((await t.admin.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 50 })).status, 200);
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/submit`, {})).status, 200);
-    const adv = t.db.prepare("SELECT pct, amount FROM contract_payments WHERE contract_id = ? AND kind = 'advance'").get(c().id);
-    assert.deepEqual([adv.pct, adv.amount], [50, 3100]);
+    const adv = (await t.admin.get(`/api/projects/${pid}/contract`)).data.payments.find(m => m.kind === 'advance');
+    assert.deepEqual([adv.pct, adv.net], [50, 3100]);
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/approve`, {})).status, 200);
     assert.equal((await t.admin.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-11-20' })).status, 200, 'nothing left to refuse at signing');
   } finally { await t.stop(); }

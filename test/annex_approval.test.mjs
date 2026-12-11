@@ -124,13 +124,16 @@ test('an annex with the production and the montage term in adjacent sentences pr
     const read = async (text, name) => {
       const up = await upload(t, pid, await docx(text), { title: name, category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid }, `${name}.docx`);
       assert.equal(up.status, 200, JSON.stringify(up.data));
-      return JSON.parse(t.db.prepare("SELECT value FROM document_facts WHERE document_id = ? AND fact = 'annex_terms'").get(up.data.id).value);
+      const { _src = {}, _open, ...terms } = JSON.parse(t.db.prepare("SELECT value FROM document_facts WHERE document_id = ? AND fact = 'annex_terms'").get(up.data.id).value);
+      assert.deepEqual(Object.keys(_src).sort(), Object.keys(terms).sort(), 'each proposed term carries the words it was read from');
+      return _open ? { ...terms, _open: _open.map(o => o.days ?? `€${o.money}`) } : terms;
     };
     assert.deepEqual(await read('АНЕКС №1. 1. Срокът за производство и доставка се променя на 24 работни дни. 2. Срокът за монтаж се променя на 25 работни дни. 3. Общата стойност на договора става 6 820,00 евро без ДДС.', 'a1'),
       { prod_delivery_days: 24, install_days: 25, total_net: 6820 });
+    // Вариант А „познати форми“ (10.12.2026): „се удължава на 25“ and a number before its term are no known form — open
     assert.deepEqual(await read('АНЕКС №2. Срокът за монтаж се удължава на 25 работни дни. Срокът за производство и доставка става 30 работни дни.', 'a2'),
-      { install_days: 25, prod_delivery_days: 30 });
-    assert.deepEqual(await read('АНЕКС №3. Страните се споразумяха, че 18 работни дни е новият срок за монтаж.', 'a3'), { install_days: 18 }, 'the keyword after the number, same sentence');
+      { prod_delivery_days: 30, _open: [25] });
+    assert.deepEqual(await read('АНЕКС №3. Страните се споразумяха, че 18 работни дни е новият срок за монтаж.', 'a3'), { _open: [18] }, 'not a known form: open, not guessed');
   } finally { await t.stop(); }
 });
 

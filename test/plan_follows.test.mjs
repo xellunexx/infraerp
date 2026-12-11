@@ -1,6 +1,6 @@
-// Second review 10.12.2026 (C1, C2, C4, C17): before signing the payment plan follows the contract's value by the rule
-// signing applies — the advance is its % of the plan value, the interims keep their amounts, the final is the rest — and
-// the plan value is the value of the active version without the work billed on its own proforma that this version holds.
+// Second review 10.12.2026 (C1): the plan value is the value of the active version without the work billed on its own
+// proforma that this version holds. (C2, C4, C17 — the stored plan following the value — are gone with the stored plan:
+// before signing the amounts are worked out at every read; test/plan_decisions.test.mjs, дизайн 10.12.2026.)
 // Extra work approved before signing (no version is written for it) came off a version that never held it; the advance was
 // realigned only at sending, alone, without a word, so a value moved after sending left an advance no route could correct
 // and a final settled against the old advance.
@@ -44,55 +44,5 @@ test('extra work approved after the approval and before signing is billed on its
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(sum(plan(t, x.cid)), agreed, 'the plan adds up to the agreed value; the extra work is billed apart');
     assert.equal(stage(t, x.cid, 'advance').amount, stageNet(agreed, 50));
-  } finally { await t.stop(); }
-});
-
-test('a value moved while the contract waits for approval: the plan follows it — the advance by its %, the final takes the move — and says so', async () => {
-  const t = await start();
-  try {
-    const x = await draft(t);
-    const L = x.lines();
-    assert.equal((await x.a.put(`/api/projects/${x.pid}/contract/payments/plan`, { stages: [{ kind: 'advance', pct: 30 }, { kind: 'interim', pct: 30 }, { kind: 'final', pct: 40 }] })).status, 200);
-    assert.equal((await x.a.post(`/api/projects/${x.pid}/contract/submit`, {})).status, 200);
-    const interim = stage(t, x.cid, 'interim').amount;
-    assert.equal(interim, stageNet(L, 30));
-    // a КС line changes in review (an approved change request; only a signed contract freezes the lines)
-    const line = t.db.prepare('SELECT * FROM project_lines WHERE project_id = ? ORDER BY sort, id LIMIT 1').get(x.pid);
-    const cr = (await x.a.post('/api/change-requests', { entity_type: 'project_line', entity_id: line.id, kind: 'edit', payload: { qty: line.qty + 10 }, reason: 'Замерване на място' })).data;
-    const before = t.db.prepare("SELECT COALESCE(MAX(id), 0) i FROM events").get().i;
-    assert.equal((await x.a.post(`/api/change-requests/${cr.id}/decide`, { decision: 'approve' })).status, 200);
-    const L2 = x.lines();
-    assert.ok(L2 > L);
-    assert.equal((await x.a.post(`/api/projects/${x.pid}/contract/approve`, {})).status, 200);
-    assert.equal(stage(t, x.cid, 'advance').amount, stageNet(L2, 30), 'the advance is its % of the approved value');
-    assert.equal(stage(t, x.cid, 'interim').amount, interim, 'an interim keeps its amount, as at signing');
-    assert.equal(stage(t, x.cid, 'final').amount, r2(L2 - stageNet(L2, 30) - interim), 'the final is the rest');
-    const moved = t.db.prepare("SELECT new_value FROM events WHERE id > ? AND type = 'contract_payment.changed'").all(before).map(e => JSON.parse(e.new_value));
-    assert.deepEqual(moved.map(e => e.amount).sort((p, q) => p - q), [stageNet(L2, 30), r2(L2 - stageNet(L2, 30) - interim)].sort((p, q) => p - q), 'each moved stage is announced');
-    const r = await x.a.post(`/api/projects/${x.pid}/contract/sign`, { signed_on: '2026-12-01' });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
-    assert.equal(sum(plan(t, x.cid)), L2);
-  } finally { await t.stop(); }
-});
-
-test('sending sets the advance to its % and the final to the rest, and records both moves', async () => {
-  const t = await start();
-  try {
-    const x = await draft(t);
-    const L = x.lines(), interim = stageNet(L, 30);
-    // the table in draft: the advance amount typed apart from its %, the final settled against that amount
-    const stages = [{ kind: 'advance', pct: 50, amount: 1000 }, { kind: 'interim', pct: 30 }, { kind: 'final', pct: 20, amount: r2(L - 1000 - interim) }];
-    assert.equal((await x.a.put(`/api/projects/${x.pid}/contract/payments/plan`, { stages })).status, 200);
-    const before = t.db.prepare("SELECT COALESCE(MAX(id), 0) i FROM events").get().i;
-    assert.equal((await x.a.post(`/api/projects/${x.pid}/contract/submit`, {})).status, 200);
-    assert.equal(stage(t, x.cid, 'advance').amount, stageNet(L, 50));
-    assert.equal(stage(t, x.cid, 'final').amount, r2(L - stageNet(L, 50) - interim), 'the final moves with the advance');
-    assert.equal(sum(plan(t, x.cid)), L, 'the plan adds up');
-    const moved = t.db.prepare("SELECT prev_value, new_value FROM events WHERE id > ? AND type = 'contract_payment.changed'").all(before)
-      .map(e => [JSON.parse(e.prev_value).amount, JSON.parse(e.new_value).amount]);
-    assert.deepEqual(moved.sort((p, q) => p[0] - q[0]), [[1000, stageNet(L, 50)], [r2(L - 1000 - interim), r2(L - stageNet(L, 50) - interim)]].sort((p, q) => p[0] - q[0]));
-    assert.equal((await x.a.post(`/api/projects/${x.pid}/contract/approve`, {})).status, 200);
-    const r = await x.a.post(`/api/projects/${x.pid}/contract/sign`, { signed_on: '2026-12-01' });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
   } finally { await t.stop(); }
 });

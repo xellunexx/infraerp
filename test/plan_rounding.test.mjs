@@ -24,12 +24,13 @@ for (const [price, pct] of [[1000.70, 15], [999.99, 7.5], [1234.57, 33.33]]) tes
     assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 30 })).status, 200);   // the stage exists
     const c0 = (await a.get(`/api/projects/${pid}/contract`)).data;
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { advance_pct: pct, row_version: c0.row_version })).status, 200);
-    const stage = () => t.db.prepare("SELECT m.amount FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE c.project_id = ? AND m.kind = 'advance'").get(pid).amount;
-    assert.equal(stage(), stageNet(price, pct), 'the form moves the stage by the one rule');
+    // the advance as the plan reads it: worked out from the value before signing, written by signing
+    const stage = async () => (await a.get(`/api/projects/${pid}/contract`)).data.payments.find(m => m.kind === 'advance').net;
+    assert.equal(await stage(), stageNet(price, pct), 'the form moves the stage by the one rule');
     for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
     const s = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01', install_start: '2026-12-15', install_deadline: '2026-12-30' });
     assert.equal(s.status, 200, JSON.stringify(s.data));
-    assert.equal(stage(), stageNet(price, pct));
+    assert.equal(await stage(), stageNet(price, pct));
   } finally { await t.stop(); }
 });
 
@@ -51,7 +52,8 @@ for (const field of [{ note: 'по фактура' }, { due_on: '2027-01-15' }])
     assert.equal(t.db.prepare("SELECT COUNT(*) n FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE c.project_id = ? AND m.kind = 'advance'").get(pid).n, 0, 'no stage yet');
     assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', ...field })).status, 200);
     const m = t.db.prepare("SELECT m.* FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE c.project_id = ? AND m.kind = 'advance'").get(pid);
-    assert.deepEqual([m.pct, m.amount], [40, stageNet(6200, 40)]);
+    const v = (await a.get(`/api/projects/${pid}/contract`)).data.payments.find(x => x.kind === 'advance');
+    assert.deepEqual([v.pct, v.net], [40, stageNet(6200, 40)], 'the row reads the contract advance');
     assert.equal(m[Object.keys(field)[0]], Object.values(field)[0]);
   } finally { await t.stop(); }
 });
@@ -61,10 +63,10 @@ test('a percent sent without an amount gets its amount from the contract value; 
   const t = await start();
   try {
     const a = t.admin, pid = await seed(t, 1000.70);
-    assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 30, amount: 300.21 })).status, 200);
+    assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 30 })).status, 200);
     assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 15 })).status, 200);
-    const m = t.db.prepare("SELECT m.pct, m.amount FROM contract_payments m JOIN contracts c ON c.id = m.contract_id WHERE c.project_id = ? AND m.kind = 'advance'").get(pid);
-    assert.deepEqual([m.pct, m.amount], [15, stageNet(1000.70, 15)]);
+    const m = (await a.get(`/api/projects/${pid}/contract`)).data.payments.find(x => x.kind === 'advance');
+    assert.deepEqual([m.pct, m.net], [15, stageNet(1000.70, 15)]);
     for (const x of ['submit', 'approve']) assert.equal((await a.post(`/api/projects/${pid}/contract/${x}`, {})).status, 200, x);
     const s = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-01', install_start: '2026-12-15', install_deadline: '2026-12-30' });
     assert.equal(s.status, 200, JSON.stringify(s.data));

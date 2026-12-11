@@ -105,7 +105,9 @@ test('the kind chosen at upload decides what a Section А file is read for', asy
     const link = { section: 'A', entity_type: 'contract', entity_id: cid };
     const ann = await upload(t, pid, await docx('ДОПЪЛНИТЕЛНО СПОРАЗУМЕНИЕ № 1 към Договор № 7 от 01.12.2026 г. Срокът за монтаж се променя на 25 работни дни.'), { title: 'Допълнително споразумение', category: 'annex', ...link }, 'dop-spor.docx');
     assert.equal(ann.status, 200, JSON.stringify(ann.data));
-    assert.deepEqual(factsOf(t, ann.data.id), [['annex_terms', '{"install_days":25}', 'proposed', 1]], 'read as an annex, not as a contract');
+    // the reading keeps the words each term was read from (_src, дизайн 10.12.2026 част 2)
+    assert.deepEqual(factsOf(t, ann.data.id).map(([f, v, ...r]) => [f, JSON.parse(v), ...r]),
+      [['annex_terms', { install_days: 25, _src: { install_days: 'Срокът за монтаж се променя на 25 работни дни.' } }, 'proposed', 1]], 'read as an annex, not as a contract');
     const app = await upload(t, pid, await docx('ПРИЛОЖЕНИЕ № 1 към Договор № 1. КСС, изготвена на 20.11.2026 г.'), { title: 'Приложение 1', category: 'appendix', ...link }, 'prilozhenie.docx');
     assert.equal(app.status, 200, JSON.stringify(app.data));
     assert.deepEqual(factsOf(t, app.data.id), [], 'an appendix carries no date the contract takes');

@@ -59,7 +59,7 @@ test('a stage pin applies only while the contract counts working days, and can a
   const t = await start();
   try {
     const a = t.admin, pid = await draftContract(t, { days_unit: 'working' });
-    let c = (await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 1000, due_on: '2027-01-20' })).data;
+    let c = (await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 20, due_on: '2027-01-20' })).data;
     const adv = c.payments.find(m => m.kind === 'advance');
     assert.equal((await a.put(`/api/contract-payments/${adv.id}/terms/due_on`, { value: '2027-02-01' })).status, 200);
     c = (await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'calendar' })).data;

@@ -49,6 +49,7 @@ export function ContractScreen({ id }: { id: number }) {
   const { run, busy } = useAction();
   const [pin, setPin] = useState<{ field: string; value: string; reason: string } | null>(null);
   const [signF, setSignF] = useState<any | null>(null);
+  const [planDirty, setPlanDirty] = useState(false);   // the payment plan has typed stages not saved yet
   const d = c.data;
   if (!d) return <>
     <div className="page-head"><h1>Договор</h1><span className="spacer" /><Link to="/contracts" className="muted">← Всички договори</Link></div>
@@ -103,12 +104,13 @@ export function ContractScreen({ id }: { id: number }) {
     <div className="page-head">
       <h1>Договор {d.code}</h1>
       <span className="spacer" />
-      {draft && <button className="primary" disabled={busy} onClick={() => act('submit', {}, 'Договорът е изпратен за одобрение')}>Изпрати за одобрение</button>}
-      {d.status === 'review' && write && <button disabled={busy} onClick={() => { const note = window.prompt('Причина за връщане:'); if (note != null) act('return', { note }, 'Договорът е върнат за корекция'); }}>Върни за корекция</button>}
-      {d.status === 'review' && can('approvals', 'approve') && <button className="primary" disabled={busy} onClick={() => act('approve', {}, 'Договорът е одобрен. Създадена е версия 1.')}>Одобри</button>}
-      {d.status === 'approved' && write && <button className="primary" disabled={busy} onClick={openSign}>Отбележи като подписан</button>}
+      {draft && <button className="primary" disabled={busy || planDirty} onClick={() => act('submit', {}, 'Договорът е изпратен за одобрение')}>Изпрати за одобрение</button>}
+      {d.status === 'review' && write && <button disabled={busy || planDirty} onClick={() => { const note = window.prompt('Причина за връщане:'); if (note != null) act('return', { note }, 'Договорът е върнат за корекция'); }}>Върни за корекция</button>}
+      {d.status === 'review' && can('approvals', 'approve') && <button className="primary" disabled={busy || planDirty} onClick={() => act('approve', {}, 'Договорът е одобрен. Създадена е версия 1.')}>Одобри</button>}
+      {d.status === 'approved' && write && <button className="primary" disabled={busy || planDirty} onClick={openSign}>Отбележи като подписан</button>}
       <Link to="/contracts" className="muted">← Всички договори</Link>
     </div>
+    {planDirty && d.status !== 'signed' && <div className="alert warn">В разплащателния график има незаписани промени — запишете ги или ги откажете, преди да продължите с договора.</div>}
     {d.status === 'review' && <div className="alert warn">Чака одобрение от Управител.{can('approvals', 'approve') ? '' : ' Управителят е уведомен.'}</div>}
     <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
       <span><b>Обект:</b> <Link to={`/projects/${pid}`}>{d.project_code} — {d.project_name}</Link></span>
@@ -241,7 +243,8 @@ export function ContractScreen({ id }: { id: number }) {
       {!working && <div className="small muted" style={{ marginTop: 8 }}>Договорът се брои в календарни дни: датите са въведените в договора. Изчисленията в работни дни (Ден 0, ПАУЗА, ръчни корекции със следа) важат за договорите в работни дни.</div>}
     </Card>
 
-    <PaymentSchedule d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} />
+    {/* a status change from anywhere starts the table over from the server's plan: typed edits belonged to the plan before it */}
+    <PaymentSchedule key={d.status} d={d} cur={cur} write={write} pinable={pinable} reload={c.reload} onDirty={setPlanDirty} />
 
     <ContractCalendar pid={d.project_id} reload={d} />
 

@@ -2,44 +2,64 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import WordExtractor from 'word-extractor';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createWorker } from 'tesseract.js';
 import sharp from 'sharp';
+export { SOFT_BREAK, ANCHOR } from './docx.js';
 
 const require = createRequire(import.meta.url);
-const XML_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-function zipEntry(buf, want) {
-  if (!Buffer.isBuffer(buf) || buf.length < 22) return null;
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) return null;
-  const count = buf.readUInt16LE(eocd + 10), cdOff = buf.readUInt32LE(eocd + 16);
-  let p = cdOff;
-  for (let n = 0; n < count && p + 46 <= buf.length; n++) {
-    if (buf.readUInt32LE(p) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(p + 10), compSize = buf.readUInt32LE(p + 20);
-    const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commLen = buf.readUInt16LE(p + 32);
-    const localOff = buf.readUInt32LE(p + 42), name = buf.toString('utf8', p + 46, p + 46 + nameLen);
-    p += 46 + nameLen + extraLen + commLen;
-    if (name !== want) continue;
-    if (buf.readUInt32LE(localOff) !== 0x04034b50) return null;
-    const lNameLen = buf.readUInt16LE(localOff + 26), lExtraLen = buf.readUInt16LE(localOff + 28);
-    const dataStart = localOff + 30 + lNameLen + lExtraLen, raw = buf.subarray(dataStart, dataStart + compSize);
-    if (method === 0) return Buffer.from(raw);
-    if (method === 8) { try { return zlib.inflateRawSync(raw); } catch { return null; } }
-    return null;
-  }
-  return null;
+// A .docx is read in a worker thread of its own (server/docx.js), with a cap on its heap and a limit on its time: reading is
+// synchronous work, and on the server's own thread nothing stops it — no request is answered while it runs (seventh review
+// wf_5f362733, 11.12.2026: nested text boxes held the server for seconds; a run of unclosed tags or a deflate bomb filled its
+// heap and killed it). Over the cap or the limit the worker is stopped and the file is read by a person.
+// A fixed few workers read at once (DOCX_WORKERS); the reads over them wait in a queue of DOCX_QUEUE, their wait counted in
+// their time limit, and a read that finds the queue full is a person's (eighth review wf_3c220bf8: every upload started a
+// worker of its own — 20 at once took 5.8 GB and held the server's own thread for 3 s). A worker's place is given back
+// only when its thread has ended, so the threads alive never pass DOCX_WORKERS.
+const DOCX_HEAP_MB = 256, DOCX_MS = 20000;
+const DOCX_WORKERS = Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 2))), DOCX_QUEUE = 16;
+let docxRunning = 0;
+const docxWaiting = [];
+/** The .docx workers now: running, waiting, and the limits. */
+export const docxLoad = () => ({ running: docxRunning, waiting: docxWaiting.length, max: DOCX_WORKERS, queue: DOCX_QUEUE });
+function docxRelease() {
+  docxRunning--;
+  const next = docxWaiting.shift();
+  if (next) { docxRunning++; next(); }
 }
-function docxText(buf) {
-  const xmlBuf = zipEntry(buf, 'word/document.xml');
-  if (!xmlBuf) return null;
-  return xmlBuf.toString('utf8')
-    .replace(/<w:tab\b[^>]*>/g, ' ').replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '')
-    .replace(/&(amp|lt|gt|quot|apos);/g, (m, e) => XML_ENT[e]).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() || null;
+function docxInWorker(buf, ctl) {
+  return new Promise(resolve => {
+    let worker = null, timer = null, settled = false;
+    const done = text => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ctl.cleanup = null;
+      const k = docxWaiting.indexOf(run);
+      if (k >= 0) docxWaiting.splice(k, 1);
+      worker?.terminate().catch(() => {});
+      resolve(typeof text === 'string' && text ? { text, method: 'docx' } : null);
+    };
+    function run() {
+      if (settled) { docxRelease(); return; }
+      try {
+        worker = new Worker(new URL('./docx_worker.js', import.meta.url), { workerData: buf,
+          resourceLimits: { maxOldGenerationSizeMb: DOCX_HEAP_MB, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 } });
+      } catch { docxRelease(); done(null); return; }
+      worker.once('exit', docxRelease);   // the place is free when the thread is gone
+      worker.once('message', done);
+      worker.once('error', () => done(null));
+      worker.once('exit', () => done(null));
+    }
+    timer = setTimeout(() => done(null), DOCX_MS);
+    ctl.cleanup = async () => done(null);
+    if (docxRunning < DOCX_WORKERS) { docxRunning++; run(); }
+    else if (docxWaiting.length < DOCX_QUEUE) docxWaiting.push(run);
+    else done(null);
+  });
 }
 const letters = s => (s.match(/\p{L}/gu) || []).length;
 async function pdfText(buf, ctl) {
@@ -102,7 +122,7 @@ async function renderOcr(pdf, workerBox) {
 }
 async function readInner(buf, filename, mime, ctl) {
   const lower = String(filename || '').toLowerCase(), type = String(mime || '').toLowerCase();
-  if (/\.docx$/.test(lower)) { const text = docxText(buf); return text ? { text, method: 'docx' } : null; }
+  if (/\.docx$/.test(lower)) return docxInWorker(buf, ctl);
   if (/\.doc$/.test(lower) || type === 'application/msword') {
     const doc = await new WordExtractor().extract(buf);
     const text = doc.getBody().trim();

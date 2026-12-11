@@ -341,17 +341,16 @@ test('review 6: merge carries VAT and refuses contradicting payments', () => wor
 test('review 8: the signed schedule adds up to the contract and matches its advance', () => world(async (t, a) => {
   const s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
   const url = '/api/projects/1/contract', sign = () => a.post(`${url}/sign`, { signed_on: '2026-10-01', install_start: '2026-12-01', install_deadline: '2026-12-20' });
-  await a.put(`${url}/payments`, { kind: 'advance', pct: 40, amount: 1000 });
+  await a.put(`${url}/payments`, { kind: 'advance', pct: 40 });
   await a.post(`${url}/submit`, { advance_pct: 50 });
   // sending sets the advance stage to the contract's advance (review 10.12.2026: the draft amount was locked in and refused at signing)
   assert.deepEqual((await a.get(url)).data.payments.filter(p => p.kind === 'advance').map(p => [p.pct, p.net]), [[50, 3100]]);
   await a.post(`${url}/approve`);
   assert.equal((await a.post('/api/change-requests', { entity_type: 'contract', entity_id: 1, kind: 'edit', payload: { advance_pct: 10 }, reason: 'x' })).status, 400, 'frozen from approval');
   assert.equal((await a.put(`${url}/payments`, { kind: 'advance', amount: 1000 })).status, 400, 'a sent clause is not edited in the table');
-  // a mismatch written before this rule is still refused at signing
+  // an advance amount the old code wrote before signing is not a decision: the plan reads the clause and signing writes it
   t.db.exec("UPDATE contract_payments SET amount = 1000 WHERE kind = 'advance'");
-  assert.equal((await sign()).status, 400);
-  t.db.exec("UPDATE contract_payments SET amount = 3100 WHERE kind = 'advance'");
+  assert.deepEqual((await a.get(url)).data.payments.filter(p => p.kind === 'advance').map(p => p.net), [3100]);
   await a.put(`${url}/payments`, { kind: 'interim', amount: 1000 });
   assert.equal((await sign()).status, 200);
   const c = (await a.get(url)).data;
@@ -418,7 +417,10 @@ test('supplier payment carries its ДДС: cost is net, the rate is explicit, Ac
 test('after signing, Accounting can correct and fill in the plan; Contracts cannot', () => world(async (t, a) => {
   const { pid, contract } = await signed(t), acc = await t.mkUser('acc', 'accounting'), con = await t.mkUser('con', 'contracts'), url = `/api/projects/${pid}/contract/payments`;
   t.db.exec('DELETE FROM contract_payments'); // a contract signed before schedules existed
-  assert.equal((await con.put(url, { kind: 'advance', pct: 50, amount: 3100 })).status, 403);
+  // no advance row: the advance is the clause's, 50% / 3 100 (review wf_2e7be613, P1) — Contracts cannot change its amount,
+  // and may set its date: the amounts it sends back unchanged are no change
+  assert.equal((await con.put(url, { kind: 'advance', pct: 40, amount: 2480 })).status, 403);
+  assert.equal((await con.put(url, { kind: 'advance', pct: 50, amount: 3100, due_on: '2026-12-20' })).status, 200);
   assert.equal((await acc.put(url, { kind: 'advance', pct: 50, amount: 3100 })).status, 200);
   assert.equal((await contract()).payments[0].gross, 3720);
   // the same for a missing interim: filled in once; a second one is a new stage and needs an annex

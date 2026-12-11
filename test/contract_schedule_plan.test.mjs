@@ -19,19 +19,19 @@ test('the advance typed in the schedule is the contract advance; the contract fi
     const { a, pid, c } = await draft(t);
     assert.equal(c.total, 6200);
     assert.equal((await a.post(`/api/projects/${pid}/contract/submit`, {})).status, 400, 'no advance yet: nothing to send');
-    let r = await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 40, amount: 2480 });
+    let r = await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 40 });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.deepEqual({ ...contractRow(t, pid) }, { id: c.id, status: 'draft', advance_pct: 40, advance_set: 1 });
-    // the other writer (contract field, API) moves the row with it — one number in two places is never two numbers
+    // the other writer (contract field, API) is the same number: the row reads it — one number in two places is never two numbers
     r = await a.patch(`/api/projects/${pid}/contract`, { advance_pct: 25, row_version: r.data.row_version });
     assert.equal(r.status, 200, JSON.stringify(r.data));
-    assert.deepEqual(stage(t, c.id, 'advance').map(x => [x.pct, x.amount]), [[25, 1550]]);
+    assert.deepEqual(r.data.payments.filter(x => x.kind === 'advance').map(x => [x.pct, x.net]), [[25, 1550]]);
     // a typed plan before signing: interim 35%, final = the rest
-    assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'interim', pct: 35, amount: 2170 })).status, 200);
+    assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'interim', pct: 35 })).status, 200);
     assert.equal((await a.post(`/api/projects/${pid}/contract/submit`, {})).status, 200);
     // after sending, the advance is part of the sent contract; a note on another stage is still fine
     const adv = t.db.prepare("SELECT id FROM contract_payments WHERE contract_id = ? AND kind = 'advance'").get(c.id).id;
-    const refused = await a.put(`/api/projects/${pid}/contract/payments`, { id: adv, pct: 30, amount: 1860 });
+    const refused = await a.put(`/api/projects/${pid}/contract/payments`, { id: adv, pct: 30 });
     assert.equal(refused.status, 400);
     assert.match(refused.data.error, /изпратен/);
     assert.equal(contractRow(t, pid).advance_pct, 25);
@@ -46,7 +46,7 @@ test('clearing the advance in the table clears the decision on the contract', as
   const t = await start();
   try {
     const { a, pid } = await draft(t);
-    await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 0, amount: 0 });
+    await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 0 });
     assert.deepEqual([contractRow(t, pid).advance_pct, contractRow(t, pid).advance_set], [0, 1], '0% is a decision');
     await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: null, amount: null });
     assert.equal(contractRow(t, pid).advance_set, 0, 'empty is not');
@@ -101,16 +101,21 @@ test('signing keeps the stages typed by percent only; the final stays the rest',
   } finally { await t.stop(); }
 });
 
-test('a final typed by percent that does not leave the rest is refused at signing, not overwritten', async () => {
+// дизайн „График до подписа“ (10.12.2026): the final is the rest of the plan — a percent typed for it is refused when it is
+// saved (it used to be kept and refused only at signing), and signing writes the rest
+test('a final is the rest: a percent typed for it is refused at saving, and signing writes the rest', async () => {
   const t = await start();
   try {
     const { a, pid } = await draft(t);
-    for (const body of [{ kind: 'advance', pct: 30 }, { kind: 'interim', pct: 40 }, { kind: 'final', pct: 20 }])
+    for (const body of [{ kind: 'advance', pct: 30 }, { kind: 'interim', pct: 40 }])
       assert.equal((await a.put(`/api/projects/${pid}/contract/payments`, body)).status, 200);
+    const f = await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'final', pct: 20 });
+    assert.equal(f.status, 400, JSON.stringify(f.data));
+    assert.match(f.data.error, /остатъкът до договорната стойност/);
     for (const x of ['submit', 'approve']) await a.post(`/api/projects/${pid}/contract/${x}`, {});
     const s = await a.post(`/api/projects/${pid}/contract/sign`, { signed_on: '2026-12-10' });
-    assert.equal(s.status, 400, JSON.stringify(s.data));
-    assert.match(s.data.error, /не е равен на договорната стойност/);
-    assert.equal(t.db.prepare("SELECT status FROM contracts WHERE project_id = ?").get(pid).status, 'approved', 'not signed');
+    assert.equal(s.status, 200, JSON.stringify(s.data));
+    const cid = t.db.prepare('SELECT id FROM contracts WHERE project_id = ?').get(pid).id;
+    assert.deepEqual(stage(t, cid, 'final').map(x => [x.pct, x.amount]), [[30, 1860]]);
   } finally { await t.stop(); }
 });

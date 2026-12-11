@@ -1,8 +1,9 @@
 // Договори + Картон на обекта (core view) + engine visibility, notifications, search.
 import { tx, nextCode } from './db.js';
 import { HttpError, bad, need, can, needProject, canSeeProject, scopeRows, canSeeMoney, redactMoney, audit, record, updateRow, emit, notify, onNotify, reindex, resolveApproval, setting, activeOverrides, setOverride, clearOverride } from './core.js';
-import { milestones, grossOf, localToday, stageStatus, stageNet, stageLabel } from './payments.js';
-import { signContract, advancePct, newContractVersion, planValue, planShape, planFollows, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
+import { milestones, grossOf, localToday, stageStatus, stageNet, stageLabel, contractPlan } from './payments.js';
+import { planValue, nextPlanTotal } from './plan.js';
+import { signContract, advancePct, inHundredths, PCT_DECIMALS, newContractVersion, setStage, deriveProjectStatus, syncProjectStatus, linesChanged } from './domain.js';
 import { progressSummary, finance, contractTerms, workCalendar, dueOf, MAX_TERM_DAYS, calendarDay, withinYears } from './calc.js';
 import { h, pick, reqStr, reqDate, typed, refId } from './app.js';
 import { refreshProject, weatherView } from './weather.js';
@@ -15,6 +16,14 @@ import { termsFor, contractDates, calendarTerm, contractTermEnd } from './terms.
 import { urgencyOf, URGENCY, URGENCY_LABEL } from './urgency.js';
 import { registerEditor } from './editors.js';
 import { annexVersion } from './routes_brigade.js';
+
+/** The internal production is part of the contract production + delivery term, never longer than it — one rule for every
+ *  write of the day terms: the contract form, an annex confirmed and an annex approved (review wf_2e7be613, 10.12.2026: the
+ *  annex window's field dropdown reached a state the form refuses). `termOf(k)` is the term as it will be. */
+function internalWithinDelivery(termOf) {
+  if (termOf('prod_delivery_days') != null && termOf('internal_prod_days') != null && termOf('internal_prod_days') > termOf('prod_delivery_days'))
+    throw bad('Вътрешният срок за производство не може да е по-дълъг от договорения срок за производство и доставка');
+}
 
 export default function mountProjects(app, db) {
   // Етапи, управлявани изцяло от домейн действия върху договора — никога ръчни отметки.
@@ -83,6 +92,13 @@ export default function mountProjects(app, db) {
     // the value the payment plan adds up to (one source: the screen settles and splits against it, the server writes by it)
     const value = planValue(db, projectId);
     c.plan_total = value.plan_total;
+    // before signing the plan is worked out at every read (payments.js planOf): the stages not written yet come with it,
+    // each with its money, and the screen is told by how much the advance and the interims exceed the value
+    const plan = contractPlan(db, c.id);
+    c.plan_virtual = plan ? plan.stages.filter(s => s.virtual).map(s => ({ id: null, kind: s.kind, seq: s.seq, pct: s.pct, amount: s.net, net: s.net, gross: s.gross, typed_by: s.by, virtual: true })) : [];
+    c.plan_over = plan?.over ?? 0;
+    c.plan_over_pct = plan?.overPct ?? 0;
+    c.plan_vat = plan ? Number(setting(db, 'vat_pct', '20')) : null;   // the rate the screen works the gross out with while typing
     c.schedule_gap = c.status === 'signed' && value.agreed != null && c.payments.length && c.payments.every(p => p.net != null) ? Math.round((c.payments.reduce((s, p) => s + p.net, 0) - value.plan_total) * 100) / 100 : null;
     return c;
   };
@@ -187,25 +203,21 @@ export default function mountProjects(app, db) {
       f[k] = n;
     } else if (f[k] === '') f[k] = null;
     // the internal production is part of the contract production + delivery term, never longer than it
-    const termOf = k => f[k] !== undefined ? f[k] : c[k];
-    if (termOf('prod_delivery_days') != null && termOf('internal_prod_days') != null && termOf('internal_prod_days') > termOf('prod_delivery_days'))
-      throw bad('Вътрешният срок за производство не може да е по-дълъг от договорения срок за производство и доставка');
+    internalWithinDelivery(k => f[k] !== undefined ? f[k] : c[k]);
     if (f.advance_pct !== undefined) { if (f.advance_pct === null) f.advance_set = 0; else f.advance_set = 1; f.advance_pct = f.advance_pct === null ? 0 : advancePct(f.advance_pct); }
     const s = f.install_start ?? c.install_start, e = f.install_deadline ?? c.install_deadline;
     if (s && e && e < s) throw bad('Крайният срок е преди началото на монтажа');
     // the day terms move the engine's window wherever it has one — after signing, and before it once Ден 0 is pinned by hand
     // (second review 10.12.2026, C10: the guard ran after signing only)
     const before = contractView(pid);
-    const was = f.advance_pct !== undefined ? planShape(db, c.id, pid) : null;
     updateRow(db, 'contracts', c.id, f, body?.row_version);
     keepsWindow(before, contractView(pid));
-    if (was) planFollows(db, user, c.id, pid, was);
     record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: pick(c, Object.keys(f)), after: f, module: 'contracts' });
     return contractView(pid);
   };
   // 1.3: „Аванс %“ is one number — contracts.advance_pct (Ден 0, Приложение 3, signing) and the advance stage of the plan
-  // carry it together. The schedule table writes the stage and the contract follows (PUT …/contract/payments); the contract
-  // field (API) writes the contract and the stored plan follows it (domain.js planFollows).
+  // carry it together. The schedule table writes it (PUT …/contract/payments), the contract field (API) writes the same
+  // clause; the plan's amounts are worked out from it at every read (payments.js planOf), so nothing has to follow it.
   registerEditor(db, 'contract', CONTRACT_EDIT, editContract);
   app.patch('/api/projects/:pid/contract', h(req => tx(db, () => {
     need(req.user, 'contracts', 'write'); needProject(db, req.user, req.params.pid);
@@ -240,6 +252,9 @@ export default function mountProjects(app, db) {
    *  remainder in proportion to their percents; the last open stage absorbs the rounding of the net AND of the gross, so the
    *  gross parts add up to the contract gross (as at signing). A value below the money already booked is refused: the
    *  stages would go negative. */
+  // the contract value of the active version, and whether an annex value moves it (to the cent)
+  const contractTotal = c => db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value ?? null;
+  const totalMoves = (cur, n) => cur == null || Math.abs(n - cur) > 0.005;
   const resplit = (c, planTotal) => {
     const vat = Number(setting(db, 'vat_pct', '20'));
     const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
@@ -279,12 +294,18 @@ export default function mountProjects(app, db) {
     // an annex is one version of a file: a later version (a second annex saved under the first one's name) is a new annex —
     // the version whose reading is applied; a version that reads nothing (a signed scan) is the same annex (C6)
     const version = annexVersion(db, doc);
+    // the window confirms the reading of the version it opened: a version saved since (or a page not reloaded) is another
+    // annex, and its rows were never seen (review wf_2e7be613, 10.12.2026: version 1's rows were confirmed under version 2)
+    if (req.body?.version != null && Number(req.body.version) !== version) throw bad('Файлът на анекса има по-нова версия — затворете прегледа и го отворете отново.');
     const same = annexes.find(x => { const ch = JSON.parse(x.changes || '{}'); return ch._document === doc.id && (ch._version == null || ch._version === version); });
     if (same) throw bad(`Този анекс вече е приложен (${same.code})`);
     const waiting = annexes.find(x => x.status === 'pending');
     if (waiting) throw bad(`Анекс ${waiting.code} чака одобрение — първо се решава той`);
     const rows = req.body?.rows;
     if (!rows || typeof rows !== 'object' || Array.isArray(rows) || !Object.keys(rows).length) throw bad('Потвърдете редовете за прилагане — нищо не се прилага само по себе си');
+    // a term the annex restates (equal to the contract) is no change and is not kept: kept, the approval wrote it back over
+    // what moved since — a restated value undid extra work approved in between (fourth check wf_f6f757a2, 10.12.2026).
+    // Which wins when the contract moves between confirming and approving is the operator's decision (open)
     const changes = {};
     for (const [k, v] of Object.entries(rows)) {
       if (ANNEX_INPUTS.includes(k)) {
@@ -294,12 +315,24 @@ export default function mountProjects(app, db) {
       } else if (k === 'total_net') {
         const n = Math.round(Number(v) * 100) / 100;
         if (!Number.isFinite(n) || n <= 0) throw bad('Невалидна стойност на договора');
-        const cur = db.prepare('SELECT total_value FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version)?.total_value ?? null;
-        if (cur == null || Math.abs(n - cur) > 0.005) changes.total_net = { old: cur, new: n };
+        const cur = contractTotal(c);
+        if (totalMoves(cur, n)) changes.total_net = { old: cur, new: n };
       } else throw bad(`Полето ${k} не се уточнява с анекс`);
     }
     if (!Object.keys(changes).length) throw bad('Няма промяна за прилагане');
-    if (changes.total_net) resplit(c, Math.round((changes.total_net.new - planValue(db, pid).annexed) * 100) / 100);   // refused here, not at the approval
+    internalWithinDelivery(k => changes[k] ? changes[k].new : c[k]);
+    // the montage window by the contract form's rule (keepsWindow), on the terms as they would be — probed and undone; the
+    // approval judges it again on the contract as it is then (review wf_13b28655: an annex inverted a window the form refuses)
+    const terms = Object.fromEntries(ANNEX_INPUTS.filter(k => changes[k]).map(k => [k, changes[k].new]));
+    if (Object.keys(terms).length) {
+      const before = contractView(pid);
+      let after;
+      db.exec('SAVEPOINT annex_window');
+      try { updateRow(db, 'contracts', c.id, terms); after = contractView(pid); }
+      finally { db.exec('ROLLBACK TO annex_window'); db.exec('RELEASE annex_window'); }
+      keepsWindow(before, after);
+    }
+    if (changes.total_net) resplit(c, nextPlanTotal(db, pid, changes.total_net.new));   // refused here, on the value the approval splits on
     const code = nextCode(db, 'ANX');
     const id = Number(db.prepare(`INSERT INTO amendments(code, project_id, kind, title, description, changes, status, created_by, amount) VALUES (?,?, 'annex_terms', ?,?,?, 'pending', ?, ?)`)
       .run(code, pid, `Анекс към ${c.code}`, null, JSON.stringify({ ...changes, _document: doc.id, _version: version }), req.user.id, changes.total_net?.new ?? null).lastInsertRowid);
@@ -318,16 +351,22 @@ export default function mountProjects(app, db) {
     if (am.status !== 'pending') throw bad('Анексът вече е решен');
     const pid = am.project_id, c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(pid);
     const ch = JSON.parse(am.changes || '{}');
-    const prior = contractView(pid).terms;   // the dates as everyone saw them before the annex: the notices say „from → to“
+    const beforeAnnex = contractView(pid), prior = beforeAnnex.terms;   // the dates as everyone saw them before the annex: the notices say „from → to“
     const inputs = Object.fromEntries(ANNEX_INPUTS.filter(k => ch[k]).map(k => [k, ch[k].new]));
-    if (Object.keys(inputs).length) updateRow(db, 'contracts', c.id, inputs);
-    // one notice for what the annex agreed: the day terms and the contract value, old → new, naming the annex
-    const agreed = [...Object.keys(inputs), ...(ch.total_net ? ['total_value'] : [])];
-    if (agreed.length) {
-      const was = k => (k === 'total_value' ? ch.total_net : ch[k]).old, now = k => (k === 'total_value' ? ch.total_net : ch[k]).new;
-      record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update',
-        before: Object.fromEntries(agreed.map(k => [k, was(k)])), after: { ...Object.fromEntries(agreed.map(k => [k, now(k)])), annex: am.code }, module: 'contracts' });
-    }
+    internalWithinDelivery(k => inputs[k] !== undefined ? inputs[k] : c[k]);   // against the contract as it is now
+    if (Object.keys(inputs).length) { updateRow(db, 'contracts', c.id, inputs); keepsWindow(beforeAnnex, contractView(pid)); }
+    // what the annex replaced is the contract as it is now, not as it was at confirming (third check wf_1fdb3f77): the
+    // notice and the annex's own record name what the approval replaced
+    const replaced = { ...Object.fromEntries(Object.keys(inputs).map(k => [k, c[k] ?? null])), ...(ch.total_net ? { total_net: contractTotal(c) } : {}) };
+    const agreedTo = k => k === 'total_net' ? ch.total_net.new : inputs[k];
+    const moved = Object.keys(replaced).filter(k => k === 'total_net' ? totalMoves(replaced[k], agreedTo(k)) : agreedTo(k) !== replaced[k]);
+    db.prepare('UPDATE amendments SET changes = ? WHERE id = ?').run(JSON.stringify({ ...ch, ...Object.fromEntries(Object.keys(replaced).map(k => [k, { old: replaced[k], new: agreedTo(k) }])) }), am.id);
+    // one notice for what the annex moved: the day terms and the contract value, old → new, naming the annex
+    const named = k => k === 'total_net' ? 'total_value' : k;
+    if (moved.length) record(db, req.user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update',
+      before: Object.fromEntries(moved.map(k => [named(k), replaced[k]])), after: { ...Object.fromEntries(moved.map(k => [named(k), agreedTo(k)])), annex: am.code }, module: 'contracts' });
+    // an annex of the value is a version of the contract whatever the value is by now: its appendices say the annex's
+    // terms (fifth check wf_ff7855bd: the value reached by extra work in between made no version, Приложение №3 kept 19 р.д.)
     if (ch.total_net) {
       newContractVersion(db, pid, `Анекс ${am.code}`, { amendment_id: am.id, approved_by: req.user.id, agreed_total: ch.total_net.new });
       // the plan re-splits onto the new plan value (the annexed value without the annex work billed on its own proforma)
@@ -417,12 +456,9 @@ export default function mountProjects(app, db) {
       if (action === 'submit') {
         need(req.user, 'contracts', 'write');
         if (c.status !== 'draft') throw bad('Договорът не е в статус „проект“');
-        const was = planShape(db, c.id, pid);
         if (req.body?.advance_pct !== undefined) { c.advance_pct = advancePct(req.body.advance_pct); c.advance_set = 1; db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = 1 WHERE id = ?').run(c.advance_pct, c.id); }
         if (!c.advance_set) throw bad('Въведете „Аванс %“ в разплащателния график (0 = без аванс), после изпратете договора.');
-        // 1.3: one number. Sending freezes the advance clause, in % and in money: the plan follows the contract here, so no
-        // draft amount typed apart from the % is locked in to be refused at signing (review 10.12.2026)
-        planFollows(db, req.user, c.id, pid, was);
+        // 1.3: one number. Sending freezes the advance clause; its money is worked out from it whenever the plan is read
         db.prepare("UPDATE contracts SET status = 'review', row_version = row_version + 1 WHERE id = ?").run(c.id);
         setStage(db, pid, 'contract_generation', 'done', req.user); setStage(db, pid, 'contract_approval', 'active');
         emit(db, req.user, { type: 'contract.submitted', origin: 'contracts', project_id: pid, entity_type: 'contract', entity_id: c.id, dedupe_key: `contract.submitted:${c.id}:${c.row_version}`,
@@ -479,32 +515,52 @@ export default function mountProjects(app, db) {
     if (b.paid_at != null && b.paid_at !== '') throw bad('Датата идва от самото плащане — използвайте „Запиши плащане“');
     const num = v => v == null || v === '' ? null : Number(v);
     for (const k of ['pct', 'amount']) if (num(b[k]) != null && !(Number.isFinite(num(b[k])) && num(b[k]) >= 0)) throw bad('Невалидна стойност');
+    if (num(b.pct) != null && !inHundredths(num(b.pct))) throw bad(PCT_DECIMALS);
     reqDate(b.due_on, 'Падеж', { required: false });
-    const planTotal = planValue(db, pid).plan_total;   // the value the plan adds up to
-    // a stage not written yet is what the screen shows for it: the advance row carries the contract's advance (1.3)
-    const projected = !before && kind === 'advance' && c.advance_set ? { pct: Number(c.advance_pct), amount: stageNet(planTotal, Number(c.advance_pct)) } : null;
-    const base = before ?? projected;
-    const keep = (k, v) => b[k] === undefined ? base?.[k] ?? null : v;
-    // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
-    // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
-    const advanceMoves = kind === 'advance' && c.status !== 'signed' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null);
-    // the same clause in money (review 10.12.2026: the amount bypassed the rights and the sent-contract lock)
-    const advanceAmountMoves = kind === 'advance' && c.status !== 'signed' && b.amount !== undefined && num(b.amount) !== (base?.amount ?? null);
-    if (advanceMoves || advanceAmountMoves) need(user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
-    if ((advanceMoves || advanceAmountMoves) && c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
-    if (advanceMoves) {
-      const pct = num(b.pct) == null ? null : advancePct(num(b.pct));
-      db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = ?, row_version = row_version + 1 WHERE id = ?').run(pct ?? 0, pct == null ? 0 : 1, c.id);
-      record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: { advance_pct: c.advance_set ? c.advance_pct : null },
-        after: { advance_pct: pct, source: 'разплащателния график' }, module: 'contracts' });
+    const keep = (k, v) => b[k] === undefined ? before?.[k] ?? null : v;
+    let pct, amount, gross, vat = before?.vat_pct ?? null;
+    if (c.status !== 'signed') {
+      // before signing a stage keeps one decision and never an amount worked out from another (дизайн „График до подписа“,
+      // 10.12.2026): the advance is the contract's advance %, an interim its % or its amount, the final the rest. The
+      // amounts are worked out from the plan value whenever the plan is read (payments.js planOf) and written at signing.
+      const sent = k => b[k] !== undefined && num(b[k]) != null;
+      if (kind === 'final' && (sent('pct') || sent('amount'))) throw bad('Окончателното плащане е остатъкът до договорната стойност — сменя се чрез аванса или междинните плащания.');
+      if (kind === 'advance' && sent('amount')) throw bad('Авансът се договаря като процент от стойността — въведете „Аванс %“.');
+      if (kind === 'interim' && sent('pct') && sent('amount')) throw bad('Междинното плащане е или процент, или сума — въведете едното.');
+      // 1.3: the advance typed in the table is the contract's advance (Ден 0, Приложение 3). Before sending it moves with the
+      // table; once sent it is a clause of the sent contract — changed after a return or by an annex, as every other clause
+      if (kind === 'advance' && b.pct !== undefined && num(b.pct) !== (c.advance_set ? Number(c.advance_pct) : null)) {
+        need(user, 'contracts', 'write');   // a clause of the contract: the same right as PATCH /contract
+        if (c.status !== 'draft') throw bad('Авансът е част от изпратения договор. Променя се след връщане за корекция или с анекс.');
+        const p = num(b.pct) == null ? null : advancePct(num(b.pct));
+        db.prepare('UPDATE contracts SET advance_pct = ?, advance_set = ?, row_version = row_version + 1 WHERE id = ?').run(p ?? 0, p == null ? 0 : 1, c.id);
+        record(db, user, { type: 'contract.updated', project_id: pid, entity_type: 'contract', entity_id: c.id, action: 'update', before: { advance_pct: c.advance_set ? c.advance_pct : null },
+          after: { advance_pct: p, source: 'разплащателния график' }, module: 'contracts' });
+      }
+      if (kind !== 'interim') [pct, amount] = [null, null];   // the advance is its clause, the final the rest
+      else if (b.pct !== undefined || b.amount !== undefined) [pct, amount] = [sent('pct') ? num(b.pct) : null, sent('amount') ? num(b.amount) : null];   // the one typed; empty clears it
+      else [pct, amount] = [before?.pct ?? null, before?.amount ?? null];
+      gross = null;
+    } else {
+      // a kind with no stage at all (a contract signed before plans existed) starts as the screen shows it: the advance is
+      // the contract's advance (schedulePlan.ts stageRows); a save of its note alone wrote it empty (review wf_2e7be613, 10.12.2026)
+      const planTotal = planValue(db, pid).plan_total;
+      const base = before ?? (kind === 'advance' && c.advance_set ? { pct: Number(c.advance_pct), amount: stageNet(planTotal, Number(c.advance_pct)) } : null);
+      const was = k => base?.[k] ?? null;
+      // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct the money
+      if ((b.pct !== undefined && num(b.pct) !== was('pct')) || (b.amount !== undefined && num(b.amount) !== was('amount'))) need(user, 'finance', 'write');
+      // Q2 (operator, 10.12.2026): after signing the dates are corrected by Управител and Договори, the amounts by
+      // Счетоводство — the stage pin (pinnedStage) asked this already; the plan was a second door to the same dates
+      const text = (k, v) => b[k] !== undefined && (v || null) !== (before?.[k] ?? null);
+      if (text('due_on', b.due_on) || text('due_note', b.due_note) || text('label', b.label)) need(user, 'contracts', 'write');
+      // 1.4: a percent sent without an amount carries its amount by the one rule; a typed amount stays as typed
+      const pctMoved = b.pct !== undefined && b.amount === undefined && num(b.pct) !== was('pct');
+      vat = before?.vat_pct ?? Number(setting(db, 'vat_pct', '20'));
+      pct = b.pct === undefined ? was('pct') : num(b.pct);
+      amount = pctMoved ? (num(b.pct) == null ? null : stageNet(planTotal, num(b.pct))) : b.amount === undefined ? was('amount') : num(b.amount);
+      gross = amount == null ? null : amount === before?.amount && before.gross != null ? before.gross : grossOf(amount, vat);
     }
-    // after signing the plan is the yardstick for „платено“: Contracts may note, only Accounting may correct it
-    if (c.status === 'signed' && ((b.pct !== undefined && num(b.pct) !== (before?.pct ?? null)) || (b.amount !== undefined && num(b.amount) !== (before?.amount ?? null)))) need(user, 'finance', 'write');
-    // 1.4: a percent sent without an amount carries its amount by the one rule; a typed amount stays as typed
-    const pctMoved = b.pct !== undefined && b.amount === undefined && num(b.pct) !== (base?.pct ?? null);
-    const vat = before?.vat_pct ?? Number(setting(db, 'vat_pct', '20')), amount = pctMoved ? (num(b.pct) == null ? null : stageNet(planTotal, num(b.pct))) : keep('amount', num(b.amount));
-    const gross = amount == null ? null : amount === before?.amount && before.gross != null ? before.gross : grossOf(amount, vat);
-    const vals = [keep('pct', num(b.pct)), amount, vat, gross, keep('note', b.note || null), keep('label', b.label || null), keep('due_on', b.due_on || null), keep('due_note', b.due_note || null)];
+    const vals = [pct, amount, vat, gross, keep('note', b.note || null), keep('label', b.label || null), keep('due_on', b.due_on || null), keep('due_note', b.due_note || null)];
     if (before) db.prepare(`UPDATE contract_payments SET pct = ?, amount = ?, vat_pct = ?, gross = ?, note = ?, label = ?, due_on = ?, due_note = ?, updated_at = datetime('now') WHERE id = ?`).run(...vals, before.id);
     else {
       const seq = kind === 'interim' ? (db.prepare("SELECT MAX(seq) s FROM contract_payments WHERE contract_id = ? AND kind = 'interim'").get(c.id).s || 0) + 1 : 1;
@@ -747,10 +803,9 @@ export default function mountProjects(app, db) {
     if ((f.qty !== undefined || f.unit_price !== undefined) && db.prepare("SELECT 1 FROM contracts WHERE project_id = ? AND status = 'signed'").get(l.project_id))
       throw bad('Договорът е подписан — количества и цени се менят само с анекс');
     if (!Object.keys(f).length) return l;
-    const was = planShape(db, null, l.project_id);   // the plan before the value moves: it follows the line (domain.js planFollows)
     updateRow(db, 'project_lines', l.id, f);
     record(db, user, { type: 'project_line.updated', project_id: l.project_id, entity_type: 'project_line', entity_id: l.id, action: 'update', before: pick(l, Object.keys(f)), after: f, module: 'projects' });
-    linesChanged(db, user, l.project_id, was);
+    linesChanged(db, user, l.project_id);
     return db.prepare('SELECT * FROM project_lines WHERE id = ?').get(l.id);
   };
   registerEditor(db, 'project_line', LINE_EDIT, editProjectLine);

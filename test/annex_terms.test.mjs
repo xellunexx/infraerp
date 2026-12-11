@@ -52,7 +52,8 @@ test('annex review applies with trace — nothing moves before the explicit conf
     assert.ok(installEnd0, 'the continuous chain yields an install end before the annex');
 
     // 1. the annex file proposes its terms — nothing applies at upload (the mutant)
-    const buf = await docx('АНЕКС №1 към договор CTR-0001. Страните се споразумяха: срокът за монтаж се удължава на 24 работни дни. Общата стойност на договора става 27 910,02 евро.');
+    // the terms in their known forms (Вариант А, 10.12.2026 — „се удължава на“ or a value without „без ДДС“ would come open)
+    const buf = await docx('АНЕКС №1 към договор CTR-0001. Срокът за монтаж се променя на 24 работни дни. Общата стойност на договора става 27 910,02 евро без ДДС.');
     const up = await upload(t, pid, 'aneks-1.docx', buf, { title: 'Анекс №1', category: 'annex', section: 'A', entity_type: 'contract', entity_id: cid });
     assert.equal(up.status, 200, JSON.stringify(up.data));
     assert.equal(up.data.reading, 'proposed');

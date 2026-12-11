@@ -93,7 +93,7 @@ test('an unsigned contract with booked money cannot be switched either; bad valu
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { days_unit: 'weeks' })).status, 400);
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { subject_kind: 'x' })).status, 400);
     assert.equal((await a.patch(`/api/projects/${pid}/contract`, { internal_prod_days: -1 })).status, 400);
-    const st = await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', amount: 100 });
+    const st = await a.put(`/api/projects/${pid}/contract/payments`, { kind: 'advance', pct: 10 });
     assert.equal(st.status, 200, JSON.stringify(st.data));
     const adv = st.data.payments.find(m => m.kind === 'advance');
     const pay = await a.post(`/api/projects/${pid}/payments`, { contract_payment_id: adv.id, amount: adv.gross, tx_date: '2026-11-20' });

@@ -4,7 +4,8 @@ import { on, onNotify, emit, notify, audit, record, reindex, bad, HttpError, set
 import { progressSummary, round2, consumption, scheduleStatus, workCalendar, ADVANCE_DUE_WD } from './calc.js';
 import { montageWindow, contractDates } from './terms.js';
 import { validUntil } from './pricing.js';
-import { splitSchedule, grossOf, stageForProforma, stageNet, stageLabel } from './payments.js';
+import { stageForProforma, planOf, stageLabel, overText, overPctText } from './payments.js';
+import { planValue } from './plan.js';
 import { parseMaterials } from './materials.js';
 import { reqDate } from './app.js'; // cycle app.js → domain.js → app.js is safe: reqDate is only called while a request runs
 
@@ -70,73 +71,12 @@ export function newContractVersion(db, projectId, reason, { amendment_id = null,
   writeAppendices(db, c.id, projectId, version);
   return { version, total: snap.agreed_total ?? snap.total };
 }
-// annex work billed with its own proforma: part of the contract's value, never part of its payment plan
-const BILLED_APART_SQL = "SELECT l.id, l.qty * l.unit_price v FROM project_lines l WHERE l.project_id = ? AND l.removed = 0 AND l.amendment_id IS NOT NULL AND EXISTS (SELECT 1 FROM proformas f WHERE f.amendment_id = l.amendment_id AND f.status != 'cancelled')";
-/** The value the payment plan adds up to — one source for the server and the screen (добавка т.9, review 10.12.2026): the
- *  agreed value of the active version (before the first version, the КС lines), without the annex work billed on its own
- *  proforma that this value holds. Work comes off only the value that holds it: extra work approved after the approval and
- *  before signing writes no version, so the version never held it (second review 10.12.2026, C1: it came off anyway, and
- *  the plan fell short by the extra work, or signing was refused for good). */
-export function planValue(db, projectId) {
-  const c = db.prepare('SELECT id, active_version FROM contracts WHERE project_id = ?').get(projectId);
-  const lines = progressSummary(db, projectId).contract_value;
-  const ver = c?.active_version ? db.prepare('SELECT total_value, snapshot FROM contract_versions WHERE contract_id = ? AND version = ?').get(c.id, c.active_version) : null;
-  const agreed = ver?.total_value ?? null;
-  const apart = db.prepare(BILLED_APART_SQL).all(projectId);
-  const held = ver ? JSON.parse(ver.snapshot || '{}').lines : null;   // the lines the version's value was counted from
-  const annexed = round2(Array.isArray(held)
-    ? held.filter(l => apart.some(x => x.id === l.id)).reduce((s, l) => s + l.qty * l.unit_price, 0)
-    : apart.reduce((s, x) => s + x.v, 0));
-  return { lines, agreed, annexed, plan_total: round2((agreed ?? lines) - annexed) };
-}
-/** The plan as signing counts it (signContract): the plan value, the advance (its stored amount, else its % of the value)
- *  and the interims (typed by amount or by percent; none typed, the default interim). Taken before a change, it is what
- *  planFollows measures the change against. */
-export function planShape(db, contractId, projectId) {
-  const c = contractId != null ? db.prepare('SELECT * FROM contracts WHERE id = ?').get(contractId) : db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
-  const total = planValue(db, projectId).plan_total, pct = c?.advance_set ? Number(c.advance_pct) : null;
-  const stages = c ? db.prepare('SELECT * FROM contract_payments WHERE contract_id = ?').all(c.id) : [];
-  const adv = stages.find(m => m.kind === 'advance' && m.seq === 1);
-  const ints = stages.filter(m => m.kind === 'interim' && (m.amount != null || m.pct != null));
-  return { total, pct,
-    adv: adv?.amount ?? (pct != null ? stageNet(total, pct) : 0),
-    ints: ints.length ? round2(ints.reduce((s, m) => s + (m.amount != null ? m.amount : stageNet(total, m.pct)), 0)) : pct != null && total ? splitSchedule(total, 0, pct)[1].net : 0 };
-}
-/** Before signing the stored plan follows the contract where the system moves it — the advance clause (its field, the
- *  sending) and the plan value (a КС line changed before the approval): the advance stage is its % of the value and the
- *  final takes up exactly what moved (value, advance, interims typed by percent). A difference a person typed stays as typed:
- *  signing refuses a plan that does not add up (second review 10.12.2026, C2/C4/C17: the advance alone was rewritten at
- *  sending, a final settled against the old advance no longer added up, a value moved after sending left an advance no
- *  route could correct, and no move was recorded). Each move is recorded as a plan edit is. */
-export function planFollows(db, user, contractId, projectId, was) {
-  const c = db.prepare('SELECT * FROM contracts WHERE id = ?').get(contractId);
-  if (!c || c.status === 'signed' || !was) return;
-  const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq, id').all(c.id);
-  if (!stages.length) return;
-  const now = planShape(db, c.id, projectId), vat = Number(setting(db, 'vat_pct', '20'));
-  const advNow = now.pct != null ? stageNet(now.total, now.pct) : null, moves = new Map();
-  const adv = stages.find(m => m.kind === 'advance' && m.seq === 1), fin = stages.find(m => m.kind === 'final' && m.seq === 1);
-  if (adv) moves.set(adv, { pct: now.pct, amount: advNow });
-  if (fin?.amount != null && now.pct != null && now.total) {
-    const amount = round2(fin.amount + (now.total - was.total) - (advNow - was.adv) - (now.ints - was.ints));
-    if (amount >= 0) moves.set(fin, { pct: round2(amount / now.total * 100), amount });
-  }
-  const interims = stages.filter(m => m.kind === 'interim').length, cents = x => x == null ? null : Math.round(x * 100);
-  for (const [m, v] of moves) {
-    if (cents(v.amount) === cents(m.amount) && (m.kind === 'final' || (v.pct ?? null) === (m.pct ?? null))) continue;
-    db.prepare("UPDATE contract_payments SET pct = ?, amount = ?, gross = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(v.pct, v.amount, v.amount == null ? null : grossOf(v.amount, m.vat_pct ?? vat), m.id);
-    record(db, user, { type: 'contract_payment.changed', project_id: projectId, entity_type: 'contract', entity_id: c.id, action: 'payment_plan',
-      before: { pct: m.pct, amount: m.amount }, after: { stage: stageLabel(m, interims), pct: v.pct, amount: v.amount, source: 'стойността и авансът на договора' }, module: 'contracts' });
-  }
-}
 /** The contract's lines changed before signing (change request): the draft appendices are rewritten from the lines,
  *  so the contract never shows a second, stale copy; if it was already sent or approved, Contracts and the Manager are told.
- *  `was` (planShape before the change): the stored plan follows the moved value. */
-export function linesChanged(db, user, projectId, was = null) {
+ *  The payment plan needs nothing: before signing its amounts are worked out from the value whenever it is read. */
+export function linesChanged(db, user, projectId) {
   const c = db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
   if (!c || c.status === 'signed') return null;
-  if (was) planFollows(db, user, c.id, projectId, was);
   writeAppendices(db, c.id, projectId, 0);
   if (c.status !== 'draft') emit(db, user, { type: 'contract.lines_changed', origin: 'contracts', project_id: projectId, entity_type: 'contract', entity_id: c.id,
     dedupe_key: `contract.lines_changed:${c.id}:${Date.now()}`, next: { status: c.status, total: round2(db.prepare('SELECT COALESCE(SUM(qty * unit_price), 0) t FROM project_lines WHERE project_id = ? AND removed = 0').get(projectId).t) },
@@ -168,8 +108,13 @@ function writeAppendices(db, contractId, projectId, version) {
 export function advancePct(v) {
   const n = v === null || v === undefined || v === '' || typeof v === 'boolean' ? NaN : Number(v);
   if (!Number.isFinite(n) || n < 0 || n > 100) throw bad('Въведете аванс % между 0 и 100 (0 = без аванс)');
+  if (!inHundredths(n)) throw bad(PCT_DECIMALS);
   return n;
 }
+/** A percent of the payment plan is in hundredths, like every amount: a typed 12.345 % signed a plan of 100.005 %, which the
+ *  screen then refused on every correction by Accounting (third check wf_1fdb3f77, 10.12.2026). */
+export const inHundredths = n => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
+export const PCT_DECIMALS = 'Процентът се пише с най-много два знака след запетаята.';
 
 export function signContract(db, user, projectId, { signed_on, install_start, install_deadline, advance_pct } = {}) {
   return tx(db, () => {
@@ -214,39 +159,21 @@ export function signContract(db, user, projectId, { signed_on, install_start, in
     const signDate = confirmedSigned || signed_on || new Date().toISOString().slice(0, 10);
     db.prepare("UPDATE contracts SET status = 'signed', signed_on = ?, install_start = ?, install_deadline = ?, row_version = row_version + 1 WHERE id = ?").run(signDate, instStart, instEnd, c.id);
 
-    // Разплащателен график се ражда при подписване: аванс % от договора,
-    // междинно 30, окончателно — остатъкът. Ръчно въведени редове не се презаписват.
+    // Разплащателният график се записва при подписа — веднъж и точно такъв, какъвто екранът го показва: решенията на човек
+    // (аванс %, всяко междинно като % или сума), сметнати от стойността на плана по едно правило (payments.js planOf).
+    // Окончателното е остатъкът; етапи, които надхвърлят стойността, не се подписват.
     const total = planValue(db, projectId).plan_total;   // the value the plan adds up to (one source with the screen)
-    const vat = Number(setting(db, 'vat_pct', '20')), plan = splitSchedule(total || 0, vat, Number(c.advance_pct));
-    // т.7: the interim stages typed with the contract are kept as they are (any number); without them one interim of 30%; final = the rest
-    const stages = db.prepare('SELECT * FROM contract_payments WHERE contract_id = ? ORDER BY seq').all(c.id);
-    // 1.4: a stage is typed by its amount or by its percent alone (the table types the percent; the amount follows it).
-    // Taking only the amount as „typed“ replaced a stage given by percent with the default 30% and moved the difference
-    // into the final without a word (found in the browser check, 10.12.2026)
-    const typed = m => m.amount != null || m.pct != null;
-    const netOfStage = m => m.amount != null ? m.amount : stageNet(total, m.pct);
-    const cents = x => Math.round(x * 100), apart = (x, y) => Math.abs(cents(x) - cents(y)) > 1;   // money compared in whole cents
-    const advRow = stages.find(m => m.kind === 'advance' && typed(m)), typedAdv = advRow && total ? netOfStage(advRow) : undefined;
-    const typedInts = stages.filter(m => m.kind === 'interim' && typed(m));
-    const finalRow = stages.find(m => m.kind === 'final' && typed(m));
-    const [a, n, f] = plan;
-    const upsert = (kind, seq, p) => db.prepare(`INSERT INTO contract_payments(contract_id, kind, seq, pct, amount, vat_pct, gross) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(contract_id, kind, seq) DO UPDATE SET pct = excluded.pct, amount = excluded.amount, vat_pct = excluded.vat_pct, gross = excluded.gross`)
-      .run(c.id, kind, seq, p.pct, total ? p.net : null, vat, total ? p.gross : null);
-    if (total) {
-      if (typedAdv !== undefined && apart(typedAdv, a.net)) throw bad(`Авансът в разплащателния график (${typedAdv.toFixed(2)}) не отговаря на ${c.advance_pct}% от договора (${a.net.toFixed(2)})`);
-      const ints = typedInts.length ? typedInts.map(m => { const net = netOfStage(m);
-        return { seq: m.seq, net, gross: grossOf(net, vat), pct: m.amount != null ? round2(m.amount / total * 100) : m.pct }; }) : [{ seq: 1, ...n }];
-      const intNet = round2(ints.reduce((s, x) => s + x.net, 0)), intGross = round2(ints.reduce((s, x) => s + x.gross, 0));
-      const rest = round2(total - a.net - intNet);
-      // a final typed by amount must be the rest to the cent; one typed by percent, the rest's percent
-      const finalOff = finalRow && (finalRow.amount != null ? apart(finalRow.amount, rest) : Math.abs(finalRow.pct - rest / total * 100) > 0.01);
-      if (rest < 0 || finalOff) throw bad('Разплащателният график не е равен на договорната стойност');
-      f.net = rest; f.gross = round2(grossOf(round2(total), vat) - a.gross - intGross); f.pct = round2(rest / total * 100);
-      upsert('advance', 1, a);
-      for (const x of ints) upsert('interim', x.seq, x);
-      upsert('final', 1, f);
-    } else for (const p of plan) upsert(p.kind, 1, p);
+    const vat = Number(setting(db, 'vat_pct', '20'));
+    const plan = planOf(db.prepare('SELECT * FROM contract_payments WHERE contract_id = ?').all(c.id), { total, advancePct: Number(c.advance_pct), vat });
+    if (plan.over > 0) throw bad(overText(plan.over, setting(db, 'currency', 'EUR')));   // the screen's words (schedulePlan.ts)
+    if (plan.overPct > 0) throw bad(overPctText(plan.overPct));
+    const upsert = db.prepare(`INSERT INTO contract_payments(contract_id, kind, seq, pct, amount, vat_pct, gross) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(contract_id, kind, seq) DO UPDATE SET pct = excluded.pct, amount = excluded.amount, vat_pct = excluded.vat_pct, gross = excluded.gross`);
+    // a written interim with no % and no amount beside a typed one decided nothing: signed, it would be a stage with no money
+    // that can never be removed and that reads as unpaid for good (review wf_2e7be613, 10.12.2026) — a person removes or fills it
+    const ints = plan.stages.filter(s => s.kind === 'interim'), empty = ints.find(s => !s.by && !s.virtual);
+    if (empty) throw bad(`„${stageLabel(empty, ints.length)}“ няма нито %, нито сума. Въведете ги или махнете етапа, после подпишете договора.`);
+    for (const s of plan.stages) if (s.by) upsert.run(c.id, s.kind, s.seq, s.pct, s.net, vat, s.gross);
 
     // Авансовата проформа излиза веднага след подписа — счетоводството я маркира платена,
     // което първо отбелязва етапа в графика и стартира договорния календар.

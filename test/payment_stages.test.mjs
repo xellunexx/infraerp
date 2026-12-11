@@ -13,7 +13,7 @@ test('a contract can have several interim payments, each counted on its own', as
     const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
     const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;   // value 6200 net
     const put = b => a.put(`/api/projects/${pid}/contract/payments`, b);
-    assert.equal((await put({ kind: 'advance', amount: 1860 })).status, 200);
+    assert.equal((await put({ kind: 'advance', pct: 30 })).status, 200);
     const i1 = await put({ kind: 'interim', amount: 1500, label: 'Междинно №1 — след основата', due_note: 'след полагане на основата' });
     assert.equal(i1.status, 200, JSON.stringify(i1.data));
     const i2 = await put({ kind: 'interim', amount: 1500, due_on: '2026-12-15' });
@@ -53,7 +53,7 @@ test('an interim stage is removed only before signing, only when nothing was pai
     const a = t.admin, s = await seedOffer(t); await a.post(`/api/offers/${s.offer.id}/confirm`); t.sync();
     const pid = t.db.prepare('SELECT MAX(id) i FROM projects').get().i;
     const put = b => a.put(`/api/projects/${pid}/contract/payments`, b), stages = async () => (await a.get(`/api/projects/${pid}/contract`)).data.payments;
-    await put({ kind: 'advance', amount: 1860 });
+    await put({ kind: 'advance', pct: 30 });
     await put({ kind: 'interim', amount: 1500 });
     const added = await put({ kind: 'interim' });                     // the screen's "+" adds an empty stage №2
     assert.equal(added.status, 200, JSON.stringify(added.data));
