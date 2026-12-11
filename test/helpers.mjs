@@ -54,3 +54,12 @@ export function calendarDays(t) { t.db.exec("UPDATE contracts SET days_unit = 'c
  *  производство (работни дни)“). The tests of the calendar-day countdown — the orders placed before the rule, still in use —
  *  mark their orders as such right after creating them, so those rules stay covered. */
 export function calendarOrders(t) { t.db.exec("UPDATE supplier_orders SET days_unit = 'calendar'"); }
+/** Decision 15 (Указания „Логистика“, 11.12.2026): an order names a supplier of the register, never free text. Returns the
+ *  register id for `name`, adding the supplier through the API (as `client`) the first time. */
+export async function supplierId(client, name) {
+  const have = ((await client.get('/api/suppliers?all=1')).data || []).find(s => s.name.toLowerCase() === name.toLowerCase());
+  if (have) return have.id;
+  const r = await client.post('/api/suppliers', { name });
+  if (r.status !== 200) throw new Error(`supplier ${name}: ${r.status} ${JSON.stringify(r.data)}`);
+  return r.data.id;
+}

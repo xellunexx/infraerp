@@ -178,7 +178,8 @@ test('CTR-2026-005 example: zone 4 calendar lanes', async () => {
         suppliers: [
           { name: '„Хъс“ ООД', sub: ORDER_PHASE_LABELS.delivered, ppp: '2027-01-04', state15: 'done' },
           { name: '„Евронастилки“ ЕООД', sub: ORDER_PHASE_LABELS.delivered, ppp: '2027-01-04', state15: 'done' },
-          { name: '„Парк Дизайн“ АД', sub: ORDER_PHASE_LABELS.in_transit, ppp: null, eta: '2027-01-06', state15: 'late' },
+          // decision 8 (11.12.2026): the arrival is held against the delivery deadline (05.01) — an ETA of 06.01 is late already on 05.01
+          { name: '„Парк Дизайн“ АД', sub: ORDER_PHASE_LABELS.late, ppp: null, eta: '2027-01-06', state15: 'late' },
         ],
       },
       activities: [{ pct: 100, state: 'done' }, { pct: 50, state: 'active' }, { pct: 0, state: 'pending' }],

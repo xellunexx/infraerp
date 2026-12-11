@@ -7,8 +7,8 @@ import { roleOf } from './roles.js';
 import { proformaState, orderDates, localToday, stageForProforma } from './payments.js';
 import { recordPayment, paymentAmount } from './routes_payments.js';
 import { bankDate, settleRow } from './ledger_rules.js';
-import { finance, personCard, supplierOrderView, round2, orderTerms, orderPhase, workCalendar } from './calc.js';
-import { termsFor, contractEndOf } from './terms.js';
+import { finance, personCard, supplierOrderView, round2, workCalendar, supplierOrderPhase } from './calc.js';
+import { termsFor } from './terms.js';
 import { h, pick, num, reqStr, reqDate, typed, bool } from './app.js';
 import { registerEditor } from './editors.js';
 
@@ -44,17 +44,14 @@ export default function mountAccounting(app, db) {
   const withOpen = t => t ? withOpenRaw({ ...t, paid_sum: (t.paid_sum || 0) + viaProforma(t) }) : t;
   const withOpenRaw = t => t ? { ...t, open_amount: roleOf(t) === 'stock' || t.document_id != null || t.status === 'voided' || t.status === 'reported' ? null : t.paid_sum ? round2(Math.max(0, t.amount - t.paid_sum)) : t.status === 'paid' ? 0 : t.amount } : t;
   const pfView = f => f ? { ...f, ...proformaState(db, f) } : f;
-  const orderItems = orderId => db.prepare(`SELECT i.id, i.project_line_id, i.qty, l.code AS line_code, l.description, l.unit, l.qty AS contracted_qty
+  const orderItems = orderId => db.prepare(`SELECT i.id, i.project_line_id, i.qty, l.code AS line_code, l.description, l.unit, l.qty AS contracted_qty,
+      COALESCE((SELECT SUM(x.qty) FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = i.id AND dd.status = 'delivered'), 0) AS delivered_qty
     FROM supplier_order_items i JOIN project_lines l ON l.id = i.project_line_id WHERE i.order_id = ? ORDER BY i.id`).all(orderId);
+  // L1-34/60/64/67/68: the Orders list reads the phase machine and the terms of the object tab and the contract calendar
+  // (supplierOrderPhase → orderTermsOf) — one reading, so day 0, a producer delay and the forecast reach this screen too
   const soOut = o => {
-    const dates = orderDates(db, o), items = orderItems(o.id);
-    const merged = { ...o, ...dates };
-    const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
-    const cal = workCalendar(db);
-    const terms = orderTerms(merged, { cal, overrides, today: localToday(), contract_deadline: contractEndOf(db, o.project_id) });
-    const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(o.id);
-    const ph = orderPhase(merged, items, deliveries, terms, localToday());
-    return { ...supplierOrderView(o, dates, undefined, cal), items, terms, phase: ph.phase, phase_label: ph.label, late: ph.late };
+    const today = localToday(), { terms, ph } = supplierOrderPhase(db, o, today);
+    return { ...supplierOrderView(o, orderDates(db, o), today, workCalendar(db), terms), items: orderItems(o.id), terms, phase: ph.phase, phase_label: ph.label, late: ph.late };
   };
   const prView = `SELECT r.*, p.code AS project_code, p.name AS project_name, c.name AS customer_name, u.full_name AS requested_by_name,
       a.decided_by AS approval_decided_by, du.full_name AS decided_by_name, a.decision_note AS approval_note
@@ -533,17 +530,17 @@ export default function mountAccounting(app, db) {
   const soView = `SELECT o.*, p.code AS project_code, p.name AS project_name, l.description AS line_description, u.full_name AS created_by_name
     FROM supplier_orders o JOIN projects p ON p.id = o.project_id LEFT JOIN project_lines l ON l.id = o.project_line_id
     LEFT JOIN users u ON u.id = o.created_by`;
+  const NO_SUPPLIER = 'Изберете доставчик от регистъра — нов се добавя с „+ Нов доставчик“';
   const soFields = (req, b, { forCreate = false, row = null, pid = row?.project_id } = {}) => {
     const f = {};
+    // decision 15 (L1-42/43): the supplier is a registry row — its name is written from the register, never typed
     if (b.supplier_id !== undefined) {
-      f.supplier_id = b.supplier_id == null || b.supplier_id === '' ? null : Number(b.supplier_id);
-      if (f.supplier_id != null) {
-        const s = db.prepare('SELECT * FROM suppliers WHERE id = ? AND active = 1').get(f.supplier_id);
-        if (!s) throw bad('Няма такъв доставчик');
-        f.supplier = s.name;
-      }
-    }
-    if ((forCreate && f.supplier == null) || b.supplier !== undefined) f.supplier = reqStr(b.supplier, 'Доставчик');
+      if (b.supplier_id == null || b.supplier_id === '') throw bad(NO_SUPPLIER);
+      f.supplier_id = Number(b.supplier_id);
+      const s = db.prepare('SELECT * FROM suppliers WHERE id = ? AND active = 1').get(f.supplier_id);
+      if (!s) throw bad('Няма такъв доставчик в регистъра');
+      f.supplier = s.name;
+    } else if (b.supplier !== undefined && !(forCreate && b.supplier == null)) throw bad(NO_SUPPLIER);
     for (const k of ['order_doc_no', 'note', 'release_note', 'specifics', 'ordered_on']) if (b[k] !== undefined) f[k] = b[k] || null;
     for (const k of ['total_eur', 'advance_eur', 'prod_days', 'transport_days']) if (b[k] !== undefined)
       f[k] = b[k] == null || b[k] === '' ? (forCreate ? 0 : k.endsWith('_eur') ? (() => { throw bad('Стойността е задължителна'); })() : null) : num(b[k], k === 'total_eur' ? 'Обща стойност' : k === 'advance_eur' ? 'Аванс' : 'Дни', { min: 0 });
@@ -637,7 +634,13 @@ export default function mountAccounting(app, db) {
         }
       }
       items = checkOrderItems(pid, f.supplier_id ?? null, b.items);
+      // L1-14/29: positions owned by Technical (or an order placed by Technical) read „Поръчано от Технически“
+      if (b.owner_dept === undefined) {
+        const owners = new Set(items.map(it => db.prepare('SELECT order_owner FROM project_lines WHERE id = ?').get(it.project_line_id)?.order_owner || 'logistics'));
+        if ((owners.size === 1 && owners.has('technical')) || req.user.role === 'technical') f.owner_dept = 'technical';
+      }
     }
+    if (f.supplier_id == null) throw bad(NO_SUPPLIER);
     const orderedOn = f.ordered_on ?? ((f.advance_eur ?? 0) === 0 ? today() : null);
     const id = Number(db.prepare(`INSERT INTO supplier_orders(code, project_id, project_line_id, supplier, order_doc_no, total_eur, advance_eur,
       prod_days, transport_days, status, note, created_by, supplier_id, owner_dept, days_unit, release_condition, release_note, specifics, ordered_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -677,6 +680,17 @@ export default function mountAccounting(app, db) {
       formula_value: soOut(o).terms.ready_date, kind: 'producer_delay', reason, type: 'supplier_order.ready_delayed', module: 'logistics' });
     return soOut(db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(o.id));
   })));
+  // L1-57: the booked-advance date is the ledger's; Finance may correct it with a reason (a pinned value with its history)
+  app.post('/api/supplier-orders/:id/advance-date', h(req => tx(db, () => {
+    need(req.user, 'finance', 'write');
+    const o = db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(Number(req.params.id));
+    if (!o) throw new HttpError(404, 'Няма такава поръчка');
+    needProjectGuard(req.user, o.project_id);
+    const value = reqDate(req.body?.value, 'Дата на осчетоводен аванс'), reason = reqStr(req.body?.reason, 'Причина');
+    setOverride(db, req.user, { project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, field: 'advance_paid_at', value,
+      formula_value: orderDates(db, o).advance_paid_at ?? null, kind: 'override', reason, type: 'supplier_order.advance_date_corrected', module: 'accounting' });
+    return soOut(db.prepare(`${soView} WHERE o.id = ?`).get(o.id));
+  })));
   app.patch('/api/supplier-orders/:id', h(req => tx(db, () => {
     needSO(req.user, 'write');
     const o = db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(Number(req.params.id));
@@ -687,6 +701,10 @@ export default function mountAccounting(app, db) {
     if (['total_eur', 'advance_eur'].some(k => f[k] !== undefined && f[k] !== o[k]) && db.prepare("SELECT 1 FROM transactions WHERE supplier_order_id = ? AND status IN ('paid', 'reported')").get(o.id)) need(req.user, 'finance', 'write');
     updateRow(db, 'supplier_orders', o.id, f, req.body?.row_version);
     record(db, req.user, { type: 'supplier_order.updated', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id, action: 'update', before: pick(o, Object.keys(f)), after: f, module: 'accounting' });
+    // L1-44/45: another supplier for the order is its own notice — Technical follows the supplier of every position
+    if (f.supplier_id !== undefined && f.supplier_id !== o.supplier_id)
+      emit(db, req.user, { type: 'supplier_order.supplier_changed', origin: 'logistics', project_id: o.project_id, entity_type: 'supplier_order', entity_id: o.id,
+        dedupe_key: `supplier_order.supplier_changed:${o.id}:${o.row_version}`, prev: { supplier: o.supplier }, next: { supplier: f.supplier }, affected: ['technical', 'logistics'] });
     return soOut(db.prepare(`${soView} WHERE o.id = ?`).get(o.id));
   })));
   on('contract.payment_recorded', 'transform_ready_supplier_order', (db2, ev) => {

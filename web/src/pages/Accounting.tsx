@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, fmtDate, fmtMoney, today } from '../api';
 import { ConfirmTab, PaymentForm, orderChoices, useQueue } from './PaymentForm';
+import { OrderForm } from './logistics/OrderForm';
 import { Card, LineSelect, Empty, Field, Loader, Modal, Status, Table, Tabs, useAction, useCan, useCurrency, useForm, useLoad, usePath, useFocus } from '../ui';
 
 const KIND: Record<string, string> = { advance: 'Аванс', interim: 'Междинна', final: 'Окончателна', other: 'Друга' };
@@ -484,7 +485,8 @@ function OrdersTab({ orders, write, cur, onNew, onEdit, onPay }: any) {
         { key: 'ready', title: 'Готовност', render: (r: any) => r.ready_date ? <>{fmtDate(r.ready_date)}{r.days_left != null && <div className={'small ' + (r.days_left < 0 ? 'badge bad' : 'muted')}>{r.days_left >= 0 ? `още ${r.days_left} дн.` : `${-r.days_left} дн. закъснение`}</div>}</> : <span className="muted">—</span> },
         { key: 'final_eur', title: `Доплащане, ${cur}`, num: true, render: (r: any) => <>{money(r.final_eur, cur)}{r.final_paid_at ? <div className="small muted">платено {fmtDate(r.final_paid_at)}</div> : null}</> },
         { key: 'expected_delivery', title: 'Доставка в БГ', render: (r: any) => r.expected_delivery ? <>{fmtDate(r.expected_delivery)}{r.delivery_forecast ? <div className="small muted">прогноза</div> : null}</> : <span className="muted">—</span> },
-        { key: 'computed_status', title: 'Статус', render: (r: any) => { const s = SO_STATUS[r.computed_status] || [r.computed_status, '']; return <>{r.awaiting_invoice ? <span className="badge warn" title="Платено, но няма фактура от доставчика: разходът идва от фактурата">чака фактура</span> : null}<span className={'badge ' + s[1]}>{s[0]}</span></>; } },
+        // L1-34: the one status machine of the object tab and the calendar (phase), red when late
+        { key: 'computed_status', title: 'Статус', render: (r: any) => { const s: [string, string] = r.phase_label ? [r.phase_label, r.late ? 'bad' : 'info'] : SO_STATUS[r.computed_status] || [r.computed_status, '']; return <>{r.awaiting_invoice ? <span className="badge warn" title="Платено, но няма фактура от доставчика: разходът идва от фактурата">чака фактура</span> : null}<span className={'badge ' + s[1]}>{s[0]}</span></>; } },
         { key: 'x', title: '', width: 150, render: (r: any) => write ? <span className="row" style={{ flexWrap: 'nowrap' }}><button className="sm" onClick={() => onPay(r)}>Плащане</button><button className="ghost sm" onClick={() => onEdit(r)}>✎</button></span> : null },
       ]} /></Loader></Card>
   </>;
@@ -523,69 +525,5 @@ function CenterForm({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   </Modal>;
 }
 
-/** The one supplier-order form (Accounting and Logistics). */
-export function OrderForm({ projects, pid, row, initialItems, initialSupplierId, onClose, onDone }: { projects: any[]; pid: string; row?: any; initialItems?: any[]; initialSupplierId?: number | string; onClose: () => void; onDone: () => void }) {
-  const { run, busy } = useAction();
-  const edit = !!row;
-  const f = useForm({ project_id: row ? String(row.project_id) : pid, project_line_id: row?.project_line_id ? String(row.project_line_id) : '', supplier: row?.supplier || '', supplier_id: row?.supplier_id ? String(row.supplier_id) : (initialSupplierId ? String(initialSupplierId) : ''), order_doc_no: row?.order_doc_no || '',
-    total_eur: row?.total_eur != null ? String(row.total_eur) : '', advance_eur: row?.advance_eur != null ? String(row.advance_eur) : '',
-    prod_days: row?.prod_days != null ? String(row.prod_days) : '', transport_days: row?.transport_days != null ? String(row.transport_days) : '', days_unit: row?.days_unit || 'working',
-    release_condition: row?.release_condition || 'final_payment', release_note: row?.release_note || '', specifics: row?.specifics || '',
-    status: 'auto', note: row?.note || '' });
-  const proj = useLoad<any>(f.v.project_id ? `/projects/${f.v.project_id}` : null, [f.v.project_id]);
-  const proc = useLoad<any>(!edit && f.v.project_id ? `/projects/${f.v.project_id}/procurement` : null, [f.v.project_id, edit]);
-  const suppliers = useLoad<any[]>('/suppliers');
-  const [items, setItems] = useState<any[]>(initialItems?.length ? initialItems.map((x: any) => ({ project_line_id: String(x.project_line_id), qty: String(x.qty) })) : [{ project_line_id: '', qty: '' }]);
-  const setItem = (i: number, k: string, v: string) => setItems(rows => rows.map((r, j) => j === i ? { ...r, [k]: v } : r));
-  useEffect(() => {
-    if (edit || !f.v.supplier_id || !proc.data?.lines) return;
-    if (!items.every((it: any) => !it.project_line_id && !String(it.qty || ''))) return;
-    const rows = proc.data.lines.filter((l: any) => String(l.supplier_id || '') === f.v.supplier_id && (l.counter?.remaining || 0) > 0)
-      .map((l: any) => ({ project_line_id: String(l.id), qty: String(l.counter.remaining) }));
-    if (rows.length) setItems(rows);
-  }, [f.v.supplier_id, proc.data]);
-  const lineChoices = (proc.data?.lines || proj.data?.lines || []).filter((l: any) => !f.v.supplier_id || !l.supplier_id || String(l.supplier_id) === f.v.supplier_id);
-  const save = () => run(async () => {
-    const body: any = { supplier: f.v.supplier || undefined, supplier_id: f.v.supplier_id ? Number(f.v.supplier_id) : undefined, order_doc_no: f.v.order_doc_no || undefined,
-      total_eur: f.v.total_eur === '' ? undefined : Number(f.v.total_eur), advance_eur: f.v.advance_eur === '' ? undefined : Number(f.v.advance_eur),
-      prod_days: f.v.prod_days === '' ? undefined : Number(f.v.prod_days), days_unit: f.v.days_unit, release_condition: f.v.release_condition,
-      release_note: f.v.release_note || undefined, specifics: f.v.specifics || undefined,
-      transport_days: f.v.transport_days === '' ? undefined : Number(f.v.transport_days),
-      project_line_id: f.v.project_line_id ? Number(f.v.project_line_id) : null, note: f.v.note || undefined };
-    if (edit) { if (f.v.status !== 'auto') body.status = f.v.status; await api.patch(`/supplier-orders/${row.id}`, { ...body, row_version: row.row_version }); }
-    else await api.post('/supplier-orders', { ...body, project_id: Number(f.v.project_id), items: items.filter(i => i.project_line_id && Number(i.qty) > 0).map(i => ({ project_line_id: Number(i.project_line_id), qty: Number(i.qty) })) });
-    onDone(); onClose();
-  }, edit ? 'Поръчката е обновена' : 'Поръчката е записана');
-  return <Modal title={edit ? `Поръчка ${row.code}` : 'Нова поръчка към доставчик'} onClose={onClose} wide footer={<><button className="ghost" onClick={onClose}>Отказ</button><button className="primary" disabled={busy || (!f.v.supplier.trim() && !f.v.supplier_id) || !f.v.project_id || (!edit && !items.some(i => i.project_line_id && Number(i.qty) > 0))} onClick={save}>Запази</button></>}>
-    <div className="form c2">
-      <ProjSelect projects={projects} value={f.v.project_id} onChange={v => { f.set('project_id', v); f.set('project_line_id', ''); }} current={row} />
-      {edit && <Field label="Позиция от КС"><LineSelect lines={proj.data?.lines || []} value={f.v.project_line_id} onChange={v => f.set('project_line_id', v)} empty="— не е вързана —" /></Field>}
-      <Field label="Доставчик"><select value={f.v.supplier_id} onChange={e => f.set('supplier_id', e.target.value)}>
-        <option value="">— ръчно / без регистър —</option>{(suppliers.data || []).map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
-      {!f.v.supplier_id && <Field label="Доставчик (текст)"><input {...f.bind('supplier')} /></Field>}
-      {!edit && <div className="full" style={{ gridColumn: '1 / -1' }}>
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}><b>Позиции от КС</b><button type="button" className="sm ghost" onClick={() => setItems(rows => [...rows, { project_line_id: '', qty: '' }])}>+ ред</button></div>
-        {items.map((it, i) => <div className="row" key={i} style={{ marginBottom: 6 }}>
-          <select value={it.project_line_id} onChange={e => setItem(i, 'project_line_id', e.target.value)} style={{ flex: 2 }}>
-            <option value="">— позиция —</option>{lineChoices.map((l: any) => <option key={l.id} value={l.id}>{l.code || l.id} — {l.description}{l.counter ? ` (остава ${l.counter.remaining} ${l.unit || ''})` : ''}</option>)}
-          </select>
-          <input type="number" min="0" step="any" placeholder="кол." value={it.qty} onChange={e => setItem(i, 'qty', e.target.value)} style={{ width: 110 }} />
-          <button type="button" className="ghost sm" onClick={() => setItems(rows => rows.filter((_, j) => j !== i))}>×</button>
-        </div>)}
-        {!items.length && <div className="muted small">Няма свободни позиции за този доставчик.</div>}
-      </div>}
-      <Field label="Поръчка / проформа №"><input {...f.bind('order_doc_no')} /></Field>
-      <Field label="Обща стойност"><input type="number" min="0" step="any" {...f.bind('total_eur')} /></Field>
-      <Field label="Аванс"><input type="number" min="0" step="any" {...f.bind('advance_eur')} /></Field>
-      <Field label="Производство (дни)"><input type="number" min="0" {...f.bind('prod_days')} /></Field>
-      <Field label="Транспорт до БГ (дни)"><input type="number" min="0" {...f.bind('transport_days')} /></Field>
-      <Field label="Сроковете са в"><select {...f.bind('days_unit')}><option value="working">Работни дни</option><option value="calendar">Календарни дни</option></select></Field>
-      <Field label="Условие за експедиция"><select {...f.bind('release_condition')}><option value="final_payment">Изисква окончателно плащане</option><option value="deferred">Отложено плащане / разрешение</option></select></Field>
-      {f.v.release_condition === 'deferred' && <Field label="Разрешение / бележка"><input {...f.bind('release_note')} placeholder="кой и как разреши отложеното плащане" /></Field>}
-      <Field label="Специфика към поръчката" full><textarea {...f.bind('specifics')} placeholder="RAL цвят, товарене отстрани, сертификати в камиона…" /></Field>
-      {edit && <Field label="Статус"><select {...f.bind('status')}><option value="auto">Автоматичен (по дати)</option><option value="ordered">Нулирай към автоматичен</option><option value="delivered">Доставена</option><option value="cancelled">Отменена</option></select></Field>}
-      <Field label="Бележка" full><input {...f.bind('note')} /></Field>
-      <div className="muted small" style={{ gridColumn: '1 / -1' }}>Датите на плащане идват от записаните плащания. Готовност = дата на аванс + производство. Доставка = доплащане + транспорт (прогноза: готовност + транспорт).</div>
-    </div>
-  </Modal>;
-}
+// the supplier-order form lives with Logistics (Указания „Логистика“, 11.12.2026); Accounting opens the same form
+export { OrderForm };

@@ -1,11 +1,11 @@
 // Логистика: доставки до обект с артикели, техника (активи) и разпределението й по обекти, портфолио и обеден изглед.
 import { tx, nextCode } from './db.js';
-import { HttpError, bad, need, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, onNotify, setting } from './core.js';
+import { HttpError, bad, need, can, canSeeProject, hideForeignProject, audit, record, updateRow, emit, notify, onNotify, setting } from './core.js';
 import { withLinks } from './links.js';
 import { fulfilRequest } from './routes_warehouse.js';
 import { h, pick, num, reqStr, reqDate } from './app.js';
 import { registerEditor } from './editors.js';
-import { supplierOrderPhase, ORDER_PHASE_LABELS } from './calc.js';
+import { supplierOrderPhase, ORDER_PHASE_LABELS, lineTransportDue } from './calc.js';
 import { localToday } from './payments.js';
 
 const DELIVERY_KINDS = ['to_site', 'return', 'other'];
@@ -38,10 +38,47 @@ export default function mountLogistics(app, db) {
     status: (r.qty || 0) - (r.ordered_now || 0) > 0 ? 'not_ordered' : 'ordered', status_label: (r.qty || 0) - (r.ordered_now || 0) > 0 ? 'Не е поръчано' : 'Поръчано',
     ordered_now: undefined, supplier_ref_id: undefined, product_supplier: undefined });
 
+  // the register is read by Logistics and by the catalogue (a product names its producer from it, decision 14)
   app.get('/api/suppliers', h(req => {
-    need(req.user, 'logistics');
-    return db.prepare('SELECT * FROM suppliers WHERE active = 1 ORDER BY name').all();
+    if (!can(req.user, 'catalog')) need(req.user, 'logistics');
+    return db.prepare(`SELECT * FROM suppliers${req.query.all ? '' : ' WHERE active = 1'} ORDER BY active DESC, name`).all();
   }));
+  // L1-08/10: the register is kept in Logistics → Доставчици; a rename reaches the open orders and the products that name it
+  app.patch('/api/suppliers/:id', h(req => tx(db, () => {
+    need(req.user, 'logistics', 'write');
+    const cur = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(req.params.id));
+    if (!cur) throw new HttpError(404, 'Няма такъв доставчик');
+    const b = req.body || {}, f = {};
+    if (b.name !== undefined) {
+      f.name = reqStr(b.name, 'Доставчик');
+      if (db.prepare('SELECT 1 FROM suppliers WHERE LOWER(name) = LOWER(?) AND id != ?').get(f.name, cur.id)) throw bad('Доставчик с това име вече има');
+    }
+    for (const k of ['country', 'city', 'address', 'contact', 'email', 'phone']) if (b[k] !== undefined) f[k] = b[k] ? String(b[k]).trim() : null;
+    if (b.lang !== undefined) f.lang = b.lang === 'en' ? 'en' : 'bg';
+    if (b.active !== undefined) f.active = b.active ? 1 : 0;
+    updateRow(db, 'suppliers', cur.id, f, b.row_version);
+    if (f.name && f.name !== cur.name) {
+      db.prepare("UPDATE supplier_orders SET supplier = ? WHERE supplier_id = ? AND status NOT IN ('delivered', 'cancelled')").run(f.name, cur.id);
+      db.prepare('UPDATE products SET supplier = ? WHERE supplier_id = ?').run(f.name, cur.id);
+    }
+    record(db, req.user, { type: 'supplier.updated', entity_type: 'supplier', entity_id: cur.id, action: 'update', before: pick(cur, Object.keys(f)), after: f, module: 'logistics' });
+    return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(cur.id);
+  })));
+  /** L1-16: „Транспорт от Логистика“ ticked → a Logistics task „Организирай транспорт“ due on the order's readiness date
+   *  (undated while the position has no order or the advance waits; the reminder sweep keeps the date current). */
+  const transportTask = (line, on) => {
+    const key = `transport:${line.id}`, open = db.prepare("SELECT * FROM tasks WHERE dedupe_key = ?").get(key);
+    if (!on) {
+      if (open?.status === 'open') db.prepare("UPDATE tasks SET status = 'done', done_at = datetime('now'), description = COALESCE(description, '') || ' — отметката е махната: транспортът не е от Логистика.' WHERE id = ?").run(open.id);
+      return;
+    }
+    const { order, ready } = lineTransportDue(db, line.id, localToday());
+    const title = `Организирай транспорт: ${line.code ? line.code + ' — ' : ''}${line.description}`;
+    const desc = order ? `Поръчка ${order.code} към ${order.supplier}; готовност ${ready || 'още няма (чака аванс)'}.` : 'Транспортът е от Логистика, но позицията още няма поръчка към доставчик.';
+    if (open) db.prepare("UPDATE tasks SET status = 'open', done_at = NULL, title = ?, description = ?, due_date = ? WHERE id = ?").run(title, desc, ready, open.id);
+    else db.prepare('INSERT INTO tasks(code, project_id, title, description, assignee_dept, due_date, priority, dedupe_key) VALUES (?,?,?,?,?,?,?,?)')
+      .run(nextCode(db, 'TSK'), line.project_id, title, desc, 'logistics', ready, 'normal', key);
+  };
   app.post('/api/suppliers', h(req => tx(db, () => {
     need(req.user, 'logistics', 'write');
     const b = req.body || {}, name = reqStr(b.name, 'Доставчик');
@@ -73,7 +110,14 @@ export default function mountLogistics(app, db) {
       f.order_owner = b.order_owner;
     }
     if (b.transport_by_logistics !== undefined) f.transport_by_logistics = b.transport_by_logistics ? 1 : 0;
+    // L1-12: a position ordered in full keeps its supplier here — the order carries it and is changed there („Смени доставчик“)
+    if (f.supplier_id !== undefined && f.supplier_id !== cur.supplier_id) {
+      const ordered = db.prepare(`SELECT COALESCE(SUM(i.qty), 0) q FROM supplier_order_items i JOIN supplier_orders o ON o.id = i.order_id
+        WHERE i.project_line_id = ? AND o.status != 'cancelled'`).get(cur.id).q || 0;
+      if (ordered > 0 && ordered >= (cur.qty || 0) - 1e-9) throw bad('Позицията е поръчана изцяло — доставчикът се сменя в поръчката (Логистика → Поръчки → „Смени доставчик“)');
+    }
     updateRow(db, 'project_lines', cur.id, f, b.row_version);
+    if (f.transport_by_logistics !== undefined && f.transport_by_logistics !== cur.transport_by_logistics) transportTask(cur, f.transport_by_logistics === 1);
     const auditId = audit(db, req.user, { project_id: cur.project_id, entity_type: 'project_line', entity_id: cur.id, action: 'update', before: pick(cur, Object.keys(f)), after: f, module: 'logistics' });
     if (f.supplier_id !== undefined && f.supplier_id !== cur.supplier_id)
       emit(db, req.user, { type: 'project_line.supplier_changed', origin: 'logistics', project_id: cur.project_id, entity_type: 'project_line', entity_id: cur.id,
@@ -188,16 +232,39 @@ export default function mountLogistics(app, db) {
       WHERE l.project_id = ? AND l.removed = 0 ORDER BY COALESCE(s.name, pr.supplier), l.sort, l.id`).all(pid);
     const orders = [...new Set(lines.map(l => l.order_id).filter(Boolean))].map(id => db.prepare('SELECT * FROM supplier_orders WHERE id = ?').get(id));
     const meta = new Map(orders.map(o => [o.id, supplierOrderPhase(db, o, localToday())]));
-    const rows = lines.map(l => {
-      const m = l.order_id ? meta.get(l.order_id) : null;
+    // the position numbers the contract and the calendar use (Поз. N = the КС row's place)
+    const posOf = new Map(db.prepare('SELECT id FROM project_lines WHERE project_id = ? AND removed = 0 ORDER BY sort, id').all(pid).map((l, i) => [l.id, i + 1]));
+    const dm = iso => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : '';
+    // L1-24: one row per order with all its КС positions; what is not ordered yet, one row per supplier and owner
+    const groups = new Map();
+    for (const l of lines) {
+      const key = l.order_id ? `o${l.order_id}` : `s${l.supplier_id ?? l.supplier_name ?? '-'}:${l.order_owner}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(l);
+    }
+    const rows = [...groups.values()].map(ls => {
+      const l = ls[0], m = l.order_id ? meta.get(l.order_id) : null;
       const ds = m ? db.prepare('SELECT * FROM deliveries WHERE supplier_order_id = ? ORDER BY id DESC').all(l.order_id) : [];
       const trip = ds.find(d => d.status === 'in_transit') || ds.find(d => d.status === 'delivered') || ds[0] || null;
-      return { project_line_id: l.project_line_id, line_code: l.code, description: l.description, unit: l.unit, qty: l.qty,
-        supplier_id: l.supplier_id, supplier: l.supplier_name || '—', owner: l.order_owner, transport_by_logistics: !!l.transport_by_logistics,
-        order_id: l.order_id || null, supplier_order_item_id: l.supplier_order_item_id || null, ordered_qty: l.ordered_qty || 0,
-        phase: m?.ph.phase || 'not_ordered', status: m?.ph.label || ORDER_PHASE_LABELS.not_ordered, late: !!m?.ph.late,
-        expected_date: trip?.expected_arrival || m?.terms.expected_arrival || m?.terms.ready_date || null,
-        real_date: trip?.delivered_on || m?.order.ready_confirmed_at || null,
+      const done = ds.filter(d => d.status === 'delivered' && d.delivered_on).map(d => d.delivered_on).sort().at(-1) || null;
+      const phase = m?.ph.phase || 'not_ordered', late = !!m?.ph.late;
+      let status = m?.ph.label || ORDER_PHASE_LABELS.not_ordered;
+      // L1-30: production shows its end; L1-28: delivered carries its ППП
+      if (phase === 'in_production' && !late && m.terms.ready_date) status += ` (край ${dm(m.terms.ready_date)})`;
+      if (phase === 'delivered' && done) status += ' (ППП)';
+      // L1-31: one date column that says what the date is — the real ППП, a forecast while the advance waits, else the expected
+      const date = phase === 'delivered' ? done : m?.terms.forecast ? m.terms.forecast_arrival || m.terms.ready_forecast
+        : trip?.expected_arrival || m?.terms.expected_arrival || m?.terms.ready_date || null;
+      const date_kind = !m ? null : phase === 'delivered' ? (done ? 'Реална' : null) : m.terms.forecast ? 'Прогноза' : 'Очаквана';
+      const nums = ls.map(x => posOf.get(x.project_line_id)).filter(Boolean);
+      return { project_line_id: l.project_line_id, project_line_ids: ls.map(x => x.project_line_id), positions: nums.length ? `Поз. ${nums.join(', ')}` : '',
+        line_code: l.code, description: ls.map(x => x.description).join(' · '), unit: l.unit, qty: l.qty,
+        lines: ls.map(x => ({ project_line_id: x.project_line_id, pos: posOf.get(x.project_line_id) || null, code: x.code, description: x.description, qty: x.qty, unit: x.unit, ordered_qty: x.ordered_qty || 0 })),
+        supplier_id: l.supplier_id, supplier: (m?.order.supplier) || l.supplier_name || '—', owner: l.order_owner, transport_by_logistics: ls.some(x => !!x.transport_by_logistics),
+        order_id: l.order_id || null, order_code: m?.order.code || null, supplier_order_item_id: l.supplier_order_item_id || null, ordered_qty: l.ordered_qty || 0,
+        phase, status, late, date, date_kind,
+        expected_date: phase === 'delivered' ? null : date,
+        real_date: done,
         // 1.7: who carries it, by name — next to „На път“ in the object tab (the contact and the freight stay in Логистика)
         carrier: trip && trip.status !== 'cancelled' ? trip.carrier || null : null };
     });

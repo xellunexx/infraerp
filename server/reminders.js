@@ -3,7 +3,7 @@
 // — това е историческата основа, върху която отчетите мерят „изпратено ли е, Attention ли е обърнато“.
 import { audit } from './core.js';
 import { proformaOpenSql, orderDates, localToday } from './payments.js';
-import { orderTerms, workCalendar } from './calc.js';
+import { orderTermsOf, lineTransportDue } from './calc.js';
 
 const HOUR_MS = 3600e3;
 const THRESHOLD_H = 12;
@@ -106,12 +106,22 @@ export function sweepReminders(db) {
   };
   const orders = db.prepare("SELECT * FROM supplier_orders WHERE status NOT IN ('cancelled','delivered')").all();
   for (const o of orders) {
-    const merged = { ...o, ...orderDates(db, o) };
-    const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(o.id);
-    const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today });
+    // the same reading as the Orders list and the calendar (orderTermsOf): day 0, pinned dates, the delivery deadline
+    const { terms, overrides } = orderTermsOf(db, o, today);
     if (!o.ready_confirmed_at && terms.ready_signal_on && today >= terms.ready_signal_on) {
+      // L1-73: the letter opens the contract with its payment schedule and names the stage it asks for
+      const c = db.prepare('SELECT id, code FROM contracts WHERE project_id = ?').get(o.project_id);
       once('supplier_order', o.id, 'interim_payment_letter', { departments: ['accounting', 'logistics'], users: [] },
-        `Изпрати писмо за междинно плащане към клиента: ${o.code}`, `Готовност по поръчката е ${terms.ready_date}.`, '/accounting', o.project_id, 'info');
+        `Изпрати писмо за междинно плащане към клиента: ${o.code}`,
+        `Готовност по поръчката е ${terms.ready_date}. Междинно плащане по Разплащателния график${c ? ` на договор ${c.code}` : ''}.`,
+        c ? `/contracts/${c.id}` : '/accounting', o.project_id, 'info');
+    }
+    // L1-61: the advance still waits and the forecast arrival passes the delivery deadline — Finance sees it in red
+    if (terms.forecast && terms.forecast_arrival && terms.deadline && terms.forecast_arrival > terms.deadline) {
+      once('supplier_order', o.id, 'advance_wait_past_deadline', { departments: ['accounting'], users: [] },
+        `Чака аванс към доставчик — доставката излиза след срока: ${o.code}`,
+        `Прогноза за доставка ${terms.forecast_arrival} при срок за доставка ${terms.deadline}. Аванс към ${o.supplier}.`,
+        `/accounting?tab=orders&focus=${o.id}`, o.project_id, 'bad');
     }
     if (!o.ready_confirmed_at && terms.ready_date && today > terms.ready_date) {
       once('supplier_order', o.id, 'supplier_order_overdue', { departments: ['logistics'], users: [] },
@@ -121,6 +131,11 @@ export function sweepReminders(db) {
       once('term_override', d.id, 'producer_delay_notice', { departments: ['logistics', 'technical'], users: [] },
         `Забавяне от производител: ${o.code}`, `Нова готовност ${d.value}. Причина: ${d.reason || '—'}`, '/logistics', o.project_id);
     }
+  }
+  // L1-16: the „Организирай транспорт“ tasks follow their order's readiness date as it moves (payment, delay, correction)
+  for (const tk of db.prepare("SELECT * FROM tasks WHERE dedupe_key LIKE 'transport:%' AND status = 'open'").all()) {
+    const { ready } = lineTransportDue(db, Number(tk.dedupe_key.slice('transport:'.length)), today);
+    if ((ready || null) !== (tk.due_date || null)) db.prepare('UPDATE tasks SET due_date = ? WHERE id = ?').run(ready, tk.id);
   }
   if (sent.length) audit(db, null, { entity_type: 'reminders', action: 'sweep', after: { sent: sent.length, items: sent.slice(0, 50) }, module: 'governance' });
   return sent;

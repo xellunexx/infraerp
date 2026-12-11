@@ -1,7 +1,7 @@
 // Derived project figures. Nothing here is stored: every number is computed from the shared records.
 import { projectMoney, grossOf, clientDocuments, projectResult, stageProforma, orderDates } from './payments.js';
 import { roleOf } from './roles.js';
-import { contractEndOf } from './terms.js';   // terms.js imports calc.js too: used only at call time, so the cycle is safe
+import { orderDeadlineOf } from './terms.js';   // terms.js imports calc.js too: used only at call time, so the cycle is safe
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 const r3 = n => Math.round((n + Number.EPSILON) * 1000) / 1000;
 
@@ -112,18 +112,20 @@ export function scheduleStatus(db, projectId, today = new Date().toISOString().s
  *  ready_date = advance paid + production days; expected_delivery is real after the final
  *  payment (final_paid_at + transport days) and a forecast before it (ready_date + transport). */
 const addDays = (iso, days) => days == null || !iso ? null : new Date(Date.parse(iso) + Math.round(Number(days)) * 86400000).toISOString().slice(0, 10);
-export function supplierOrderView(row, dates, today = new Date().toISOString().slice(0, 10), cal = null) {
+export function supplierOrderView(row, dates, today = new Date().toISOString().slice(0, 10), cal = null, terms = null) {
   const o = { ...row, ...dates }; // payment dates come from the ledger, never from the order row
   // 2.3: an order counted in working days moves its readiness and delivery in working days (the order card's orderTerms rule)
   const add = o.days_unit === 'working' ? (iso, n) => n == null || !iso ? null : (cal || plainCalendar).addWorkdays(iso, Math.round(Number(n))) : addDays;
-  const ready_date = add(o.advance_paid_at, o.prod_days);
+  // with the order terms (orderTermsOf) the list shows their dates — day 0, a pinned advance date and a producer delay included
+  const ready_date = terms ? terms.ready_date : add(o.advance_paid_at, o.prod_days);
   const days_left = ready_date ? Math.round((Date.parse(ready_date) - Date.parse(today)) / 86400000) : null;
   const final_eur = o.total_eur != null && o.advance_eur != null ? r2(o.total_eur - o.advance_eur) : null;
   // paid in full with the advance: nothing more to pay, production end alone sets the delivery
   const full = !!o.advance_paid_at && o.total_eur > 0 && final_eur != null && final_eur <= 0;
-  const expected_delivery = o.final_paid_at && o.transport_days != null ? add(o.final_paid_at, o.transport_days)
+  const expected_delivery = terms ? terms.expected_arrival ?? terms.forecast_arrival ?? null
+    : o.final_paid_at && o.transport_days != null ? add(o.final_paid_at, o.transport_days)
     : ready_date && o.transport_days != null ? add(ready_date, o.transport_days) : null;
-  const forecast = !full && !(o.final_paid_at && o.transport_days != null) && expected_delivery != null;
+  const forecast = expected_delivery != null && (terms ? !!terms.forecast || (!full && !o.final_paid_at) : !full && !(o.final_paid_at && o.transport_days != null));
   let computed_status = 'ordered';
   if (o.status === 'delivered' || o.status === 'cancelled') computed_status = o.status;
   else if (o.final_paid_at || (full && ready_date && today >= ready_date)) computed_status = 'in_transit';
@@ -342,21 +344,33 @@ export function orderTerms(o, ctx = {}) {
   const paidPin = active.filter(r => r.field === 'advance_paid_at').at(-1);
   const advance_booked_at = paidPin?.value || o.advance_paid_at || null;
   const anchor = advance_booked_at || o.ordered_on || null;
-  const formulaReady = anchor ? add(anchor, o.prod_days) : null;
+  // decision 7 (L1-65, the spec's example 02.12 + 15 р.д. = 22.12): the advance day is production day 1 when it is a working
+  // day (setting order_day0_convention, 'B'); 'A' counts from the next day. A calendar-day order keeps its arithmetic.
+  const conv = ctx.convention || 'B';
+  const span = (iso, n) => iso == null || n == null ? null
+    : work && conv === 'B' && Number(n) > 0 ? (cal.isWorkday(iso) ? cal.addWorkdays(iso, Number(n) - 1) : cal.addWorkdays(iso, Number(n))) : add(iso, n);
+  const formulaReady = anchor ? span(anchor, o.prod_days) : null;
   const allDelays = rows.filter(r => r.field === 'ready_date' && r.kind === 'producer_delay').sort((a, b) => b.id - a.id);
   const delay = active.filter(r => r.field === 'ready_date' && r.kind === 'producer_delay').at(-1) || null;
   const delays = allDelays;
   const ready_date = delay?.value || formulaReady;
   const waiting = (o.advance_eur || 0) > 0 && !advance_booked_at;
-  const ready_forecast = waiting && o.prod_days != null ? add(today, o.prod_days) : null;
+  const ready_forecast = waiting && o.prod_days != null ? span(today, o.prod_days) : null;
   const road = active.filter(r => r.field === 'expected_arrival' && r.kind === 'road_delay').sort((a, b) => b.id - a.id)[0] || null;
-  const departure = ctx.departure_date || null;
+  // the goods leave when they are ready and released: with „Изисква окончателно плащане“ not before the final payment is
+  // booked (the Orders list's rule „доставка = доплащане + транспорт“ — one formula now that it reads these terms)
+  const released = o.final_paid_at && o.release_condition !== 'deferred' ? maxIso(o.final_paid_at, ready_date) : null;
+  const departure = ctx.departure_date || released || null;
   const expected_arrival = road?.value || (departure ? add(departure, o.transport_days) : ready_date ? add(ready_date, o.transport_days) : null);
+  // L1-61: while the advance waits, the arrival is a forecast too — held against the same deadline
+  const forecast_arrival = ready_forecast ? add(ready_forecast, o.transport_days ?? 0) : null;
+  const deadline = ctx.contract_deadline || null;
   return {
-    advance_booked_at, ready_date, ready_signal_on: ready_date ? cal.addWorkdays(ready_date, -7) : null,
+    advance_booked_at, advance_correction: paidPin ? { value: paidPin.value, reason: paidPin.reason, at: paidPin.created_at, by: paidPin.created_by } : null,
+    ready_date, ready_signal_on: ready_date ? cal.addWorkdays(ready_date, -7) : null, forecast_arrival, deadline,
     ready_forecast, expected_arrival, producer_delay: delay ? { value: delay.value, reason: delay.reason, at: delay.created_at } : null,
     delay_history: delays.map(d => ({ id: d.id, value: d.value, reason: d.reason, at: d.created_at, by: d.created_by })),
-    at_risk: !!(ctx.contract_deadline && expected_arrival && expected_arrival > ctx.contract_deadline),
+    at_risk: !!(deadline && ((expected_arrival && expected_arrival > deadline) || (forecast_arrival && forecast_arrival > deadline))),
     forecast: waiting };
 }
 
@@ -374,20 +388,35 @@ export function orderPhase(order, items = [], deliveries = [], terms = {}, today
   else if (order.ready_confirmed_at) phase = (order.release_condition === 'deferred' || order.final_paid_at) ? 'seeking_transport' : 'ready_hold';
   else if ((order.advance_eur || 0) > 0 && !order.advance_paid_at) phase = 'awaiting_advance';
   else phase = 'in_production';
-  const late = !!(terms.at_risk || (terms.ready_date && today > terms.ready_date && !['delivered', 'seeking_transport', 'in_transit'].includes(phase)));
+  // L1-28/36: delivered is green whatever the dates were; decision 10 / L1-70: a producer delay is red until the goods leave
+  const beforeShipping = ['awaiting_advance', 'in_production', 'ready_hold'].includes(phase);
+  const late = phase !== 'delivered' && !!(terms.at_risk || (terms.ready_date && today > terms.ready_date && beforeShipping) || (terms.producer_delay && beforeShipping));
   let label = late ? ORDER_PHASE_LABELS.late : ORDER_PHASE_LABELS[phase];
   if (order.owner_dept === 'technical' && ['awaiting_advance', 'in_production', 'ready_hold'].includes(phase) && !late) label = ORDER_PHASE_LABELS.technical;
   return { phase, label, late };
 }
 
-export function supplierOrderPhase(db, order, today = new Date().toISOString().slice(0, 10)) {
+/** The one place an order's terms are read from the database (the Orders list, Logistics, the contract calendar and the
+ *  reminder sweep all call it): the ledger dates, the order's term_overrides, the working calendar, the day-0 setting and
+ *  the deadline. Decision 8: the arrival is held against the contract's delivery deadline (its end when there is none). */
+export function orderTermsOf(db, order, today = new Date().toISOString().slice(0, 10)) {
   const merged = { ...order, ...orderDates(db, order) };
+  const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(order.id);
+  const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today, contract_deadline: orderDeadlineOf(db, order.project_id),
+    convention: db.prepare("SELECT value FROM settings WHERE key = 'order_day0_convention'").get()?.value || 'B' });
+  return { merged, overrides, terms };
+}
+/** L1-16: what a КС line's transport waits for — its live order and that order's readiness date (empty before the advance). */
+export function lineTransportDue(db, lineId, today = new Date().toISOString().slice(0, 10)) {
+  const o = db.prepare(`SELECT o.* FROM supplier_orders o JOIN supplier_order_items i ON i.order_id = o.id
+    WHERE i.project_line_id = ? AND o.status != 'cancelled' ORDER BY o.id DESC LIMIT 1`).get(lineId);
+  return { order: o || null, ready: o ? orderTermsOf(db, o, today).terms.ready_date : null };
+}
+export function supplierOrderPhase(db, order, today = new Date().toISOString().slice(0, 10)) {
+  const { merged, terms } = orderTermsOf(db, order, today);
   const items = db.prepare('SELECT * FROM supplier_order_items WHERE order_id = ?').all(order.id)
     .map(i => ({ ...i, delivered_qty: db.prepare(`SELECT COALESCE(SUM(x.qty),0) q FROM delivery_items x JOIN deliveries dd ON dd.id = x.delivery_id WHERE x.supplier_order_item_id = ? AND dd.status = 'delivered'`).get(i.id).q || 0 }));
-  const overrides = db.prepare("SELECT * FROM term_overrides WHERE entity_type = 'supplier_order' AND entity_id = ? ORDER BY id").all(order.id);
-  // the arrival is held against the contract's end on every path (the order list, Logistics, the contract calendar)
-  const terms = orderTerms(merged, { cal: workCalendar(db), overrides, today, contract_deadline: contractEndOf(db, order.project_id) });
   const deliveries = db.prepare('SELECT id, status FROM deliveries WHERE supplier_order_id = ?').all(order.id);
   const ph = orderPhase(merged, items, deliveries, terms, today);
-  return { order, terms, ph, deliveries };
+  return { order, merged, terms, ph, deliveries, items };
 }

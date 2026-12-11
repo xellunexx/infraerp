@@ -2,7 +2,7 @@
 // offer crew size, site names on warehouse requests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer, calendarDays } from './helpers.mjs';
+import { start, seedOffer, calendarDays, supplierId } from './helpers.mjs';
 import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 
 /** offer -> confirm; returns the project with a draft contract that has dates. */
@@ -47,6 +47,7 @@ test('т.10–12: a product keeps supplier and origin, its code can change (uniq
     const { tile, smr } = await seedOffer(t);
     const tech = await t.mkUser('tech', 'technical');
     const before = (await tech.get('/api/products')).data.find(p => p.id === tile.id);
+    await supplierId(tech, 'Керамика АД');   // decision 14/15 (11.12.2026): the producer is a row of the supplier register
     const r = await tech.patch(`/api/products/${tile.id}`, { ...before, code: 'PL-60', supplier: 'Керамика АД', origin_city: 'Кашан', origin_country: 'България', origin_address: 'Индустриална зона 3' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.code, 'PL-60');

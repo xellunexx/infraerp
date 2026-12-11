@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { start, seedOffer } from './helpers.mjs';
-import { addWorkdays } from '../server/calc.js';
+import { addWorkdays, isWorkday } from '../server/calc.js';
 
 async function world(t) {
   const s = await seedOffer(t);
@@ -30,7 +30,8 @@ test('ready date from booked advance in working days; no advance rolls; producer
     assert.equal(waiting.phase_label, 'Поръчано от Технически');
     assert.equal(waiting.terms.ready_date, null);
     const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Sofia' });
-    assert.equal(waiting.terms.ready_forecast, addWorkdays(today, 15), 'rolling forecast = today + production working days');
+    // decision 7 (11.12.2026): today counts as production day 1 when it is a working day
+    assert.equal(waiting.terms.ready_forecast, isWorkday(today) ? addWorkdays(today, 14) : addWorkdays(today, 15), 'rolling forecast = today + production working days');
     assert.equal(waiting.terms.ready_signal_on, null);
 
     const pay = await t.admin.post(`/api/supplier-orders/${oid}/payments`, { stage: 'advance', vat_pct: 0, amount: 7100, tx_date: '2026-12-02' });
@@ -38,8 +39,9 @@ test('ready date from booked advance in working days; no advance rolls; producer
     const booked = (await lg.get(`/api/supplier-orders?project_id=${project.id}`)).data.find(o => o.id === oid);
     assert.equal(booked.phase, 'in_production');
     assert.equal(booked.terms.advance_booked_at, '2026-12-02');
-    assert.equal(booked.terms.ready_date, '2026-12-23');
-    assert.equal(booked.terms.ready_signal_on, '2026-12-14');
+    // the logistics spec's own example (decision 7): 02.12.2026 + 15 р.д. = 22.12.2026, the 7-day signal on 11.12.2026
+    assert.equal(booked.terms.ready_date, '2026-12-22');
+    assert.equal(booked.terms.ready_signal_on, '2026-12-11');
     assert.equal(booked.terms.ready_forecast, null);
 
     const d1 = await lg.post(`/api/supplier-orders/${oid}/delay`, { new_date: '2026-12-29', reason: 'производителят няма материал' });

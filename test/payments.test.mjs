@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { start, seedOffer, calendarDays, calendarOrders } from './helpers.mjs';
+import { start, seedOffer, calendarDays, calendarOrders, supplierId } from './helpers.mjs';
 import { addSignedContractEvidence } from './helpers_signed_doc.mjs';
 import { splitSchedule, paidState } from '../server/payments.js';
 import { sweepReminders } from '../server/reminders.js';
@@ -216,7 +216,7 @@ test('paid proformas stop reminding; old stored dates are listed, never turned i
 
 test('supplier order: countdown runs from confirmed transfers (the Тъмния_2 example)', () => world(async (t, a) => {
   const { pid, fin } = await signed(t), lg = await t.mkUser('lg', 'logistics'), acc = await t.mkUser('acc', 'accounting');
-  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier: 'VINCI PLAY', total_eur: 10000, advance_eur: 5000, prod_days: 30, transport_days: 7 })).data;
+  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(lg, 'VINCI PLAY'), total_eur: 10000, advance_eur: 5000, prod_days: 30, transport_days: 7 })).data;
   calendarOrders(t);   // the Тъмния_2 example is an older order counted in calendar days
   const get = async () => (await acc.get('/api/supplier-orders')).data[0], url = `/api/supplier-orders/${o.id}`;
   assert.equal((await lg.patch(url, { advance_paid_at: '2026-11-15' })).status, 400);
@@ -281,7 +281,7 @@ test('review 1: a change request cannot create, revive or distort a payment', ()
 }));
 test('review 2: a report cannot be confirmed against a document that changed; the document cannot change under a report', () => world(async (t, a) => {
   const { pid, fin } = await signed(t), lg = await t.mkUser('lg', 'logistics');
-  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 1200, advance_eur: 500 })).data;
+  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(lg, 'S'), total_eur: 1200, advance_eur: 500 })).data;
   const d = (await T(a, { project_id: pid, direction: 'out', amount: 1200, status: 'committed' })).data;
   const rep = (await lg.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 500, tx_date: '2026-11-02', document_id: d.id })).data.payment;
   for (const status of ['paid', 'voided']) assert.equal((await a.patch(`/api/transactions/${d.id}`, { status })).status, 400, status);
@@ -307,7 +307,7 @@ test('review 4: a signed plan and order amounts are not lowered to start a deadl
   assert.equal((await con.put(url, { kind: 'advance', note: 'ок', pct: m.pct, amount: m.amount })).status, 200, 'a note and unchanged figures are fine');
   assert.equal((await contract()).schedule_gap, 0);
   assert.equal((await a.put(url, { kind: 'final', amount: 1000 })).status, 200); assert.equal((await contract()).schedule_gap, -240);
-  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 10000, advance_eur: 5000, prod_days: 30 })).data;
+  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(lg, 'S'), total_eur: 10000, advance_eur: 5000, prod_days: 30 })).data;
   assert.equal((await lg.patch(`/api/supplier-orders/${o.id}`, { advance_eur: 4000 })).status, 200, 'before any payment');
   await a.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 1000, tx_date: '2026-11-01' });
   assert.equal((await lg.patch(`/api/supplier-orders/${o.id}`, { advance_eur: 1000 })).status, 403);
@@ -334,7 +334,7 @@ test('review 6: merge carries VAT and refuses contradicting payments', () => wor
   const rep = (await con.post(`/api/projects/${pid}/payments`, { amount: 3720, tx_date: '2026-11-02', proforma_id: pf.id })).data.payment;
   assert.equal((await a.post(`/api/payments/${rep.id}/merge`, { into: plain.id, row_version: rep.row_version })).status, 200);
   assert.equal((await fin()).result_to_date, 3100);
-  const mk = async () => (await lg.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 9000, advance_eur: 5000 })).data.id, A = await mk(), B = await mk();
+  const mk = async () => (await lg.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(lg, 'S'), total_eur: 9000, advance_eur: 5000 })).data.id, A = await mk(), B = await mk();
   const pa = (await a.post(`/api/supplier-orders/${A}/payments`, { stage: 'advance', vat_pct: 0, amount: 5000, tx_date: '2026-11-03' })).data.payment;
   const rb = (await lg.post(`/api/supplier-orders/${B}/payments`, { stage: 'advance', vat_pct: 0, amount: 5000, tx_date: '2026-11-05' })).data.payment;
   assert.equal((await a.post(`/api/payments/${rb.id}/merge`, { into: pa.id, row_version: rb.row_version })).status, 400);
@@ -379,7 +379,7 @@ test('review 10: a real extra payment on a paid proforma is kept; a repeated sub
 }));
 test('review 11: an order paid in full in advance moves on when production is over', () => world(async (t, a) => {
   const { pid } = await signed(t);
-  const o = (await a.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 100, advance_eur: 100, prod_days: 10, transport_days: 5 })).data;
+  const o = (await a.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(a, 'S'), total_eur: 100, advance_eur: 100, prod_days: 10, transport_days: 5 })).data;
   calendarOrders(t);   // an older order counted in calendar days
   await a.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 100, tx_date: '2026-10-01' });
   const v = (await a.get('/api/supplier-orders')).data[0];
@@ -388,7 +388,7 @@ test('review 11: an order paid in full in advance moves on when production is ov
 
 test('supplier payment carries its ДДС: cost is net, the rate is explicit, Accounting may correct it', () => world(async (t, a) => {
   const { pid, fin } = await signed(t), lg = await t.mkUser('lg', 'logistics');
-  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 2400, advance_eur: 1200 })).data, url = `/api/supplier-orders/${o.id}/payments`;
+  const o = (await lg.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(lg, 'S'), total_eur: 2400, advance_eur: 1200 })).data, url = `/api/supplier-orders/${o.id}/payments`;
   const body = { stage: 'advance', amount: 1200, tx_date: '2026-11-01' };
   for (const vat_pct of [undefined, '', null, -1, 101, 'x', true]) assert.equal((await a.post(url, { ...body, vat_pct })).status, 400, String(vat_pct));
   const p = (await a.post(url, { ...body, vat_pct: 20 })).data.payment;

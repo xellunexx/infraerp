@@ -2,7 +2,7 @@
 // cost centers), supplier-order countdowns, contract milestones→computed deadline, dashboard buckets, reopen flow.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer, calendarDays, calendarOrders } from './helpers.mjs';
+import { start, seedOffer, calendarDays, calendarOrders, supplierId } from './helpers.mjs';
 
 const sign = async (t, pid) => {
   await t.admin.patch(`/api/projects/${pid}/contract`, { delivery_deadline: '2026-01-10', install_start: '2025-12-01', install_deadline: '2026-01-31' });
@@ -78,7 +78,7 @@ test('supplier orders: advance date drives production countdown, final payment d
   await t.sync();
   const prj = (await t.admin.get('/api/projects')).data[0];
   const line = (await t.admin.get(`/api/projects/${prj.id}`)).data.lines[0];
-  const so = (await t.admin.post('/api/supplier-orders', { project_id: prj.id, project_line_id: line.id, supplier: 'VINCI PLAY',
+  const so = (await t.admin.post('/api/supplier-orders', { project_id: prj.id, project_line_id: line.id, supplier_id: await supplierId(t.admin, 'VINCI PLAY'),
     order_doc_no: '1045/12.11.2026', total_eur: 10000, advance_eur: 5000, prod_days: 30, transport_days: 7 })).data;
   assert.equal(so.computed_status, 'ordered');
   assert.equal(so.ready_date, null, 'no countdown before the advance is actually paid');

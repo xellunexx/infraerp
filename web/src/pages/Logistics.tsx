@@ -2,7 +2,8 @@
 import React, { useState } from 'react';
 import { api, fmtDate, fmtNum, today } from '../api';
 import { PaymentForm, orderChoices } from './PaymentForm';
-import { OrderForm } from './Accounting';
+import { OrderForm } from './logistics/OrderForm';
+import { SupplierSelect, SuppliersTab } from './logistics/Suppliers';
 import { Card, Empty, Field, Loader, Modal, Status, Table, Tabs, useAction, useCan, useForm, useLoad, usePath, useLinkTab } from '../ui';
 
 const KIND: Record<string, string> = { to_site: 'До обект', return: 'Връщане', other: 'Друго' };
@@ -64,8 +65,10 @@ export function Logistics() {
     await proc.reload();
   }, 'Редът от количествената сметка е записан');
   const selectedLines = (proc.data?.lines || []).filter((l: any) => selLines[l.id] && (l.counter?.remaining || 0) > 0);
-  const selectedSupplier = selectedLines.length ? selectedLines[0].supplier_id : null;
-  const sameSupplier = !!(selectedSupplier && selectedLines.every((l: any) => l.supplier_id === selectedSupplier));
+  // L1-18: one supplier per group order — ticked lines without a supplier yet take the one chosen in the order
+  const selSuppliers = [...new Set(selectedLines.map((l: any) => l.supplier_id).filter(Boolean))];
+  const selectedSupplier = selSuppliers.length === 1 ? selSuppliers[0] : null;
+  const sameSupplier = selectedLines.length > 0 && selSuppliers.length <= 1;
 
   return <>
     <div className="page-head"><h1>Логистика</h1><span className="spacer" />
@@ -94,7 +97,8 @@ export function Logistics() {
       </Card>
     </Loader>
 
-    <Tabs value={tab} onChange={setTab} tabs={[['deliveries', 'Доставки'], ['orders', 'Поръчки'], ['consumption', 'Количествена сметка'], ['assets', 'Техника']]} />
+    <Tabs value={tab} onChange={setTab} tabs={[['deliveries', 'Доставки'], ['orders', 'Поръчки'], ['consumption', 'Количествена сметка'], ['suppliers', 'Доставчици'], ['assets', 'Техника']]} />
+    {tab === 'suppliers' && <SuppliersTab write={write} />}
 
     {tab === 'deliveries' && <>
       {write && <div className="row" style={{ marginBottom: 10 }}><button className="primary sm" onClick={() => setModal({ kind: 'delivery' })}>+ Нова доставка</button></div>}
@@ -116,15 +120,18 @@ export function Logistics() {
         { key: 'code', title: '№', width: 90 },
         { key: 'pj', title: 'Обект', render: (r: any) => <>{r.project_code} — {r.project_name}<div className="small muted">{r.line_description || ''}</div></> },
         { key: 'supplier', title: 'Доставчик' },
+        // L1-50: the positions stay visible after the order is written
+        { key: 'items', title: 'Позиции от КС', render: (r: any) => (r.items || []).length ? <span className="small">{(r.items as any[]).map(i => `${i.line_code || i.description} ×${i.qty}`).join(', ')}</span> : <span className="muted small">—</span> },
         { key: 'total_eur', title: 'Стойност €', num: true },
         { key: 'advance', title: 'Аванс', render: (r: any) => r.advance_paid_at ? <>{fmtDate(r.advance_paid_at)}<div className="small muted">{r.advance_eur ?? '—'} €</div></> : <span className="muted">неплатен</span> },
         { key: 'final', title: 'Доплащане', render: (r: any) => r.final_paid_at ? <>{fmtDate(r.final_paid_at)}<div className="small muted">{r.final_eur ?? '—'} €</div></> : <span className="muted">очаква</span> },
-        { key: 'ready', title: 'Готовност', render: (r: any) => r.ready_date ? <>{fmtDate(r.ready_date)}{r.days_left != null && r.days_left >= 0 ? <div className="small muted">след {r.days_left} дн.</div> : null}</> : '—' },
+        // L1-60/64/67: the order terms — readiness after a producer delay, and a rolling forecast while the advance waits
+        { key: 'ready', title: 'Готовност', render: (r: any) => r.ready_date ? <>{fmtDate(r.ready_date)}{r.terms?.producer_delay ? <div className="small muted">забава от производител</div> : r.days_left != null && r.days_left >= 0 ? <div className="small muted">след {r.days_left} дн.</div> : null}</>
+          : r.terms?.ready_forecast ? <>{fmtDate(r.terms.ready_forecast)}<div className="small muted">прогноза — чака аванс</div></> : '—' },
         { key: 'expected', title: 'Очаквана доставка', render: (r: any) => r.expected_delivery ? <>{fmtDate(r.expected_delivery)}{r.delivery_forecast ? <div className="small muted">прогноза</div> : null}</> : '—' },
         { key: 'computed_status', title: 'Статус', render: (r: any) => <>{r.awaiting_invoice ? <span className="badge warn" title="Платено, но няма фактура от доставчика: разходът идва от фактурата">чака фактура</span> : null}<span className={r.late ? 'badge bad' : 'badge info'}>{r.phase_label || r.computed_status}</span></> },
         { key: 'x', title: '', width: 235, render: (r: any) => write && !['delivered', 'cancelled'].includes(r.status) ? <span className="row" style={{ flexWrap: 'nowrap' }}>
           <button className="sm primary" disabled={busy} onClick={() => run(async () => { await api.post(`/supplier-orders/${r.id}/ready`, {}); reloadAll(); }, 'Готовността е потвърдена')}>Готово</button>
-          <button className="sm" disabled={busy} onClick={() => { const new_date = window.prompt('Нова дата на готовност (ГГГГ-ММ-ДД):'); if (!new_date) return; const reason = window.prompt('Причина за забавата:'); if (!reason) return; run(async () => { await api.post(`/supplier-orders/${r.id}/delay`, { new_date, reason }); reloadAll(); }, 'Забавата е записана'); }}>Забава</button>
           <button className="sm" onClick={() => setModal({ kind: 'pay_order', row: r })}>{can('finance', 'write') ? 'Плащане' : 'Докладвай плащане'}</button>
           <button className="ghost sm" onClick={() => setModal({ kind: 'order', row: r })}>✎</button></span> : null },
       ]} /></Loader></Card>
@@ -141,8 +148,9 @@ export function Logistics() {
         <Card title={`Количествена сметка — ${proc.data?.project?.code || ''}`} pad={false}><Loader state={proc}><Table rows={proc.data?.lines || []} empty={<Empty title="Няма позиции" />} cols={[
           { key: 'sel', title: '', width: 36, render: (l: any) => <input type="checkbox" checked={!!selLines[l.id]} disabled={!write || !(l.counter?.remaining > 0)} onChange={e => setSelLines(s => ({ ...s, [l.id]: e.target.checked }))} /> },
           { key: 'line', title: 'Позиция от КС', render: (l: any) => <>{l.code || l.id} — {l.description}<div className="small muted">{l.qty} {l.unit}</div></> },
-          { key: 'supplier', title: 'Производител / Доставчик', render: (l: any) => <select value={l.supplier_id || ''} disabled={!write} onChange={e => patchLine(l, { supplier_id: e.target.value ? Number(e.target.value) : null })}>
-            <option value="">— не е избран —</option>{(proc.data?.suppliers || []).map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select> },
+          // L1-10: [Смени доставчик] from the register, „+ Нов доставчик“ in place; a position ordered in full changes it on its order
+          { key: 'supplier', title: 'Производител / Доставчик', render: (l: any) => <SupplierSelect value={l.supplier_id || ''} empty="— не е избран —" disabled={!write || (l.counter?.remaining || 0) <= 0} options={proc.data?.suppliers || []} onAdded={() => proc.reload()}
+            onChange={v => patchLine(l, { supplier_id: v ? Number(v) : null })} /> },
           { key: 'owner', title: 'Отговорник', render: (l: any) => <select value={l.order_owner || 'logistics'} disabled={!write} onChange={e => patchLine(l, { order_owner: e.target.value })}>
             <option value="logistics">Логистика</option><option value="technical">Технически р-л</option></select> },
           { key: 'transport', title: 'Транспорт от Логистика', render: (l: any) => <input type="checkbox" checked={!!l.transport_by_logistics} disabled={!write} onChange={e => patchLine(l, { transport_by_logistics: e.target.checked })} /> },

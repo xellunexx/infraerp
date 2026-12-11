@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { start, seedOffer, calendarDays } from './helpers.mjs';
+import { start, seedOffer, calendarDays, supplierId } from './helpers.mjs';
 import * as app from '../server/app.js';
 import * as cr from '../server/routes_change_requests.js';
 
@@ -38,7 +38,7 @@ test('every route that takes a date refuses 2026-02-31 and writes nothing', asyn
     const acc = (await a.post('/api/accommodations', { project_id: pid, place: 'Хотел', cost_per_night: 50 })).data;
     const task = (await a.post('/api/tasks', { project_id: pid, title: 'Задача', due_date: '2026-02-28' })).data;
     const pfPaid = (await a.post('/api/proformas', { project_id: pid, kind: 'other', amount: 10 })).data;
-    const order = (await a.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 1000, advance_eur: 500 })).data;
+    const order = (await a.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(a, 'S'), total_eur: 1000, advance_eur: 500 })).data;
     const reported = (await a.post('/api/transactions', { project_id: pid, direction: 'in', category: 'client', amount: 10, tx_date: '2026-11-02' })).data;
     t.db.prepare("UPDATE transactions SET status = 'reported' WHERE id = ?").run(reported.id); // a payment waiting for Accounting
     assert.ok(okTx.id && inq.id && offer.id && acc.id && task.id && pfPaid.id && order.id && reported.id, 'fixtures');

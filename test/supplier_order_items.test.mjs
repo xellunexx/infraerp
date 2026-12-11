@@ -1,7 +1,7 @@
 // DESIGN §9 T10: one supplier order carries several КС positions within their remaining quantities.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, supplierId } from './helpers.mjs';
 
 async function world(t) {
   const s = await seedOffer(t);
@@ -43,7 +43,7 @@ test('group order respects remaining quantity, cancel frees lines, legacy orders
     assert.equal(tooMuch.status, 400);
     assert.match(tooMuch.data.error, /остава 0/, 'second order racing for the last units is refused with the remainder');
 
-    const legacy = await lg.post('/api/supplier-orders', { project_id: project.id, supplier: 'Legacy Co', total_eur: 50, advance_eur: 0, prod_days: 3 });
+    const legacy = await lg.post('/api/supplier-orders', { project_id: project.id, supplier_id: await supplierId(lg, 'Legacy Co'), total_eur: 50, advance_eur: 0, prod_days: 3 });
     assert.equal(legacy.status, 200);
     const listed = (await lg.get(`/api/supplier-orders?project_id=${project.id}`)).data;
     assert.ok(listed.some(o => o.id === legacy.data.id), 'legacy order without items still listed');

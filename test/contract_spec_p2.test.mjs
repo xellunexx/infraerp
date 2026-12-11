@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { start, seedOffer } from './helpers.mjs';
+import { start, seedOffer, supplierId } from './helpers.mjs';
 import { uploadFile, addSignedContractEvidence } from './helpers_signed_doc.mjs';
 import { contractTerms, addWorkdays } from '../server/calc.js';
 
@@ -207,9 +207,9 @@ test('Указания „Логистика“: a new supplier order counts pro
   try {
     const { pid } = await signedCase(t);
     const a = t.admin;
-    const cal = await a.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 1000, advance_eur: 500, prod_days: 10, days_unit: 'calendar' });
+    const cal = await a.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(a, 'S'), total_eur: 1000, advance_eur: 500, prod_days: 10, days_unit: 'calendar' });
     assert.equal(cal.status, 400, 'a new order is not counted in calendar days');
-    const o = (await a.post('/api/supplier-orders', { project_id: pid, supplier: 'S', total_eur: 1000, advance_eur: 500, prod_days: 10 })).data;
+    const o = (await a.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(a, 'S'), total_eur: 1000, advance_eur: 500, prod_days: 10 })).data;
     assert.equal(t.db.prepare('SELECT days_unit FROM supplier_orders WHERE id = ?').get(o.id).days_unit, 'working');
     t.db.prepare("INSERT INTO supplier_orders(code, project_id, supplier, total_eur, advance_eur, status) VALUES ('SO-OLD', ?, 'S', 100, 0, 'ordered')").run(pid);
     const old = t.db.prepare("SELECT id, days_unit FROM supplier_orders WHERE code = 'SO-OLD'").get();

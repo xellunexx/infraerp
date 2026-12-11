@@ -38,6 +38,8 @@ export const EVENT_LABEL = {
   'delivery.updated': 'Променена доставка', 'asset.created': 'Нова техника', 'asset.updated': 'Променена техника',
   'asset_allocation.updated': 'Променено разпределение на техника', 'supplier_order.updated': 'Променена поръчка към доставчик',
   'supplier.created': 'Нов доставчик', 'project_line.supplier_changed': 'Сменен доставчик по ред от КС',
+  'supplier.updated': 'Променен доставчик в регистъра', 'supplier_order.supplier_changed': 'Сменен доставчик по поръчка',
+  'supplier_order.advance_date_corrected': 'Коригирана дата на осчетоводен аванс по поръчка',
   'supplier_order.ready_confirmed': 'Потвърдена готовност на поръчка към доставчик', 'supplier_order.ready_delayed': 'Забавена готовност на поръчка към доставчик',
   'payment.reported': 'Докладвано плащане от клиента', 'supplier_order.transformed': 'Поръчката към доставчик е превозена в доставка',
 };
@@ -65,7 +67,7 @@ const FIELD = {
   description: 'Описание', category: 'Категория', filename: 'Файл', version: 'Версия', code: 'Номер', technical_id: 'Техник', brigadier_id: 'Бригадир',
   site_address: 'Адрес', planned_date: 'Планирана дата', planned_start: 'Начало', planned_end: 'Край', start_date: 'Начало', end_date: 'Край',
   signed_on: 'Подписан на', install_start: 'Начало на монтажа', install_deadline: 'Краен срок за монтаж', paid_at: 'Платено на', tx_date: 'Дата',
-  pct: '%', kind: 'Вид', payee: 'Получател', supplier: 'Доставчик', carrier: 'Превозвач', pallets: 'Палети', work_date: 'Дата на работа',
+  pct: '%', kind: 'Вид', payee: 'Получател', supplier: 'Доставчик', supplier_id: 'Доставчик (регистър)', carrier: 'Превозвач', pallets: 'Палети', work_date: 'Дата на работа',
   stage_code: 'Етап', advance_pct: 'Аванс %', total: 'Общо', total_value: 'Стойност', annex: 'По анекс', source: 'Източник', signed_date: 'Дата на сключване', bilateral_signed: 'Подписан от двете страни', vat_pct: 'ДДС %', exceptional: 'Над лимита', size: 'Размер',
   access_notes: 'Достъп', unloading_notes: 'Разтоварване', storage_notes: 'Съхранение', parking_notes: 'Паркиране', courier_office: 'Куриерски офис',
   payment_urgency: 'Спешност', materials: 'Материали', shared_with_brigade: 'За бригадира', crew: 'Хора', depends_on: 'Зависи от', items: 'Артикули',

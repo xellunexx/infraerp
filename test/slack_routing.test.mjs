@@ -2,7 +2,7 @@
 // brigadier instead of their whole departments, never the author, money hidden from those who may not see it, once per event.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start } from './helpers.mjs';
+import { start, supplierId } from './helpers.mjs';
 
 async function world() {
   const t = await start(), a = t.admin, db = t.db;
@@ -66,7 +66,7 @@ test('each action reaches exactly the people it affects', async () => {
     const dl = (await u.lg.post('/api/deliveries', { project_id: pid, items: [{ product_id: gr.id, qty: 1 }] })).data; t.sync();
     await check('delivery date moved', () => u.lg.patch(`/api/deliveries/${dl.id}`, { planned_date: '2026-12-03' }), ['dept:warehouse', 'user:brig', 'user:tech']);
     // the author's own department keeps its row (only the author is hidden, on read)
-    await check('supplier order created: + warehouse', () => u.lg.post('/api/supplier-orders', { project_id: pid, supplier: 'VINCI PLAY', total_eur: 1200, advance_eur: 600, prod_days: 30, transport_days: 7 }),
+    await check('supplier order created: + warehouse', async () => u.lg.post('/api/supplier-orders', { project_id: pid, supplier_id: await supplierId(u.lg, 'VINCI PLAY'), total_eur: 1200, advance_eur: 600, prod_days: 30, transport_days: 7 }),
       ['dept:accounting', 'dept:logistics', 'dept:warehouse']);
     const soId = db.prepare('SELECT MAX(id) i FROM supplier_orders').get().i;
     await check('supplier order changed', () => u.lg.patch(`/api/supplier-orders/${soId}`, { prod_days: 40 }), ['dept:accounting', 'dept:logistics', 'dept:warehouse']);

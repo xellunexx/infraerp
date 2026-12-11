@@ -65,7 +65,8 @@ test('2.3: a supplier order in working days counts its readiness and delivery co
       items: [{ project_line_id: line.id, qty: 1 }] })).data;
     assert.equal((await t.admin.post(`/api/supplier-orders/${o.id}/payments`, { stage: 'advance', vat_pct: 0, amount: 500, tx_date: '2026-12-04' })).status, 200);
     const row = (await lg.get(`/api/supplier-orders?project_id=${pid}`)).data.find(x => x.id === o.id);
-    assert.equal(row.ready_date, addWorkdays('2026-12-04', 10));
+    // decision 7 (11.12.2026): the advance day (a working day here) is production day 1
+    assert.equal(row.ready_date, addWorkdays('2026-12-04', 9));
     assert.equal(row.ready_date, row.terms.ready_date, 'the list and the order card show one date');
     assert.equal(row.expected_delivery, addWorkdays(row.ready_date, 3));
   } finally { await t.stop(); }

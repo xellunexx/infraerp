@@ -67,6 +67,8 @@ export function bootstrap(db) {
     for (const [k, v] of [['company_name', ''], ['currency', 'EUR'], ['vat_pct', '20'], ['exceptional_expense_limit', '1000'], ['extra_work_limit', '500'], ['overconsumption_tolerance_pct', '5'], ['overhead_pct', '3.5'], ['profit_pct', '30'], ['corporate_tax_pct', '10'],
       ['weather_rain_mm', '2'], ['weather_wind_ms', '10'], ['weather_min_temp', '5'], ['weather_refresh_hours', '3'], ['indirect_per_manday', '150'],
       ['terms_day0_convention', 'A'],
+      // decision 7 (Указания „Логистика“, 11.12.2026): a supplier order counts the advance day as production day 1 (02.12 + 15 р.д. = 22.12)
+      ['order_day0_convention', 'B'],
       // ТЪмния 7: note categories until the operator gives his own (т.7 „ще ги дадем на следващ етап“); catalogue categories that are surfacings, in м² (т.11)
       ['note_categories', 'Общи,Изпълнение'], ['surface_categories', 'flooring'],
       ['letter_tpl_1_bg', 'Тема: Packing details & Loading readiness – Order № {order_code} / {project_name}\nЗдравейте, във връзка с предстоящото организиране на транспорт по наша Поръчка № {order_code}, моля да ни изпратите актуален Packing List със следните детайли: 1. Брой палети/колети; 2. Точни габаритни размери (Д x Ш x В в см) и бруто тегло (кг) на всяко пале; 3. Точен адрес за товарене, лице за контакт и работно време на склада; 4. Изисквания за товарене (отстрани / отзад / с кран). Списък на позициите: {items}'],

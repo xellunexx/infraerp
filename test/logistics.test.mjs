@@ -1,7 +1,7 @@
 // Логистика: доставки до обект с артикели, техника (активи) и разпределение по обекти, портфолио и обеден изглед.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start, seedOffer, calendarOrders } from './helpers.mjs';
+import { start, seedOffer, calendarOrders, supplierId } from './helpers.mjs';
 
 /** offer -> confirm -> project exists (no contract needed for logistics). */
 async function project(t) {
@@ -134,7 +134,7 @@ test('supplier orders: logistics reads and updates the shared order record; cons
     const { project: p } = await project(t);
 
     // логистикът създава поръчка към доставчик (споделеният запис, преди само finance го виждаше)
-    const cr = await lg.post('/api/supplier-orders', { project_id: p.id, supplier: 'VINCI PLAY', total_eur: 12000, advance_eur: 6000, prod_days: 30, transport_days: 7 });
+    const cr = await lg.post('/api/supplier-orders', { project_id: p.id, supplier_id: await supplierId(lg, 'VINCI PLAY'), total_eur: 12000, advance_eur: 6000, prod_days: 30, transport_days: 7 });
     assert.equal(cr.status, 200, JSON.stringify(cr.data));
     const oid = cr.data.id;
     assert.equal(cr.data.computed_status, 'ordered');
@@ -152,7 +152,9 @@ test('supplier orders: logistics reads and updates the shared order record; cons
     const p2 = { status: 200, data: (await lg.get('/api/supplier-orders')).data[0] };
     assert.equal(p2.status, 200);
     assert.equal(p2.data.computed_status, 'in_transit');
-    assert.equal(p2.data.expected_delivery, '2026-02-12', 'доставка = доплащане + дни транспорт');
+    // paid in full before the goods are ready (05.02 < 09.02): they leave when ready — the later of the two + transport
+    // (11.12.2026: the list reads the order terms; the old „доплащане + транспорт“ gave an arrival before readiness + transport)
+    assert.equal(p2.data.expected_delivery, '2026-02-16', 'доставка = по-късното от доплащане и готовност + дни транспорт');
     const p3 = await lg.patch(`/api/supplier-orders/${oid}`, { status: 'delivered', row_version: p2.data.row_version });
     assert.equal(p3.data.computed_status, 'delivered');
 

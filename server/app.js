@@ -289,7 +289,16 @@ export function createApp(db, routeModules = []) {
     },
     after: customerContacts, view: rows => withContacts(db, rows) });
   crud('products', 'products', 'catalog', 'product', ['code', 'name', 'kind', 'unit', 'unit_cost', 'unit_price', 'description', 'min_stock', 'pallet_qty', 'active',
-    'supplier', 'origin_city', 'origin_country', 'origin_address'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined, { codeEditable: true,
+    'supplier', 'supplier_id', 'origin_city', 'origin_country', 'origin_address'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined, { codeEditable: true,
+    // decision 14/15 (11.12.2026): the producer is a row of the supplier register; its name is written from the register,
+    // so a product, its КС lines and the orders name the same supplier (a name that is not in the register is refused)
+    prepare: (f, body) => {
+      const pickSupplier = s => { if (!s) throw bad('Няма такъв доставчик в регистъра — добавете го с „+ Нов доставчик“'); f.supplier_id = s.id; f.supplier = s.name; };
+      const id = body.supplier_id, text = typeof body.supplier === 'string' ? body.supplier.trim() : '';
+      if (id != null && id !== '') pickSupplier(db.prepare('SELECT * FROM suppliers WHERE id = ? AND active = 1').get(Number(id)));
+      else if (text) pickSupplier(db.prepare('SELECT * FROM suppliers WHERE name = ? COLLATE NOCASE AND active = 1').get(text));
+      else if (id !== undefined || body.supplier !== undefined) { f.supplier_id = null; f.supplier = null; }
+    },
     types: [['unit_cost', 'Себестойност', 'num'], ['unit_price', 'Цена', 'num'], ['min_stock', 'Мин. наличност', 'num'], ['pallet_qty', 'Количество на палет', 'num?'], ['active', 'Активен', 'bool']] });
   crud('smr-types', 'smr_types', 'catalog', 'smr', ['code', 'name', 'unit', 'labour_norm_h', 'description', 'active'], [['code', 'Код'], ['name', 'Име'], ['unit', 'Мярка']], undefined,
     { types: [['labour_norm_h', 'Труд, ч./ед.', 'num'], ['active', 'Активен', 'bool']] });

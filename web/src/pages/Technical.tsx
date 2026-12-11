@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { api, fmtDate, fmtMoney, fmtNum, today } from '../api';
 import { Gantt } from '../Gantt';
 import { MaterialsEditor, cleanMats, type Mat } from './Materials';
+import { TechProcurementTab } from './logistics/TechProcurement';
 import { Card, LineSelect, Empty, Field, Link, Loader, Modal, Progress, Status, Table, Tabs, navigate, useAction, useCan, useCurrency, useForm, useLoad, useToast, useLinkTab, useFocus } from '../ui';
 
 const SEV: Record<string, [string, string]> = { low: ['Нисък', ''], medium: ['Среден', 'warn'], high: ['Висок', 'bad'], critical: ['Критичен', 'bad'] };
@@ -76,7 +77,8 @@ export function TechnicalProject({ id }: { id: number }) {
       <span className="spacer" />
       <Link to={`/projects/${id}`}>Картон на обекта →</Link>
     </div>
-    <Tabs tabs={[['schedule', 'Линеен график'], ['progress', 'Дневен прогрес'], ['materials', 'Материали']]} value={tab} onChange={setTab} />
+    <Tabs tabs={[['schedule', 'Линеен график'], ['progress', 'Дневен прогрес'], ['materials', 'Материали'], ['procurement', 'КС и доставчици']]} value={tab} onChange={setTab} />
+    {tab === 'procurement' && <TechProcurementTab pid={id} project={proj.data} />}
     {tab === 'schedule' && <ScheduleTab pid={id} sched={sched} onChanged={reloadAll} />}
     {tab === 'progress' && <ProgressTab pid={id} prog={prog} onChanged={reloadAll} />}
     {tab === 'materials' && <MaterialsTab pid={id} cons={cons} openRequest={focus === 'request'} />}

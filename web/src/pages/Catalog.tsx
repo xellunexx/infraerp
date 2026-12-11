@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, fmtMoney, fmtNum } from '../api';
 import { Card, Empty, Field, Loader, Modal, Table, Tabs, useAction, useCan, useFilter, useForm, useLoad } from '../ui';
+import { SupplierSelect } from './logistics/Suppliers';
 
 const KINDS: Record<string, string> = { material: 'Материал', product: 'Продукт', consumable: 'Консуматив' };
 
@@ -20,10 +21,17 @@ function UnitSelect({ value, onChange, used = [] }: { value: string; onChange: (
 
 function ProductForm({ initial, units, onClose, onSaved }: { initial?: any; units: string[]; onClose: () => void; onSaved: () => void }) {
   const f = useForm({ code: '', name: '', kind: 'material', unit: '', unit_cost: 0, unit_price: 0, min_stock: 0, pallet_qty: '', description: '',
-    supplier: '', origin_city: '', origin_country: '', origin_address: '', ...(initial || {}) });
+    supplier: '', supplier_id: '', origin_city: '', origin_country: '', origin_address: '', ...(initial || {}) });
   const codeChanged = !!initial?.id && String(f.v.code).trim() !== initial.code;
   const { run, busy } = useAction();
-  const save = () => run(async () => { initial?.id ? await api.patch(`/products/${initial.id}`, f.v) : await api.post('/products', f.v); onSaved(); onClose(); }, 'Записано');
+  // decision 14/15 (11.12.2026): the producer is chosen from the supplier register; an untouched choice is not re-sent, so an
+  // older product whose typed name is not in the register keeps it until someone picks a register row
+  const save = () => run(async () => {
+    const body: any = { ...f.v };
+    delete body.supplier;
+    if (String(f.v.supplier_id || '') === String(initial?.supplier_id || '')) delete body.supplier_id; else body.supplier_id = f.v.supplier_id || null;
+    initial?.id ? await api.patch(`/products/${initial.id}`, body) : await api.post('/products', body); onSaved(); onClose();
+  }, 'Записано');
   return <Modal title={initial?.id ? `Продукт ${initial.code}` : 'Нов продукт / материал'} onClose={onClose}
     footer={<><button onClick={onClose}>Отказ</button><button className="primary" disabled={busy} onClick={save}>Запис</button></>}>
     <div className="form c3">
@@ -36,7 +44,8 @@ function ProductForm({ initial, units, onClose, onSaved }: { initial?: any; unit
       <Field label="Продажна цена / ед."><input type="number" step="0.01" min="0" {...f.bind('unit_price')} /></Field>
       <Field label="Мин. наличност"><input type="number" step="0.01" min="0" {...f.bind('min_stock')} /></Field>
       <Field label="Количество на палет"><input type="number" step="0.01" min="0" {...f.bind('pallet_qty')} /></Field>
-      <Field label="Производител / доставчик" full><input {...f.bind('supplier')} placeholder="име на производителя или доставчика" /></Field>
+      <Field label="Производител / доставчик (от регистъра на Логистика)" full><SupplierSelect value={f.v.supplier_id || ''} onChange={v => f.set('supplier_id', v)} empty="— не е избран —" />
+        {initial?.supplier && !initial?.supplier_id ? <div className="small muted">Стар запис: „{initial.supplier}“ — изберете го от регистъра (или „+ Нов доставчик“).</div> : null}</Field>
       <Field label="Доставя се от — град"><input {...f.bind('origin_city')} /></Field>
       <Field label="Държава"><input {...f.bind('origin_country')} /></Field>
       <Field label="Адрес"><input {...f.bind('origin_address')} /></Field>

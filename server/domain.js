@@ -249,14 +249,18 @@ on('offer.confirmed', 'init_project_card', (db, ev) => {
     .run(code, o.title, o.customer_id, o.id, o.site_address, o.questionnaire || '{}').lastInsertRowid);
   db.prepare('UPDATE offers SET project_id = ? WHERE id = ?').run(pid, o.id);
   db.prepare('UPDATE events SET project_id = ? WHERE id = ?').run(pid, ev.id);
-  const insLine = db.prepare(`INSERT INTO project_lines(project_id, sort, source_offer_line_id, smr_type_id, product_id, code, description, unit, qty, unit_price, unit_cost, tech_note)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insLine = db.prepare(`INSERT INTO project_lines(project_id, sort, source_offer_line_id, smr_type_id, product_id, code, description, unit, qty, unit_price, unit_cost, tech_note, supplier_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  // decision 14 (L1-08): the producer comes from the catalogue product — its registry supplier, or the register row named like it
+  const supplierOfProduct = db.prepare(`SELECT COALESCE(p.supplier_id, (SELECT s.id FROM suppliers s WHERE s.name = p.supplier COLLATE NOCASE AND s.active = 1)) id
+    FROM products p WHERE p.id = ?`);
   const insRec = db.prepare('INSERT INTO project_line_recipe(project_line_id, product_id, norm_per_unit, waste_pct) VALUES (?,?,?,?)');
   const factor = 1 - (v.discount_pct || 0) / 100;
   let n = 0, cursor = 0;
   const sched = db.prepare('INSERT INTO schedule_items(project_id, project_line_id, name, sort, crew) VALUES (?,?,?,?,?)');
   for (const l of db.prepare(`SELECT l.* ${COUNTED_LINES} ORDER BY l.sort, l.id`).all(v.id)) {
-    const lid = Number(insLine.run(pid, l.sort, l.id, l.smr_type_id, l.product_id, l.code, l.description, l.unit, l.qty, round2(l.unit_price * factor), l.unit_cost, l.tech_note).lastInsertRowid);
+    const lid = Number(insLine.run(pid, l.sort, l.id, l.smr_type_id, l.product_id, l.code, l.description, l.unit, l.qty, round2(l.unit_price * factor), l.unit_cost, l.tech_note,
+      l.product_id ? supplierOfProduct.get(l.product_id)?.id ?? null : null).lastInsertRowid);
     if (l.smr_type_id) for (const r of db.prepare('SELECT * FROM recipe_items WHERE smr_type_id = ?').all(l.smr_type_id)) insRec.run(lid, r.product_id, r.norm_per_unit, r.waste_pct);
     else if (l.product_id) insRec.run(lid, l.product_id, 1, 0);
     for (const m of parseMaterials(l.materials)) db.prepare(`INSERT INTO project_line_recipe(project_line_id, product_id, norm_per_unit, waste_pct, adjustment_note) VALUES (?,?,?,?,?)

@@ -1,5 +1,54 @@
 # Changelog
 
+## 2026-12-11 — Указания „Логистика“: поръчки към доставчици, регистър на доставчиците, Технически р-л (пакет 3 от „всичко от прикачените файлове“)
+- **Task:** the second document (Logistics) must be fact, live and working on the VM. The defaults are decisions 7, 8, 10, 14, 15 and 18 of `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`. Package 4 (deliveries, statuses, ППП) comes next.
+- **The illness:** three places built an order's terms each on their own: the Orders list (`supplierOrderView`, the old formula), `soOut` and the reminders sweep. The Orders screen kept the old ready date after a producer delay. The forecast while the advance waits showed nowhere. Day 0 and the deadline were read differently. Now `orderTermsOf(db, order, today)` (calc.js) is the one source. The list, the modal, the object tab, the calendar and the reminders all read it.
+- **Order terms (calc.js `orderTerms`):**
+  - Decision 7: the booked-advance day is production day 1 when it is a working day (02.12 + 15 р.д. = 22.12; signal 11.12). New setting `order_day0_convention` = 'B'. It is separate from the contract's `terms_day0_convention`.
+  - Decision 8: risk is measured against the contract's delivery deadline (`orderDeadlineOf`: `delivery_deadline`, else the contract end). It replaces `contractEndOf`.
+  - `forecast_arrival` = the rolling ready forecast + transport. `at_risk` when the expected or the forecast arrival passes the deadline.
+  - Expected arrival with final-payment release: the goods leave on the later of the final payment and the ready date, unless release is deferred.
+  - The booked-advance date can be corrected. Finance only, with a reason: `POST /api/supplier-orders/:id/advance-date` → a pinned term override with history (L1-57). Event `supplier_order.advance_date_corrected` → Accounting, Logistics.
+- **One status machine:**
+  - `orderPhase`: a delivered order is never late (L1-28/36). A producer delay before shipping is red (decision 10, L1-70).
+  - The Accounting Orders tab shows the same phase label and red badge as the object tab and the calendar (L1-34).
+  - Decision 10's move of the internal montage plan is not done here (Package 4).
+- **Supplier register (decisions 14 and 15, L1-08/10/41/42/43):**
+  - Logistics → tab „Доставчици“: list, new, edit, deactivate.
+  - New `PATCH /api/suppliers/:id`: a rename carries to the open orders and products.
+  - `GET /api/suppliers?all=1` lists inactive rows too.
+  - `SupplierSelect` everywhere a supplier is chosen: КС column, order form, product form. It has „+ Нов доставчик“ in place. The order form lists the КС suppliers first.
+  - No free text: an order needs `supplier_id` from the register. A text `supplier` without an id is refused with „Изберете доставчик от регистъра…“.
+  - Products carry `supplier_id` (new column). An older product keeps its typed name until someone picks a register row.
+  - At offer confirm the product's supplier is copied to the КС line (by id, else by an exact register name).
+  - A supplier change on an order notifies Technical and Logistics (`supplier_order.supplier_changed`, L1-44).
+  - A КС line ordered in full refuses a supplier change; it is changed on its order (L1-12).
+- **Order form** (moved to `web/src/pages/logistics/OrderForm.tsx`; Accounting re-exports it). Sections „ПОЗИЦИИ В ПОРЪЧКАТА“, „ФИНАНСИ И ПРОИЗВОДСТВО“ and „УСЛОВИЕ ЗА ЕКСПЕДИЦИЯ И ДОКУМЕНТИ“ (L1-82):
+  - Choosing a supplier loads its КС lines with remaining quantity as tick rows: „Поз. N“, „Ост: r/c“, „Поръчвам“ (L1-46/47/48). It asks before replacing rows the user edited.
+  - „+ Добави друга позиция от КС“ (L1-49).
+  - A group order from ticked КС lines keeps those lines (L1-18). Ticked lines without a supplier take the one chosen in the form.
+  - Amounts say EUR без ДДС. The advance % is bound both ways (L1-52/53/54).
+  - Read-only terms: booked advance (with any correction), ready date „Авто“ or the forecast, expected arrival vs the deadline with a risk badge, the 7-wd signal alert, the delay history (L1-56/60/64/74).
+  - „Отчети забава от производител“ with a date and reason. The old prompt button in the list is gone (L1-66).
+  - Documents of the order (offer, proforma, confirmed order) upload to the order (L1-80).
+- **Orders list:** new column „Позиции от КС“ (L1-50). Readiness comes from the terms: after a delay it is the new date marked „забава от производител“; while the advance waits it is the forecast marked „прогноза — чака аванс“ (L1-60/67/68).
+- **Signals (reminders.js):**
+  - Waiting for the advance while the forecast arrival passes the delivery deadline → one red notice to Accounting, `advance_wait_past_deadline` (L1-61).
+  - The 7-wd interim-payment letter links to the contract (`/contracts/<id>`) and names the payment schedule of the contract (L1-73).
+- **Transport task (L1-16):** ticking „Транспорт от Логистика“ creates the task „Организирай транспорт: …“ for Logistics, due on the order's ready date. Without an order it says „няма поръчка“. The sweep refreshes the due date. Unticking closes the task with a note.
+- **Technical р-л (L1-11/13/14/29):**
+  - New tab „КС и доставчици“ in the Technical project screen: who supplies each КС position (it reads the same record Logistics changes) and the status.
+  - A card with the positions Technical orders itself. Tick, then „Поръчай“ opens the order form.
+  - An order whose lines are all `order_owner = 'technical'` (or made by a technical user) is `owner_dept = 'technical'` → „Поръчано от Технически“.
+- **Object tab „Доставки“ (L1-22/24/30/31):** the section is the supplier table: one row per order („Поз. 1, 2“ and descriptions), owner, status („В производство (край 22.12)“, „… (ППП)“), and one date with its kind (Реална / Очаквана / Прогноза). The text-only card is gone. The real date comes only from a delivered ППП.
+- **Tests:**
+  - New `test/logistics_spec_p3.test.mjs`, 9 tests. On the old code 9/9 failed; on the new code 9/9 pass.
+  - `test/helpers.mjs`: `supplierId(client, name)`.
+  - Free-text suppliers in older tests now use a register row: date_gate, finance_ledger, logistics, payments, scope, supplier_order_items, slack_routing, contract_spec_p2, tamnia3.
+  - Expected values changed by the decisions: order_terms and contract_working_days (day 0 = decision 7); contract_example_ctr (SO-EX-3 is late against the 05.01 delivery deadline = decision 8); logistics (the goods leave after the final payment).
+- **Live data before deploy (read-only):** suppliers 0, products with a typed supplier 0, КС lines with a supplier 0, transport ticks 2. No data is converted.
+- **Measured:** full suite 491 tests: 483 pass, 0 fail, 8 todo (the known reader TODOs). Targeted runs before it: 43 files 188 tests → 6 fails, all fixed; then 51/51. Web: tsc clean, build ok. Browser on a temp seeded server: register tab, „+ Нов доставчик“ from the order form (picked at once), КС lines loaded on supplier choice (Ост: 120/120 м²), advance 30% of 9600 = 2880 bound, technical order from the Technical tab → „Поръчано от Технически“ 120-120-0, object tab rows „Поз. 1, 2 · В производство (край 22.12) · 31.12.2026 Очаквана“, no console errors.
+
 ## 2026-12-11 — Заданието „Договор и Финанси“: екранът на договора по зони 1–4 (пакет 2 от „всичко от прикачените файлове“)
 - **Task:** the operator's three documents must be fact, live and working on the VM, with no questions asked („нищо не ме питай“). The defaults are the 18 decisions in `ДИЗАЙН-ТРИТЕ-ДОКУМЕНТА-2026-12-11.md`. Package 1 („ТЪмния 7“) is above. This package closes the gaps of the contract screen.
 - **Zone 1 (the five cards):**

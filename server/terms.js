@@ -53,8 +53,12 @@ export function montageWindow(db, c) {
   const d = contractDates(db, c);
   return { start: d.install_start, end: d.install_end, engine: d.engine };
 }
-/** The contract's end for a project (null without a contract or while unknown): what a supplier order's arrival is held against. */
-export function contractEndOf(db, projectId) {
+/** What a supplier order's arrival is held against (decision 8, 11.12.2026): the contract's delivery deadline — the goods
+ *  must be on site by then — and the contract's end when the contract has no delivery term (service only). Null without a
+ *  contract or while unknown (a working-day contract before Ден 0). */
+export function orderDeadlineOf(db, projectId) {
   const c = projectId == null ? null : db.prepare('SELECT * FROM contracts WHERE project_id = ?').get(projectId);
-  return c ? contractDates(db, c).contract_end : null;
+  if (!c) return null;
+  const d = contractDates(db, c);
+  return d.delivery_deadline || d.contract_end || null;
 }
